@@ -140,7 +140,7 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: StitchColors.primary.withOpacity(0.1),
+                    color: StitchColors.primary.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: const Icon(

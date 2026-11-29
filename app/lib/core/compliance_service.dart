@@ -165,8 +165,15 @@ class ComplianceService {
       if (gstin != null && gstin.trim().isNotEmpty) 'gstin': gstin.trim().toUpperCase(),
     });
     if (res.statusCode != 200) {
-      final err = jsonDecode(res.body);
-      final msg = err['error'] ?? err['message'] ?? 'Failed to verify NIC credentials with government portal';
+      String msg = 'Failed to verify NIC credentials with government portal';
+      try {
+        final err = jsonDecode(res.body);
+        msg = err['error'] ?? err['message'] ?? msg;
+      } catch (_) {
+        if (res.statusCode == 404) {
+          msg = 'Compliance API route not ready on cloud server. Please update backend server.';
+        }
+      }
       throw StateError(msg.toString());
     }
     final prefs = await SharedPreferences.getInstance();

@@ -456,6 +456,8 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
   late final AnimationController _controller;
   late final Animation<Offset> _offsetAnimation;
   late final Animation<double> _fadeAnimation;
+  final Key _dismissKey = UniqueKey();
+  bool _isDismissing = false;
 
   @override
   void initState() {
@@ -473,6 +475,8 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
   }
 
   void _dismiss() {
+    if (_isDismissing) return;
+    _isDismissing = true;
     _controller.reverse().then((_) {
       if (mounted) widget.onDismiss();
     });
@@ -480,6 +484,7 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
 
   @override
   void dispose() {
+    _controller.stop();
     _controller.dispose();
     super.dispose();
   }
@@ -528,13 +533,13 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
         child: FadeTransition(
           opacity: _fadeAnimation,
           child: Dismissible(
-            key: const Key('top_notification_banner'),
+            key: _dismissKey,
             direction: DismissDirection.up,
             onDismissed: (_) => widget.onDismiss(),
             child: Material(
               color: Colors.transparent,
               elevation: 8,
-              shadowColor: Colors.black.withOpacity(0.35),
+              shadowColor: Colors.black.withValues(alpha: 0.35),
               borderRadius: BorderRadius.circular(14),
               child: InkWell(
                 onTap: () {
@@ -551,7 +556,7 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
                   decoration: BoxDecoration(
                     color: bgColor,
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: borderColor.withOpacity(0.65), width: 1.2),
+                    border: Border.all(color: borderColor.withValues(alpha: 0.65), width: 1.2),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
@@ -559,7 +564,7 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
                       Container(
                         padding: const EdgeInsets.all(7),
                         decoration: BoxDecoration(
-                          color: iconColor.withOpacity(0.18),
+                          color: iconColor.withValues(alpha: 0.18),
                           shape: BoxShape.circle,
                         ),
                         child: Icon(widget.icon ?? defaultIcon, color: iconColor, size: 20),
@@ -584,7 +589,7 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
                             Text(
                               widget.message,
                               style: TextStyle(
-                                color: Colors.white.withOpacity(0.92),
+                                color: Colors.white.withValues(alpha: 0.92),
                                 fontSize: 12.5,
                                 fontWeight: widget.title != null ? FontWeight.normal : FontWeight.w600,
                               ),
@@ -600,7 +605,7 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
                         borderRadius: BorderRadius.circular(12),
                         child: Padding(
                           padding: const EdgeInsets.all(4),
-                          child: Icon(Icons.close_rounded, color: Colors.white.withOpacity(0.6), size: 18),
+                          child: Icon(Icons.close_rounded, color: Colors.white.withValues(alpha: 0.6), size: 18),
                         ),
                       ),
                     ],
@@ -630,8 +635,14 @@ void showAppMessage(
   if (overlay == null) return;
   _activeTimer?.cancel();
   _activeTimer = null;
-  _activeMessage?.remove();
-  _activeMessage = null;
+  if (_activeMessage != null) {
+    try {
+      if (_activeMessage!.mounted) {
+        _activeMessage!.remove();
+      }
+    } catch (_) {}
+    _activeMessage = null;
+  }
 
   final type = error
       ? NotificationType.error
@@ -654,20 +665,32 @@ void showAppMessage(
         if (_activeMessage == entry) {
           _activeTimer?.cancel();
           _activeTimer = null;
-          entry.remove();
           _activeMessage = null;
         }
+        try {
+          if (entry.mounted) {
+            entry.remove();
+          }
+        } catch (_) {}
       },
     ),
   );
   _activeMessage = entry;
-  overlay.insert(entry);
+  try {
+    overlay.insert(entry);
+  } catch (_) {
+    return;
+  }
   _activeTimer = Timer(displayDuration, () {
     if (_activeMessage == entry) {
-      entry.remove();
       _activeMessage = null;
       _activeTimer = null;
     }
+    try {
+      if (entry.mounted) {
+        entry.remove();
+      }
+    } catch (_) {}
   });
 }
 

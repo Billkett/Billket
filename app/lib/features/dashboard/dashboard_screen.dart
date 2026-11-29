@@ -142,40 +142,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (nearExpiryCount > 0) {
-        showAppMessage(
-          context,
-          '$nearExpiryCount ${nearExpiryCount == 1 ? "product is" : "products are"} expiring soon. Tap to review batches.',
-          title: 'Near Expiry Alert',
-          warning: true,
-          icon: Icons.event_busy_rounded,
-          onTap: _showNearExpirySheet,
-        );
-      } else if (low > 0) {
-        showAppMessage(
-          context,
-          '$low ${low == 1 ? "item has" : "items have"} reached minimum reorder level.',
-          title: 'Low Stock Alert',
-          warning: true,
-          icon: Icons.warning_amber_rounded,
-          onTap: _showLowStockSheet,
-        );
-      } else if (pendingRestockCount > 0) {
-        showAppMessage(
-          context,
-          '$pendingRestockCount newly received restocked ${pendingRestockCount == 1 ? "item needs" : "items need"} price and expiry review.',
-          title: 'Restock Review Pending',
-          warning: true,
-          icon: Icons.price_change_outlined,
-          onTap: () async {
-            final session = context.read<Session>();
-            final bizId = session.businessId;
-            if (bizId != null) {
-              await RestockPriceUpdateSheet.showPending(context, businessId: bizId);
-              await _load();
-            }
-          },
-        );
+      try {
+        if (nearExpiryCount > 0) {
+          showAppMessage(
+            context,
+            '$nearExpiryCount ${nearExpiryCount == 1 ? "product is" : "products are"} expiring soon. Tap to review batches.',
+            title: 'Near Expiry Alert',
+            warning: true,
+            icon: Icons.event_busy_rounded,
+            onTap: _showNearExpirySheet,
+          );
+        } else if (low > 0) {
+          showAppMessage(
+            context,
+            '$low ${low == 1 ? "item has" : "items have"} reached minimum reorder level.',
+            title: 'Low Stock Alert',
+            warning: true,
+            icon: Icons.warning_amber_rounded,
+            onTap: _showLowStockSheet,
+          );
+        } else if (pendingRestockCount > 0) {
+          showAppMessage(
+            context,
+            '$pendingRestockCount newly received restocked ${pendingRestockCount == 1 ? "item needs" : "items need"} price and expiry review.',
+            title: 'Restock Review Pending',
+            warning: true,
+            icon: Icons.price_change_outlined,
+            onTap: () async {
+              final session = context.read<Session>();
+              final bizId = session.businessId;
+              if (bizId != null) {
+                await RestockPriceUpdateSheet.showPending(context, businessId: bizId);
+                await _load();
+              }
+            },
+          );
+        }
+      } catch (e) {
+        debugPrint('[Dashboard] Proactive alert warning suppressed: $e');
       }
     });
   }
