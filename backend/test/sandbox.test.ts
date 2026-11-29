@@ -1,8 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { app } from '../src/server.js';
+import { prisma } from '../src/services/db.js';
 
 test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
+  // Setup authenticated business with Silver tier
+  const regRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/register',
+    payload: {
+      name: 'Compliance User',
+      email: `compliance-${Date.now()}@test.com`,
+      password: 'password123',
+      businessName: 'Modern Retail Enterprises Pvt Ltd',
+    },
+  });
+  const { token, business } = regRes.json() as any;
+  await prisma.business.update({
+    where: { id: business.id },
+    data: {
+      subscriptionTier: 'silver',
+      subscriptionStatus: 'active',
+      subscriptionExpiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+    },
+  });
+  const authHeaders = {
+    authorization: `Bearer ${token}`,
+    'x-business-id': business.id,
+  };
+
   await t.test('GET /api/v1/gst/lookup/:gstin returns complete Billbook fields', async () => {
     // 1. Pre-configured enterprise profile
     const res = await app.inject({
@@ -101,7 +127,8 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/einvoice/generate',
-      payload,
+      headers: authHeaders,
+      payload: { ...payload, businessId: business.id },
     });
 
     assert.strictEqual(res.statusCode, 200);
@@ -123,7 +150,9 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     const cancelRes = await app.inject({
       method: 'POST',
       url: '/api/v1/einvoice/cancel',
+      headers: authHeaders,
       payload: {
+        businessId: business.id,
         irn: body.irn,
         reason: '3', // Order Cancelled
         remarks: 'Client cancelled transaction',
@@ -138,6 +167,7 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
 
   await t.test('POST /api/v1/ewaybill/generate generates authentic 12-digit E-Way Bill and slip', async () => {
     const payload = {
+      businessId: business.id,
       invoiceNumber: 'INV-2026-9001',
       invoiceDate: '2026-10-10',
       subSupplyType: '1',
@@ -167,6 +197,7 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/ewaybill/generate',
+      headers: authHeaders,
       payload,
     });
 
@@ -186,7 +217,9 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     const cancelRes = await app.inject({
       method: 'POST',
       url: '/api/v1/ewaybill/cancel',
+      headers: authHeaders,
       payload: {
+        businessId: business.id,
         ewbNo: body.ewbNo,
         reason: '2', // Order Cancelled
         remarks: 'Order cancelled by buyer',
@@ -216,5 +249,46 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     assert.strictEqual(fakeBody.valid, false);
     assert.strictEqual(fakeBody.isGenuine, false);
     assert.ok(fakeBody.error);
+  });
+
+  await t.test('GET & POST /api/v1/compliance/credentials manages NIC portal credentials', async () => {
+    // 1. Initial check - not configured
+    const getRes1 = await app.inject({
+      method: 'GET',
+      url: '/api/v1/compliance/credentials',
+      headers: authHeaders,
+    });
+    assert.strictEqual(getRes1.statusCode, 200);
+    const getBody1 = JSON.parse(getRes1.body);
+    assert.strictEqual(getBody1.configured, false);
+    assert.strictEqual(getBody1.username, '');
+
+    // 2. Set credentials
+    const postRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/compliance/credentials',
+      headers: authHeaders,
+      payload: {
+        username: 'nic_user_test',
+        password: 'nic_password_123',
+        gstin: '29AAAAA0000A1Z5',
+      },
+    });
+    assert.strictEqual(postRes.statusCode, 200);
+    const postBody = JSON.parse(postRes.body);
+    assert.strictEqual(postBody.success, true);
+    assert.ok(postBody.expiresAt);
+
+    // 3. Verify configured state
+    const getRes2 = await app.inject({
+      method: 'GET',
+      url: '/api/v1/compliance/credentials',
+      headers: authHeaders,
+    });
+    assert.strictEqual(getRes2.statusCode, 200);
+    const getBody2 = JSON.parse(getRes2.body);
+    assert.strictEqual(getBody2.configured, true);
+    assert.strictEqual(getBody2.username, 'nic_user_test');
+    assert.strictEqual(getBody2.hasSession, true);
   });
 });

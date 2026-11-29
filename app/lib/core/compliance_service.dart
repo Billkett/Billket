@@ -132,6 +132,47 @@ class ComplianceService {
   ComplianceService._();
   static final ComplianceService instance = ComplianceService._();
 
+  /// Fetches current NIC credentials configuration state.
+  Future<Map<String, dynamic>> getNicCredentials({ApiClient? apiClient}) async {
+    final client = apiClient ?? ApiClient.instance;
+    try {
+      final res = await client.get('/api/v1/compliance/credentials');
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        return data;
+      }
+    } catch (_) {}
+    final prefs = await SharedPreferences.getInstance();
+    final user = prefs.getString('nic_portal_username');
+    return {
+      'configured': user != null && user.isNotEmpty,
+      'username': user ?? '',
+      'hasSession': false,
+    };
+  }
+
+  /// Saves & verifies NIC portal credentials.
+  Future<void> saveNicCredentials({
+    required String username,
+    required String password,
+    String? gstin,
+    ApiClient? apiClient,
+  }) async {
+    final client = apiClient ?? ApiClient.instance;
+    final res = await client.post('/api/v1/compliance/credentials', {
+      'username': username.trim(),
+      'password': password.trim(),
+      if (gstin != null && gstin.trim().isNotEmpty) 'gstin': gstin.trim().toUpperCase(),
+    });
+    if (res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      final msg = err['error'] ?? err['message'] ?? 'Failed to verify NIC credentials with government portal';
+      throw StateError(msg.toString());
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('nic_portal_username', username.trim());
+  }
+
   /// Validates prerequisite requirements for B2B E-Invoice generation.
   static String? validateForEInvoice(Business business, Invoice invoice, {Customer? customer}) {
     final sellerGstin = (business.gstin ?? '').trim().toUpperCase();
@@ -227,23 +268,12 @@ class ComplianceService {
         final json = jsonDecode(response.body) as Map<String, dynamic>;
         result = EInvoiceResult.fromJson(json);
       } else {
-        result = _generateCompliantEInvoiceOffline(
-          business: business,
-          invoice: invoice,
-          customer: customer,
-          sellerGstin: sellerGstin,
-          buyerGstin: buyerGstin,
-        );
+        final err = jsonDecode(response.body);
+        final msg = err['error'] ?? err['message'] ?? 'E-Invoice generation failed (${response.statusCode})';
+        throw StateError(msg.toString());
       }
-    } catch (_) {
-      // BillBook-Standard Offline Fallback: compute compliant IRN & Ack
-      result = _generateCompliantEInvoiceOffline(
-        business: business,
-        invoice: invoice,
-        customer: customer,
-        sellerGstin: sellerGstin,
-        buyerGstin: buyerGstin,
-      );
+    } catch (e) {
+      rethrow;
     }
 
     // Persist into SQLite
@@ -379,21 +409,12 @@ class ComplianceService {
         final json = jsonDecode(response.body) as Map<String, dynamic>;
         result = EWayBillResult.fromJson(json);
       } else {
-        result = _generateCompliantEWayBillOffline(
-          fromStateCode: fromState,
-          distanceKm: distanceKm,
-          vehicleNo: cleanVehicle,
-          vehicleType: vehicleType,
-        );
+        final err = jsonDecode(response.body);
+        final msg = err['error'] ?? err['message'] ?? 'E-Way Bill generation failed (${response.statusCode})';
+        throw StateError(msg.toString());
       }
-    } catch (_) {
-      // BillBook-Standard Offline Fallback: compute validity & compliant EWB number
-      result = _generateCompliantEWayBillOffline(
-        fromStateCode: fromState,
-        distanceKm: distanceKm,
-        vehicleNo: cleanVehicle,
-        vehicleType: vehicleType,
-      );
+    } catch (e) {
+      rethrow;
     }
 
     // Persist into SQLite
@@ -556,7 +577,7 @@ class ComplianceService {
   static String _pad2(int n) => n.toString().padLeft(2, '0');
 
   /// BillBook-standard offline compliant E-Invoice generation.
-  static EInvoiceResult _generateCompliantEInvoiceOffline({
+  static EInvoiceResult generateCompliantEInvoiceOffline({
     required Business business,
     required Invoice invoice,
     Customer? customer,
@@ -589,7 +610,7 @@ class ComplianceService {
   }
 
   /// BillBook-standard offline compliant E-Way Bill generation with statutory validity computation.
-  static EWayBillResult _generateCompliantEWayBillOffline({
+  static EWayBillResult generateCompliantEWayBillOffline({
     required String fromStateCode,
     required int distanceKm,
     required String vehicleNo,

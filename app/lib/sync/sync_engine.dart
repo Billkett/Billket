@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_client.dart';
 import '../core/models.dart';
 import '../core/session.dart';
+import '../core/subscription_service.dart';
 import '../core/sync_service.dart';
 import '../data/repositories.dart';
 
@@ -62,8 +63,15 @@ class SyncEngine extends ChangeNotifier {
 
   void startAutoSync({Duration interval = const Duration(seconds: 45)}) {
     _autoSyncTimer?.cancel();
+    if (!SubscriptionService.instance.canAccessMultiDeviceSync) {
+      return;
+    }
     _autoSyncTimer = Timer.periodic(interval, (_) {
-      syncNow();
+      if (SubscriptionService.instance.canAccessMultiDeviceSync) {
+        syncNow();
+      } else {
+        stopAutoSync();
+      }
     });
   }
 
@@ -77,16 +85,26 @@ class SyncEngine extends ChangeNotifier {
   /// Trigger a debounced background sync when an entity is saved locally.
   void triggerSync({Duration debounce = const Duration(seconds: 2)}) {
     _debounceTimer?.cancel();
+    if (!SubscriptionService.instance.canAccessMultiDeviceSync) {
+      return;
+    }
     _debounceTimer = Timer(debounce, () {
       final session = Repository.instance.session;
       if (!syncing && session.token != null && session.token!.isNotEmpty) {
-        syncNow();
+        if (SubscriptionService.instance.canAccessMultiDeviceSync) {
+          syncNow();
+        }
       }
     });
   }
 
   Future<void> syncNow({bool force = false}) async {
     if (syncing) return;
+    if (!SubscriptionService.instance.canAccessMultiDeviceSync) {
+      lastError = 'Multi-device cloud sync requires Silver plan or above';
+      notifyListeners();
+      return;
+    }
     syncing = true;
     lastError = null;
     notifyListeners();

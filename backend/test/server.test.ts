@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { app } from '../src/server.js';
+import { prisma } from '../src/services/db.js';
 
 test('GET /health is public', async () => {
   const response = await app.inject({
@@ -810,6 +811,131 @@ test('DELETE /api/v1/auth/account permanently wipes user and business data', asy
     },
   });
   assert.equal(loginRes.statusCode, 401);
+});
+
+test('Multi-tenant isolation: User cannot access another tenant business data', async () => {
+  // 1. Create User A
+  const emailA = `tenant.a.${Date.now()}@example.com`;
+  const regA = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/register',
+    payload: { name: 'User A', email: emailA, password: 'password123' },
+  });
+  assert.equal(regA.statusCode, 201);
+  const { token: tokenA, business: businessA } = regA.json() as any;
+
+  // 2. Create User B
+  const emailB = `tenant.b.${Date.now()}@example.com`;
+  const regB = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/register',
+    payload: { name: 'User B', email: emailB, password: 'password123' },
+  });
+  assert.equal(regB.statusCode, 201);
+  const { token: tokenB } = regB.json() as any;
+
+  // 3. User B tries to GET customers of Business A
+  const getCustRes = await app.inject({
+    method: 'GET',
+    url: `/api/v1/customers?businessId=${businessA.id}`,
+    headers: { authorization: `Bearer ${tokenB}` },
+  });
+  assert.equal(getCustRes.statusCode, 403);
+
+  // 4. User B tries to POST customer into Business A
+  const postCustRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/customers',
+    headers: { authorization: `Bearer ${tokenB}` },
+    payload: {
+      businessId: businessA.id,
+      name: 'Malicious Customer',
+    },
+  });
+  assert.equal(postCustRes.statusCode, 403);
+
+  // 5. User B tries to check subscription status of Business A
+  const subStatusRes = await app.inject({
+    method: 'GET',
+    url: `/api/v1/subscription/status/${businessA.id}`,
+    headers: { authorization: `Bearer ${tokenB}` },
+  });
+  assert.equal(subStatusRes.statusCode, 403);
+});
+
+test('Phase 3: Barcode creation gating - Free/Starter blocked, Silver/Gold allowed', async () => {
+  const ts = Date.now();
+  const regRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/register',
+    payload: {
+      name: 'Barcode Owner',
+      email: `barcode-${ts}@test.com`,
+      password: 'password123',
+      businessName: 'Barcode Store',
+    },
+  });
+  assert.equal(regRes.statusCode, 201);
+  const { token, business } = regRes.json() as any;
+
+  // 1. On Free tier, creating a product with barcodeEnabled=true or barcode returns 403
+  const blockedRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/products',
+    headers: { authorization: `Bearer ${token}`, 'x-business-id': business.id },
+    payload: {
+      businessId: business.id,
+      name: 'Gated Barcode Item',
+      barcode: '8901234567890',
+      barcodeEnabled: true,
+      salePrice: 100,
+    },
+  });
+  assert.equal(blockedRes.statusCode, 403);
+  const blockedBody = blockedRes.json() as any;
+  assert.equal(blockedBody.code, 'TIER_UPGRADE_REQUIRED');
+
+  // 2. On Free tier, creating a product without barcode succeeds
+  const okRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/products',
+    headers: { authorization: `Bearer ${token}`, 'x-business-id': business.id },
+    payload: {
+      businessId: business.id,
+      name: 'Standard Item No Barcode',
+      barcodeEnabled: false,
+      salePrice: 50,
+    },
+  });
+  assert.equal(okRes.statusCode, 201);
+
+  // 3. Upgrade business to Silver
+  await prisma.business.update({
+    where: { id: business.id },
+    data: {
+      subscriptionTier: 'silver',
+      subscriptionStatus: 'active',
+      subscriptionExpiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+    },
+  });
+
+  // 4. Now creating product with barcode succeeds on Silver
+  const allowedRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/products',
+    headers: { authorization: `Bearer ${token}`, 'x-business-id': business.id },
+    payload: {
+      businessId: business.id,
+      name: 'Silver Barcode Item',
+      barcode: '8901234567890',
+      barcodeEnabled: true,
+      salePrice: 150,
+    },
+  });
+  assert.equal(allowedRes.statusCode, 201);
+  const allowedBody = allowedRes.json() as any;
+  assert.equal(allowedBody.barcodeEnabled, true);
+  assert.equal(allowedBody.barcode, '8901234567890');
 });
 
 

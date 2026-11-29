@@ -131,6 +131,53 @@ class _DashboardScreenState extends State<DashboardScreen> {
       receivables = recSummary;
       payables = paySummary;
     });
+    _checkAndShowProactiveAlerts();
+  }
+
+  bool _alertShownThisSession = false;
+
+  void _checkAndShowProactiveAlerts() {
+    if (_alertShownThisSession || !mounted) return;
+    _alertShownThisSession = true;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (nearExpiryCount > 0) {
+        showAppMessage(
+          context,
+          '$nearExpiryCount ${nearExpiryCount == 1 ? "product is" : "products are"} expiring soon. Tap to review batches.',
+          title: 'Near Expiry Alert',
+          warning: true,
+          icon: Icons.event_busy_rounded,
+          onTap: _showNearExpirySheet,
+        );
+      } else if (low > 0) {
+        showAppMessage(
+          context,
+          '$low ${low == 1 ? "item has" : "items have"} reached minimum reorder level.',
+          title: 'Low Stock Alert',
+          warning: true,
+          icon: Icons.warning_amber_rounded,
+          onTap: _showLowStockSheet,
+        );
+      } else if (pendingRestockCount > 0) {
+        showAppMessage(
+          context,
+          '$pendingRestockCount newly received restocked ${pendingRestockCount == 1 ? "item needs" : "items need"} price and expiry review.',
+          title: 'Restock Review Pending',
+          warning: true,
+          icon: Icons.price_change_outlined,
+          onTap: () async {
+            final session = context.read<Session>();
+            final bizId = session.businessId;
+            if (bizId != null) {
+              await RestockPriceUpdateSheet.showPending(context, businessId: bizId);
+              await _load();
+            }
+          },
+        );
+      }
+    });
   }
 
   Future<void> _loadTotalsForTimeframe(String tf) async {
@@ -199,6 +246,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _showLowStockSheet() async {
+    if (!SubscriptionService.instance.canAccessLowStockAlert) {
+      UpgradePaywallSheet.show(
+        context,
+        featureName: 'Low Stock Alert & Inventory Reorder',
+        description: 'Automatic minimum stock threshold alerts and restock order warnings.',
+        requiredTier: SubscriptionTier.silver,
+        bulletPoints: const [
+          'Automatic low stock warnings and alerts',
+          'Fast 1-tap reordering directly into purchase orders',
+          'Available on Silver, Gold, and Business Pro plans',
+        ],
+      );
+      return;
+    }
     final session = context.read<Session>();
     final businessId = session.businessId;
     if (businessId == null) return;
@@ -449,6 +510,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _showNearExpirySheet() async {
+    if (!SubscriptionService.instance.canAccessNearExpiryAlert) {
+      UpgradePaywallSheet.show(
+        context,
+        featureName: 'Near Expiry Alerts & Inventory Management',
+        description: 'Track perishable batches, upcoming expiries, and prevent sales of outdated stock.',
+        requiredTier: SubscriptionTier.gold,
+        bulletPoints: const [
+          'Proactive notifications for goods expiring soon',
+          'Automatic warning prevention during sales invoicing',
+          'Available on Gold and Business Pro plans',
+        ],
+      );
+      return;
+    }
     final session = context.read<Session>();
     final businessId = session.businessId;
     if (businessId == null) return;

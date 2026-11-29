@@ -126,8 +126,8 @@ export async function verifyGoogleIdToken(
   avatarUrl?: string;
   googleId: string;
 }> {
-  // Test / Mock deterministic bypass for automated test suites and simulation
-  if (idToken.startsWith('mock_') || idToken.startsWith('local_') || config.nodeEnv === 'test') {
+  // Test / Mock deterministic bypass for automated test suites and simulation ONLY in non-production
+  if (config.nodeEnv !== 'production' && (idToken.startsWith('mock_') || idToken.startsWith('local_') || config.nodeEnv === 'test')) {
     const email = fallback?.email || 'mock.google.user@example.com';
     const name = fallback?.name || (email ? email.split('@')[0] : 'Mock Google User');
     return {
@@ -136,6 +136,10 @@ export async function verifyGoogleIdToken(
       avatarUrl: fallback?.avatarUrl,
       googleId: idToken.slice(0, 32),
     };
+  }
+
+  if (config.nodeEnv === 'production' && (idToken.startsWith('mock_') || idToken.startsWith('local_'))) {
+    throw new Error('MOCK_TOKENS_PROHIBITED_IN_PRODUCTION');
   }
 
   // Cryptographically verify the Google ID token via Google's OAuth2 tokeninfo endpoint

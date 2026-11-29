@@ -10,6 +10,7 @@ import '../../core/subscription_service.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
+import 'nic_credentials_sheet.dart';
 
 class EInvoiceDetailsSheet extends StatefulWidget {
   const EInvoiceDetailsSheet({
@@ -59,7 +60,7 @@ class _EInvoiceDetailsSheetState extends State<EInvoiceDetailsSheet> {
         context,
         featureName: 'E-Invoice (IRN) Generation',
         description: 'Generate Government-compliant E-Invoices with real-time IRN and signed QR codes via Sandbox.co.in.',
-        requiredTier: SubscriptionTier.businessPro,
+        requiredTier: SubscriptionTier.silver,
         bulletPoints: const [
           'Direct Sandbox.co.in GSP Integration',
           'Instant IRN generation adhering to NIC Schema v1.03',
@@ -98,7 +99,21 @@ class _EInvoiceDetailsSheetState extends State<EInvoiceDetailsSheet> {
       }
     } catch (e) {
       if (mounted) {
-        showAppMessage(context, 'E-Invoice generation error: $e', error: true);
+        final errStr = e.toString();
+        if (errStr.contains('NIC_CREDENTIALS_REQUIRED') ||
+            errStr.contains('credentials required') ||
+            errStr.contains('NIC authentication failed') ||
+            errStr.contains('NIC_AUTH_FAILED')) {
+          showAppMessage(context, 'NIC portal credentials required to generate official IRN', error: true);
+          NicCredentialsSheet.show(
+            context,
+            onSaved: () {
+              if (mounted) _generate();
+            },
+          );
+        } else {
+          showAppMessage(context, 'E-Invoice generation error: $e', error: true);
+        }
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -485,6 +500,17 @@ class _EInvoiceDetailsSheetState extends State<EInvoiceDetailsSheet> {
                         icon: const Icon(Icons.bolt_rounded),
                         label: const Text('Generate E-Invoice (1-Tap)', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                         onPressed: _generate,
+                      ),
+                      const SizedBox(height: 8),
+                      Center(
+                        child: TextButton.icon(
+                          onPressed: () => NicCredentialsSheet.show(context),
+                          icon: const Icon(Icons.vpn_key_outlined, size: 15, color: StitchColors.textSecondary),
+                          label: const Text(
+                            'NIC Portal Login Settings',
+                            style: TextStyle(fontSize: 12, color: StitchColors.textSecondary),
+                          ),
+                        ),
                       ),
                     ],
                   ),

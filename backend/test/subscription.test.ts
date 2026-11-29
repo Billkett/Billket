@@ -63,6 +63,9 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
     const res = await app.inject({
       method: 'GET',
       url: `/api/v1/subscription/status/${businessId}`,
+      headers: {
+        authorization: `Bearer ${authToken}`,
+      },
     });
 
     assert.equal(res.statusCode, 200);
@@ -245,5 +248,145 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
     assert.equal(res2.statusCode, 400);
     const body2 = JSON.parse(res2.body);
     assert.ok(body2.error.includes('PAYMENT_ALREADY_USED'));
+  });
+
+  await t.test('Upgrade Quote: Starter -> Silver credits 579, payable is 920', async () => {
+    // Put business on active paid Starter plan
+    const oneYearLater = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000); // 6 months remaining
+    await prisma.business.update({
+      where: { id: businessId },
+      data: {
+        subscriptionTier: 'starter',
+        subscriptionStatus: 'active',
+        subscriptionExpiresAt: oneYearLater,
+      },
+    });
+
+    await prisma.subscriptionOrder.create({
+      data: {
+        orderId: `order_starter_${Date.now()}`,
+        businessId,
+        tier: 'starter',
+        amount: 57900,
+        currency: 'INR',
+        status: 'paid',
+        paidAt: new Date(),
+      },
+    });
+
+    // Check quote for Silver (1,499)
+    const quoteRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/subscription/quote?tier=silver&businessId=${businessId}`,
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    assert.equal(quoteRes.statusCode, 200);
+    const quote = JSON.parse(quoteRes.body);
+    assert.equal(quote.currentTier, 'starter');
+    assert.equal(quote.targetTier, 'silver');
+    assert.equal(quote.targetPriceInInr, 1499);
+    assert.equal(quote.creditInInr, 579);
+    assert.equal(quote.netPayableInInr, 920); // 1,499 - 579 = 920
+    assert.equal(quote.netPayableInPaise, 92000);
+    assert.equal(quote.isUpgrade, true);
+    assert.equal(quote.validityDays, 365);
+
+    // Check quote for Gold (2,999) from Starter (579)
+    const goldQuoteRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/subscription/quote?tier=gold&businessId=${businessId}`,
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    assert.equal(goldQuoteRes.statusCode, 200);
+    const goldQuote = JSON.parse(goldQuoteRes.body);
+    assert.equal(goldQuote.targetPriceInInr, 2999);
+    assert.equal(goldQuote.creditInInr, 579);
+    assert.equal(goldQuote.netPayableInInr, 2420); // 2,999 - 579 = 2,420
+    assert.equal(goldQuote.netPayableInPaise, 242000);
+  });
+
+  await t.test('Upgrade Quote: Silver -> Gold credits 1,499, payable is 1,500', async () => {
+    // Put business on active paid Silver plan
+    const futureDate = new Date(Date.now() + 200 * 24 * 60 * 60 * 1000);
+    await prisma.business.update({
+      where: { id: businessId },
+      data: {
+        subscriptionTier: 'silver',
+        subscriptionStatus: 'active',
+        subscriptionExpiresAt: futureDate,
+      },
+    });
+
+    await prisma.subscriptionOrder.create({
+      data: {
+        orderId: `order_silver_${Date.now()}`,
+        businessId,
+        tier: 'silver',
+        amount: 149900,
+        currency: 'INR',
+        status: 'paid',
+        paidAt: new Date(),
+      },
+    });
+
+    const quoteRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/subscription/quote?tier=gold&businessId=${businessId}`,
+      headers: { authorization: `Bearer ${authToken}` },
+    });
+
+    assert.equal(quoteRes.statusCode, 200);
+    const quote = JSON.parse(quoteRes.body);
+    assert.equal(quote.currentTier, 'silver');
+    assert.equal(quote.targetTier, 'gold');
+    assert.equal(quote.targetPriceInInr, 2999);
+    assert.equal(quote.creditInInr, 1499);
+    assert.equal(quote.netPayableInInr, 1500); // 2,999 - 1,499 = 1,500
+    assert.equal(quote.netPayableInPaise, 150000);
+    assert.equal(quote.isUpgrade, true);
+  });
+
+  await t.test('Validity resets to exactly 1 year on upgrade payment', async () => {
+    const upgradeOrderId = `order_upg_${Date.now()}`;
+    const upgradePayId = `pay_upg_${Date.now()}`;
+
+    await prisma.subscriptionOrder.create({
+      data: {
+        orderId: upgradeOrderId,
+        businessId,
+        tier: 'gold',
+        amount: 150000,
+        currency: 'INR',
+        status: 'created',
+      },
+    });
+
+    const signature = crypto
+      .createHmac('sha256', config.razorpay.keySecret)
+      .update(`${upgradeOrderId}|${upgradePayId}`)
+      .digest('hex');
+
+    const beforePayment = Date.now();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/verify-payment',
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: {
+        businessId,
+        orderId: upgradeOrderId,
+        paymentId: upgradePayId,
+        signature,
+      },
+    });
+
+    assert.equal(res.statusCode, 200);
+    const body = JSON.parse(res.body);
+    const expiresAt = new Date(body.expiresAt).getTime();
+    const expectedExpiry = beforePayment + 365 * 24 * 60 * 60 * 1000;
+
+    // Must be within 5 seconds of now + 365 days (resetting validity)
+    assert.ok(Math.abs(expiresAt - expectedExpiry) < 5000);
   });
 });

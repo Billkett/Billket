@@ -46,6 +46,10 @@ model Business {
   subscriptionStatus String             @default("active")
   subscriptionExpiresAt DateTime?
   maxDevices         Int                @default(5)
+  nicUsername        String?
+  nicPassword        String?
+  nicSessionToken    String?
+  nicTokenExpiresAt  DateTime?
   createdAt          DateTime           @default(now())
   ownerId            String?
   owner              User?              @relation(fields: [ownerId], references: [id])
@@ -134,6 +138,7 @@ model Product {
   brand               String?
   hsn                 String?
   barcode             String?
+  barcodeEnabled      Boolean               @default(false)
   unit                String                @default("pc")
   gstRate             Int                   @default(0)
   purchasePrice       Int                   @default(0)
@@ -192,6 +197,11 @@ model Invoice {
   status        String        @default("Finalized")
   notes         String?
   irn           String?
+  ackNo         String?
+  ackDate       String?
+  signedQrCode  String?
+  ewbNo         String?
+  ewbValidUntil String?
   isRecurring   Boolean       @default(false)
   createdAt     DateTime      @default(now())
   items         InvoiceItem[]

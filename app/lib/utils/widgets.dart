@@ -427,12 +427,204 @@ OverlayEntry? _activeMessage;
 Timer? _activeTimer;
 
 /// Shown in the root overlay, not via ScaffoldMessenger: a SnackBar raised from
-/// inside a bottom sheet or dialog is painted behind it and never seen.
+enum NotificationType { success, info, warning, error }
+
+class TopNotificationBanner extends StatefulWidget {
+  final String message;
+  final String? title;
+  final NotificationType type;
+  final VoidCallback onDismiss;
+  final VoidCallback? onTap;
+  final IconData? icon;
+
+  const TopNotificationBanner({
+    super.key,
+    required this.message,
+    this.title,
+    this.type = NotificationType.info,
+    required this.onDismiss,
+    this.onTap,
+    this.icon,
+  });
+
+  @override
+  State<TopNotificationBanner> createState() => _TopNotificationBannerState();
+}
+
+class _TopNotificationBannerState extends State<TopNotificationBanner>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<Offset> _offsetAnimation;
+  late final Animation<double> _fadeAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 320),
+    );
+    _offsetAnimation = Tween<Offset>(
+      begin: const Offset(0, -0.6),
+      end: Offset.zero,
+    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutBack));
+    _fadeAnimation = CurvedAnimation(parent: _controller, curve: Curves.easeOut);
+    _controller.forward();
+  }
+
+  void _dismiss() {
+    _controller.reverse().then((_) {
+      if (mounted) widget.onDismiss();
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final topPadding = MediaQuery.of(context).padding.top;
+    final Color bgColor;
+    final Color borderColor;
+    final Color iconColor;
+    final IconData defaultIcon;
+
+    switch (widget.type) {
+      case NotificationType.success:
+        bgColor = const Color(0xFF0F172A);
+        borderColor = const Color(0xFF10B981);
+        iconColor = const Color(0xFF10B981);
+        defaultIcon = Icons.check_circle_rounded;
+        break;
+      case NotificationType.warning:
+        bgColor = const Color(0xFF1C1917);
+        borderColor = const Color(0xFFF59E0B);
+        iconColor = const Color(0xFFF59E0B);
+        defaultIcon = Icons.warning_amber_rounded;
+        break;
+      case NotificationType.error:
+        bgColor = const Color(0xFF1C1917);
+        borderColor = const Color(0xFFEF4444);
+        iconColor = const Color(0xFFEF4444);
+        defaultIcon = Icons.error_outline_rounded;
+        break;
+      case NotificationType.info:
+        bgColor = const Color(0xFF0F172A);
+        borderColor = const Color(0xFF3B82F6);
+        iconColor = const Color(0xFF3B82F6);
+        defaultIcon = Icons.info_outline_rounded;
+        break;
+    }
+
+    return Positioned(
+      top: topPadding + 8,
+      left: 16,
+      right: 16,
+      child: SlideTransition(
+        position: _offsetAnimation,
+        child: FadeTransition(
+          opacity: _fadeAnimation,
+          child: Dismissible(
+            key: const Key('top_notification_banner'),
+            direction: DismissDirection.up,
+            onDismissed: (_) => widget.onDismiss(),
+            child: Material(
+              color: Colors.transparent,
+              elevation: 8,
+              shadowColor: Colors.black.withOpacity(0.35),
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                onTap: () {
+                  if (widget.onTap != null) {
+                    widget.onTap!();
+                    _dismiss();
+                  } else {
+                    _dismiss();
+                  }
+                },
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: bgColor,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: borderColor.withOpacity(0.65), width: 1.2),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(7),
+                        decoration: BoxDecoration(
+                          color: iconColor.withOpacity(0.18),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(widget.icon ?? defaultIcon, color: iconColor, size: 20),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (widget.title != null) ...[
+                              Text(
+                                widget.title!,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                            ],
+                            Text(
+                              widget.message,
+                              style: TextStyle(
+                                color: Colors.white.withOpacity(0.92),
+                                fontSize: 12.5,
+                                fontWeight: widget.title != null ? FontWeight.normal : FontWeight.w600,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        onTap: _dismiss,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(Icons.close_rounded, color: Colors.white.withOpacity(0.6), size: 18),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Display a top-anchored animated notification banner on the root overlay.
 void showAppMessage(
   BuildContext context,
   String message, {
   bool error = false,
-  Duration duration = const Duration(milliseconds: 1000),
+  bool warning = false,
+  String? title,
+  VoidCallback? onTap,
+  IconData? icon,
+  Duration? duration,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
@@ -440,52 +632,37 @@ void showAppMessage(
   _activeTimer = null;
   _activeMessage?.remove();
   _activeMessage = null;
+
+  final type = error
+      ? NotificationType.error
+      : (warning ? NotificationType.warning : NotificationType.success);
+
+  final displayDuration = duration ??
+      (error || warning
+          ? const Duration(milliseconds: 5000)
+          : const Duration(milliseconds: 3500));
+
   late final OverlayEntry entry;
   entry = OverlayEntry(
-    builder: (context) => Positioned(
-      left: 16,
-      right: 16,
-      bottom: MediaQuery.of(context).padding.bottom + 20,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () {
-          if (_activeMessage == entry) {
-            _activeTimer?.cancel();
-            _activeTimer = null;
-            entry.remove();
-            _activeMessage = null;
-          }
-        },
-        child: Material(
-          color: error ? StitchColors.error : StitchColors.textPrimary,
-          borderRadius: BorderRadius.circular(10),
-          elevation: 6,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Row(
-              children: [
-                Icon(
-                  error ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded,
-                  color: Colors.white,
-                  size: 18,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    message,
-                    style: const TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+    builder: (context) => TopNotificationBanner(
+      message: message,
+      title: title,
+      type: type,
+      onTap: onTap,
+      icon: icon,
+      onDismiss: () {
+        if (_activeMessage == entry) {
+          _activeTimer?.cancel();
+          _activeTimer = null;
+          entry.remove();
+          _activeMessage = null;
+        }
+      },
     ),
   );
   _activeMessage = entry;
   overlay.insert(entry);
-  _activeTimer = Timer(duration, () {
+  _activeTimer = Timer(displayDuration, () {
     if (_activeMessage == entry) {
       entry.remove();
       _activeMessage = null;

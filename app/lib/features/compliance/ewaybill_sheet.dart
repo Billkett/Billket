@@ -10,6 +10,7 @@ import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
 import 'ewaybill_slip_screen.dart';
+import 'nic_credentials_sheet.dart';
 
 class EWayBillSheet extends StatefulWidget {
   const EWayBillSheet({
@@ -81,7 +82,7 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
         context,
         featureName: 'E-Way Bill Automation',
         description: 'Generate statutory Government E-Way bills with real-time tracking and printable Form EWB-01 slips via Sandbox.co.in.',
-        requiredTier: SubscriptionTier.businessPro,
+        requiredTier: SubscriptionTier.silver,
         bulletPoints: const [
           'Direct Sandbox.co.in E-Way Bill Gateway',
           'Automatic Part A & Part B vehicle updates',
@@ -126,7 +127,21 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
       }
     } catch (e) {
       if (mounted) {
-        showAppMessage(context, 'E-Way Bill error: $e', error: true);
+        final errStr = e.toString();
+        if (errStr.contains('NIC_CREDENTIALS_REQUIRED') ||
+            errStr.contains('credentials required') ||
+            errStr.contains('NIC authentication failed') ||
+            errStr.contains('NIC_AUTH_FAILED')) {
+          showAppMessage(context, 'NIC portal credentials required to generate official E-Way Bill', error: true);
+          NicCredentialsSheet.show(
+            context,
+            onSaved: () {
+              if (mounted) _generate();
+            },
+          );
+        } else {
+          showAppMessage(context, 'E-Way Bill error: $e', error: true);
+        }
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -519,6 +534,17 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
                           icon: const Icon(Icons.bolt_rounded),
                           label: const Text('Generate E-Way Bill (1-Tap)', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                           onPressed: _generate,
+                        ),
+                        const SizedBox(height: 8),
+                        Center(
+                          child: TextButton.icon(
+                            onPressed: () => NicCredentialsSheet.show(context),
+                            icon: const Icon(Icons.vpn_key_outlined, size: 15, color: StitchColors.textSecondary),
+                            label: const Text(
+                              'NIC Portal Login Settings',
+                              style: TextStyle(fontSize: 12, color: StitchColors.textSecondary),
+                            ),
+                          ),
                         ),
                       ],
                     ),

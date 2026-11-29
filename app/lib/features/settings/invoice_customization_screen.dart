@@ -981,7 +981,12 @@ class _InvoiceCustomizationScreenState extends State<InvoiceCustomizationScreen>
                         child: biz.logoPath != null && File(biz.logoPath!).existsSync()
                             ? ClipRRect(
                                 borderRadius: BorderRadius.circular(9),
-                                child: Image.file(File(biz.logoPath!), fit: BoxFit.cover),
+                                child: Image.file(
+                                  File(biz.logoPath!),
+                                  fit: BoxFit.cover,
+                                  cacheWidth: 200,
+                                  cacheHeight: 200,
+                                ),
                               )
                             : const Icon(Icons.storefront_rounded, color: StitchColors.textSecondary, size: 30),
                       ),
@@ -1209,7 +1214,12 @@ class _InvoiceCustomizationScreenState extends State<InvoiceCustomizationScreen>
                           color: StitchColors.surfaceVariant,
                         ),
                         child: settings.signatureImagePath != null && File(settings.signatureImagePath!).existsSync()
-                            ? Image.file(File(settings.signatureImagePath!), fit: BoxFit.contain)
+                            ? Image.file(
+                                File(settings.signatureImagePath!),
+                                fit: BoxFit.contain,
+                                cacheWidth: 300,
+                                cacheHeight: 150,
+                              )
                             : const Center(child: Icon(Icons.draw_rounded, size: 22, color: StitchColors.textSecondary)),
                       ),
                       const SizedBox(width: 12),

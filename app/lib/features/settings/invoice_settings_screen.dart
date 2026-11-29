@@ -757,6 +757,8 @@ class _InvoiceSettingsScreenState extends State<InvoiceSettingsScreen> {
                         child: Image.file(
                           File(_logoPath!),
                           fit: BoxFit.contain,
+                          cacheWidth: 300,
+                          cacheHeight: 300,
                           errorBuilder: (_, __, ___) => const Center(
                             child: Icon(Icons.image_not_supported_outlined, size: 20, color: Colors.grey),
                           ),
@@ -1106,6 +1108,8 @@ class _InvoiceSettingsScreenState extends State<InvoiceSettingsScreen> {
                         child: Image.file(
                           File(_signaturePath!),
                           fit: BoxFit.contain,
+                          cacheWidth: 400,
+                          cacheHeight: 200,
                           errorBuilder: (_, __, ___) => const Center(
                             child: Text('Image not found', style: TextStyle(fontSize: 10, color: Colors.red)),
                           ),

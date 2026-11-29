@@ -54,6 +54,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
   bool hasBatch = false;
   bool hasSerial = false;
   bool saving = false;
+  bool barcodeEnabled = false;
   String? _expiryDate;
 
   @override
@@ -68,6 +69,9 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     if (_expiryDate != null && _expiryDate!.isNotEmpty) {
       hasBatch = true;
     }
+    barcodeEnabled = widget.product != null
+        ? (widget.product!.barcodeEnabled || (widget.product!.barcode?.trim().isNotEmpty == true))
+        : false;
     final p = widget.product;
     if (p != null) {
       _name.text = p.name;
@@ -85,7 +89,10 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
       _description.text = p.description ?? '';
       _lowStockThreshold.text = p.lowStockThreshold.toString();
     } else if (widget.initialBarcode != null && widget.initialBarcode!.isNotEmpty) {
-      _barcode.text = widget.initialBarcode!;
+      if (SubscriptionService.instance.canAccessBarcode) {
+        barcodeEnabled = true;
+        _barcode.text = widget.initialBarcode!;
+      }
     }
   }
 
@@ -170,7 +177,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
         return;
       }
 
-      final hasBarcode = _barcode.text.trim().isNotEmpty;
+      final hasBarcode = barcodeEnabled && _barcode.text.trim().isNotEmpty;
       if (hasBarcode && !SubscriptionService.instance.canAccessBarcode) {
         setState(() => saving = false);
         if (mounted) {
@@ -203,7 +210,8 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
         brand: _brand.text.trim().isEmpty ? null : _brand.text.trim(),
         category: _category.text.trim().isEmpty ? null : _category.text.trim(),
         hsn: _hsn.text.trim().isEmpty ? null : _hsn.text.trim(),
-        barcode: _barcode.text.trim().isEmpty ? null : _barcode.text.trim(),
+        barcodeEnabled: barcodeEnabled,
+        barcode: (barcodeEnabled && _barcode.text.trim().isNotEmpty) ? _barcode.text.trim() : null,
         unit: unit ?? 'PCS',
         gstRate: gstRate,
         purchasePrice: canViewCosts
@@ -240,6 +248,29 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     final editing = widget.product != null;
     return PhysicalBarcodeScannerListener(
       onBarcodeScanned: (code) {
+        if (!barcodeEnabled) {
+          if (!SubscriptionService.instance.canAccessBarcode) {
+            UpgradePaywallSheet.show(
+              context,
+              featureName: 'Barcode Scanning & Management',
+              description: 'Assigning barcodes requires Silver or higher plans.',
+              requiredTier: SubscriptionTier.silver,
+              bulletPoints: const [
+                'Assign & scan product barcodes',
+                'Fast POS billing integration',
+                'Low stock alerts & Stock transfer',
+                'E-Way Bill & E-Invoice integration',
+              ],
+            );
+            return;
+          }
+          setState(() {
+            barcodeEnabled = true;
+            _barcode.text = code;
+          });
+          showAppMessage(context, 'Barcode enabled and scanned: $code');
+          return;
+        }
         setState(() => _barcode.text = code);
         showAppMessage(context, 'Barcode scanned: $code');
       },
@@ -264,73 +295,120 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                 Expanded(child: AppTextField(controller: _sku, label: 'SKU')),
               ]),
               const SizedBox(height: 12),
+              AppTextField(controller: _category, label: 'Category'),
+              const SizedBox(height: 12),
               Row(children: [
-                Expanded(child: AppTextField(controller: _category, label: 'Category')),
+                Expanded(child: AppTextField(controller: _hsn, label: 'HSN code')),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: AppTextField(
-                    controller: _barcode,
-                    label: 'Barcode',
-                    suffix: IconButton(
-                      tooltip: 'Scan Barcode',
-                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
-                      onPressed: () async {
-                        if (!SubscriptionService.instance.canAccessBarcode) {
-                          UpgradePaywallSheet.show(
-                            context,
-                            featureName: 'Barcode Scanning & Management',
-                            description: 'Barcode scanning and inventory management is available on Silver and higher plans.',
-                            requiredTier: SubscriptionTier.silver,
-                            bulletPoints: const [
-                              'Scan barcodes with camera & hardware scanner',
-                              'Faster billing with auto product detection',
-                              'Batch & Expiry date management',
-                              'Low stock alerts & Stock transfer',
-                            ],
-                          );
-                          return;
-                        }
-                        final res = await Navigator.push<dynamic>(
-                          context,
-                          MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
-                        );
-                        if (res == null || !mounted) return;
-                        if (res is Product) {
-                          setState(() => _barcode.text = res.barcode ?? res.sku ?? '');
-                        } else if (res is String) {
-                          setState(() => _barcode.text = res.trim());
-                        }
-                      },
+                  child: InkWell(
+                    onTap: () async {
+                      final picked = await showUnitPicker(context, currentUnit: unit);
+                      if (picked != null) {
+                        setState(() => unit = picked);
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(10),
+                    child: InputDecorator(
+                      decoration: inputDecoration('Unit').copyWith(
+                        suffixIcon: const Icon(Icons.arrow_drop_down_rounded, size: 22),
+                      ),
+                      child: Text(
+                        formatUnitDisplay(unit ?? 'PCS'),
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ),
               ]),
-            const SizedBox(height: 12),
-            Row(children: [
-              Expanded(child: AppTextField(controller: _hsn, label: 'HSN code')),
-              const SizedBox(width: 12),
-              Expanded(
-                child: InkWell(
-                  onTap: () async {
-                    final picked = await showUnitPicker(context, currentUnit: unit);
-                    if (picked != null) {
-                      setState(() => unit = picked);
-                    }
-                  },
-                  borderRadius: BorderRadius.circular(10),
-                  child: InputDecorator(
-                    decoration: inputDecoration('Unit').copyWith(
-                      suffixIcon: const Icon(Icons.arrow_drop_down_rounded, size: 22),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.grey.shade200),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.qr_code_scanner_rounded, size: 20, color: StitchColors.primary),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Enable Barcode',
+                                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                              ),
+                              Text(
+                                'Assign barcode for fast POS scanning',
+                                style: TextStyle(fontSize: 11, color: Colors.grey),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          value: barcodeEnabled,
+                          activeThumbColor: StitchColors.primary,
+                          onChanged: (val) {
+                            if (val) {
+                              if (!SubscriptionService.instance.canAccessBarcode) {
+                                UpgradePaywallSheet.show(
+                                  context,
+                                  featureName: 'Barcode Scanning & Management',
+                                  description: 'Assigning barcodes requires Silver or higher plans.',
+                                  requiredTier: SubscriptionTier.silver,
+                                  bulletPoints: const [
+                                    'Assign & scan product barcodes',
+                                    'Fast POS billing integration',
+                                    'Low stock alerts & Stock transfer',
+                                    'E-Way Bill & E-Invoice integration',
+                                  ],
+                                );
+                                return;
+                              }
+                              setState(() => barcodeEnabled = true);
+                            } else {
+                              setState(() {
+                                barcodeEnabled = false;
+                                _barcode.clear();
+                              });
+                            }
+                          },
+                        ),
+                      ],
                     ),
-                    child: Text(
-                      formatUnitDisplay(unit ?? 'PCS'),
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
+                    if (barcodeEnabled) ...[
+                      const SizedBox(height: 10),
+                      AppTextField(
+                        controller: _barcode,
+                        label: 'Barcode value',
+                        suffix: IconButton(
+                          tooltip: 'Scan Barcode',
+                          icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+                          onPressed: () async {
+                            final res = await Navigator.push<dynamic>(
+                              context,
+                              MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
+                            );
+                            if (res == null || !mounted) return;
+                            if (res is Product) {
+                              setState(() => _barcode.text = res.barcode ?? res.sku ?? '');
+                            } else if (res is String) {
+                              setState(() => _barcode.text = res.trim());
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-            ]),
             const SizedBox(height: 12),
             Row(
               children: [

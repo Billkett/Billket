@@ -33,9 +33,17 @@
 # Google Play Core Deferred Components (suppress deferred class warning when split install is unused)
 -dontwarn com.google.android.play.core.**
 
-# Razorpay SDK (requires SDK reflection & JavaScript interfaces)
+# Razorpay SDK (scoped reflection & JavaScript interfaces)
 -dontwarn com.razorpay.**
--keep class com.razorpay.** { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.razorpay.CheckoutActivity {
+    public *;
+}
+-keep class com.razorpay.PaymentResultListener { *; }
+-keep class com.razorpay.PaymentResultWithDataListener { *; }
+-keep class com.razorpay.PaymentData { *; }
 -keepclasseswithmembers class * {
     public void onPaymentSuccess(java.lang.String);
     public void onPaymentError(int, java.lang.String);
@@ -43,13 +51,19 @@
     public void onPaymentError(int, java.lang.String, com.razorpay.PaymentData);
 }
 -dontwarn org.slf4j.**
--keep class com.google.android.gms.wallet.** { *; }
+-keep class com.google.android.gms.wallet.** { public *; }
 
-# Google ML Kit Barcode Scanning & Vision
+# Google ML Kit Barcode Scanning & Vision (scoped interfaces and native JNI)
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
--keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.internal.mlkit_** { *; }
+-keep class com.google.mlkit.vision.barcode.** { public *; }
+-keep class com.google.mlkit.vision.common.** { public *; }
+-keepclassmembers class com.google.mlkit.** {
+    native <methods>;
+}
+-keepclassmembers class com.google.android.gms.internal.mlkit_** {
+    native <methods>;
+}
 
 # Biometrics / Local Auth
 -dontwarn androidx.biometric.**

@@ -28,6 +28,7 @@ import 'import_screen.dart';
 import '../subscription/subscription_plans_screen.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
 import '../sales/hardware_scanner_dialog.dart';
+import '../compliance/nic_credentials_sheet.dart';
 import '../../core/subscription_service.dart';
 import '../../l10n/app_localizations.dart';
 
@@ -175,7 +176,23 @@ class _MoreTabState extends State<MoreTab> {
           'कैश', 'बैंक', 'खाता', 'ক্যাশ', 'ব্যাংক', 'অ্যাকাউন্ট'
         ],
         visible: session.canViewBankBalances,
-        onTap: () => nav(const CashBankHubScreen()),
+        onTap: () {
+          if (!SubscriptionService.instance.canAccessBankManagement) {
+            UpgradePaywallSheet.show(
+              context,
+              featureName: 'Cash & Bank Accounts Hub',
+              description: 'Multi-account bank books, cheque clearing registers, and cash ledgers.',
+              requiredTier: SubscriptionTier.silver,
+              bulletPoints: const [
+                'Unlimited bank accounts and cash in hand registers',
+                'Cheque status tracking (Pending, Cleared, Bounced)',
+                'Available on Silver, Gold, and Business Pro plans',
+              ],
+            );
+            return;
+          }
+          nav(const CashBankHubScreen());
+        },
       ),
       _SettingsItem(
         icon: Icons.bar_chart_rounded,
@@ -204,7 +221,23 @@ class _MoreTabState extends State<MoreTab> {
           'ऑडिट', 'लॉग', 'অডিট', 'লগ'
         ],
         visible: session.canViewAuditTrail,
-        onTap: () => nav(const AuditTrailScreen()),
+        onTap: () {
+          if (!SubscriptionService.instance.canAccessAuditTrail) {
+            UpgradePaywallSheet.show(
+              context,
+              featureName: 'MCA Audit Trail & Edit Logs',
+              description: 'Continuous tamper-evident activity log, invoice edits & cancellations diffs.',
+              requiredTier: SubscriptionTier.silver,
+              bulletPoints: const [
+                'Ministry of Corporate Affairs compliant audit trail',
+                'Immutable logging of all creation, update, and deletion events',
+                'Available on Silver, Gold, and Business Pro plans',
+              ],
+            );
+            return;
+          }
+          nav(const AuditTrailScreen());
+        },
       ),
       _SettingsItem(
         icon: Icons.cloud_upload_outlined,
@@ -322,6 +355,33 @@ class _MoreTabState extends State<MoreTab> {
             return;
           }
           nav(const InvoiceSettingsScreen());
+        },
+      ),
+      _SettingsItem(
+        icon: Icons.account_balance_rounded,
+        title: t('E-Invoice & E-Way Bill (NIC)', 'ई-इनवॉयस व ई-वे बिल (NIC)', 'ই-ইনভয়েস ও ই-ওয়ে বিল (NIC)'),
+        searchKeywords: const [
+          'einvoice', 'ewaybill', 'nic', 'compliance', 'irn', 'qr', 'portal', 'credentials', 'sandbox', 'gst',
+          'ई-इनवॉयस', 'ई-वे बिल', 'জিএসটি', 'ই-ইনভয়েস'
+        ],
+        visible: session.canManageBusinessSettings,
+        onTap: () {
+          if (!SubscriptionService.instance.canAccessEInvoice) {
+            UpgradePaywallSheet.show(
+              context,
+              featureName: 'Government E-Invoice & E-Way Bill',
+              description: 'Official NIC E-Invoice (IRN) and E-Way Bill integration via Sandbox.co.in is available on Silver and higher plans.',
+              requiredTier: SubscriptionTier.silver,
+              bulletPoints: const [
+                'Instant B2B Government E-Invoice IRN & Signed QR',
+                'NIC Standard Form EWB-01 E-Way Bill Generation',
+                'Statutory distance calculation & validity tracking',
+                '24-Hour statutory cancellation & portal sync',
+              ],
+            );
+            return;
+          }
+          NicCredentialsSheet.show(context);
         },
       ),
       _SettingsItem(

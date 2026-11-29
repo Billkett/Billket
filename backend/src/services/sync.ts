@@ -327,6 +327,9 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
     case 'product':
     case 'products': {
       const name = data.name ?? 'Item';
+      const barcodeEnabled = data.barcode_enabled !== undefined
+        ? Boolean(data.barcode_enabled === 1 || data.barcode_enabled === true)
+        : Boolean(data.barcode && String(data.barcode).trim().length > 0);
       await prisma.product.upsert({
         where: { id: scopedId },
         create: {
@@ -339,6 +342,7 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
           brand: data.brand ?? null,
           hsn: data.hsn ?? null,
           barcode: data.barcode ?? null,
+          barcodeEnabled,
           unit: data.unit ?? 'pc',
           gstRate: Math.round(Number(data.gst_rate ?? data.gstRate ?? 0)),
           purchasePrice: Math.round(Number(data.purchase_price ?? data.purchasePrice ?? 0)),
@@ -354,6 +358,9 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
           name,
           sku: data.sku ?? undefined,
           barcode: data.barcode ?? undefined,
+          barcodeEnabled: data.barcode_enabled !== undefined
+            ? Boolean(data.barcode_enabled === 1 || data.barcode_enabled === true)
+            : undefined,
           salePrice: data.sale_price !== undefined ? Math.round(Number(data.sale_price)) : undefined,
           purchasePrice: data.purchase_price !== undefined ? Math.round(Number(data.purchase_price)) : undefined,
           stock: data.stock !== undefined ? Number(data.stock) : undefined,

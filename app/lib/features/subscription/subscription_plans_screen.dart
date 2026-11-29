@@ -449,6 +449,16 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
     bool isCurrent = false,
     bool isRecommended = false,
   }) {
+    final subService = SubscriptionService.instance;
+    final currentTier = subService.currentTier;
+    final isUpgrade = !isCurrent &&
+        currentTier != SubscriptionTier.free &&
+        !subService.isExpired &&
+        tier.annualPriceInInr > currentTier.annualPriceInInr;
+
+    final credit = isUpgrade ? currentTier.annualPriceInInr : 0;
+    final due = isUpgrade ? (tier.annualPriceInInr - credit) : tier.annualPriceInInr;
+
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -528,29 +538,81 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
                 const SizedBox(height: 16),
 
                 // Pricing
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Text(
-                      price,
+                if (isUpgrade) ...[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Text(
+                        '₹$due',
+                        style: const TextStyle(
+                          fontSize: 32,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF0F172A),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        price,
+                        style: TextStyle(
+                          fontSize: 16,
+                          color: Colors.grey.shade400,
+                          decoration: TextDecoration.lineThrough,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        period,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: Colors.grey.shade600,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECFDF5),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: const Color(0xFFA7F3D0)),
+                    ),
+                    child: Text(
+                      '₹$credit Paid Plan Credit Applied • Validity Resets to 1 Year',
                       style: const TextStyle(
-                        fontSize: 32,
-                        fontWeight: FontWeight.w900,
-                        color: Color(0xFF0F172A),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF047857),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    Text(
-                      period,
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: Colors.grey.shade600,
-                        fontWeight: FontWeight.w600,
+                  ),
+                ] else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Text(
+                        price,
+                        style: const TextStyle(
+                          fontSize: 32,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF0F172A),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                      const SizedBox(width: 4),
+                      Text(
+                        period,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: Colors.grey.shade600,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
                 const SizedBox(height: 16),
                 const Divider(),
                 const SizedBox(height: 12),
@@ -601,7 +663,9 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
                     ),
                     onPressed: isCurrent ? null : () => _handleUpgrade(tier),
                     child: Text(
-                      isCurrent ? 'Current Plan' : 'Upgrade to $title',
+                      isCurrent
+                          ? 'Current Plan'
+                          : (isUpgrade ? 'Upgrade for ₹$due' : 'Upgrade to $title'),
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,

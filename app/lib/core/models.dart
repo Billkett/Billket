@@ -471,12 +471,14 @@ class Product {
     this.description,
     this.expiryDate,
     this.inactive = false,
+    this.barcodeEnabled = false,
   });
   final int? id;
   String name;
   String? sku;
   String? itemCode;
   String? barcode;
+  bool barcodeEnabled;
   String? category;
   String? brand;
   String? hsn;
@@ -528,6 +530,7 @@ class Product {
         'description': description,
         'expiry_date': expiryDate,
         'inactive': inactive ? 1 : 0,
+        'barcode_enabled': barcodeEnabled ? 1 : 0,
       };
 
   static Product fromMap(Map<String, Object?> map) => Product(
@@ -536,6 +539,7 @@ class Product {
         sku: map['sku'] as String?,
         itemCode: map['item_code'] as String?,
         barcode: map['barcode'] as String?,
+        barcodeEnabled: (map['barcode_enabled'] as int? ?? ((map['barcode'] as String?)?.trim().isNotEmpty == true ? 1 : 0)) == 1,
         category: map['category'] as String?,
         brand: map['brand'] as String?,
         hsn: map['hsn'] as String?,

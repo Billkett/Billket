@@ -291,6 +291,13 @@ class SubscriptionService extends ChangeNotifier {
       (_currentTier == SubscriptionTier.gold ||
           _currentTier == SubscriptionTier.businessPro);
 
+  bool get canAccessNearExpiryAlert =>
+      !isExpired &&
+      (_currentTier == SubscriptionTier.gold ||
+          _currentTier == SubscriptionTier.businessPro);
+
+  bool get canAccessAuditTrail => canAccessSalesOrders;
+
   bool get canAccessBalanceSheet => canAccessAccountingModule;
 
   bool get canAccessPartyWisePL => canAccessAccountingModule;

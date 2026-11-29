@@ -443,9 +443,105 @@ function getRazorpayClient(): Razorpay {
   });
 }
 
+export interface UpgradeQuote {
+  currentTier: string;
+  targetTier: string;
+  targetPriceInPaise: number;
+  creditInPaise: number;
+  netPayableInPaise: number;
+  targetPriceInInr: number;
+  creditInInr: number;
+  netPayableInInr: number;
+  validityDays: number;
+  isUpgrade: boolean;
+}
+
+/**
+ * Calculates authoritative upgrade credit.
+ * Credits full amount paid for active unexpired plan towards higher tier.
+ * Validity always resets to 1 year (365 days) from upgrade date.
+ */
+export async function calculateUpgradeQuote(
+  businessId: string,
+  targetTier: string
+): Promise<UpgradeQuote> {
+  const normalizedTargetTier = targetTier.toLowerCase().trim().replace('-', '_');
+  const targetPlan = SUBSCRIPTION_PLANS[normalizedTargetTier];
+  if (!targetPlan || targetPlan.amountInPaise <= 0) {
+    throw new Error('INVALID_TARGET_PLAN');
+  }
+
+  const business = await prisma.business.findUnique({
+    where: { id: businessId },
+  });
+  if (!business) {
+    throw new Error('BUSINESS_NOT_FOUND');
+  }
+
+  const now = new Date();
+  const currentTier = (business.subscriptionTier || 'free').toLowerCase();
+  const isPaidAndActive =
+    business.subscriptionExpiresAt &&
+    new Date(business.subscriptionExpiresAt).getTime() > now.getTime() &&
+    currentTier !== 'free';
+
+  let creditInPaise = 0;
+
+  if (isPaidAndActive) {
+    const lastPaidOrder = await prisma.subscriptionOrder.findFirst({
+      where: {
+        businessId,
+        status: 'paid',
+      },
+      orderBy: { paidAt: 'desc' },
+    });
+
+    if (lastPaidOrder && lastPaidOrder.amount > 0) {
+      creditInPaise = lastPaidOrder.amount;
+    } else {
+      const currentPlan = SUBSCRIPTION_PLANS[currentTier];
+      if (currentPlan) {
+        creditInPaise = currentPlan.amountInPaise;
+      }
+    }
+  }
+
+  const tierRanks: Record<string, number> = {
+    free: 0,
+    starter: 1,
+    silver: 2,
+    gold: 3,
+    business_pro: 3,
+  };
+  const currentRank = tierRanks[currentTier] ?? 0;
+  const targetRank = tierRanks[targetPlan.tier] ?? 0;
+
+  // Credit applies only when upgrading to a strictly higher tier
+  if (targetRank <= currentRank || !isPaidAndActive) {
+    creditInPaise = 0;
+  }
+
+  creditInPaise = Math.min(creditInPaise, targetPlan.amountInPaise);
+  const netPayableInPaise = Math.max(0, targetPlan.amountInPaise - creditInPaise);
+
+  return {
+    currentTier,
+    targetTier: targetPlan.tier,
+    targetPriceInPaise: targetPlan.amountInPaise,
+    creditInPaise,
+    netPayableInPaise,
+    targetPriceInInr: Math.round(targetPlan.amountInPaise / 100),
+    creditInInr: Math.round(creditInPaise / 100),
+    netPayableInInr: Math.round(netPayableInPaise / 100),
+    validityDays: 365,
+    isUpgrade: creditInPaise > 0,
+  };
+}
+
 /**
  * Creates an order directly with Razorpay server.
- * Guarantees price integrity by deriving amount exclusively from the verified plan catalog.
+ * Guarantees price integrity by deriving amount exclusively from the verified plan catalog
+ * and applying server-verified upgrade credit.
  */
 export async function createSubscriptionOrder(params: {
   businessId: string;
@@ -494,38 +590,45 @@ export async function createSubscriptionOrder(params: {
     throw new Error('BUSINESS_NOT_FOUND');
   }
 
-  const receipt = `rcpt_${params.businessId.slice(-6)}_${Date.now().toString().slice(-6)}`;
+  // Calculate authoritative upgrade quote with credit discount
+  const quote = await calculateUpgradeQuote(business.id, plan.tier);
+  const payableAmountInPaise = quote.netPayableInPaise;
+
+  const receipt = `rcpt_${business.id.slice(-6)}_${Date.now().toString().slice(-6)}`;
   let rzpOrderId = '';
 
   try {
     const razorpay = getRazorpayClient();
     const order = await razorpay.orders.create({
-      amount: plan.amountInPaise,
+      amount: payableAmountInPaise,
       currency: plan.currency,
       receipt,
       notes: {
-        businessId: params.businessId,
+        businessId: business.id,
         businessName: business.name,
         tier: plan.tier,
         planName: plan.name,
         billingCycle: plan.billingCycle,
         userId: params.userId ?? '',
+        originalPrice: String(quote.targetPriceInInr),
+        creditApplied: String(quote.creditInInr),
+        netPayable: String(quote.netPayableInInr),
+        isUpgrade: String(quote.isUpgrade),
       },
     });
     rzpOrderId = order.id;
   } catch (err: any) {
-    // If Razorpay API rejects or keys need direct REST fallback
     console.warn('[Razorpay] Orders API fallback or error:', err?.message || err);
     throw new Error(`RAZORPAY_API_ERROR: ${err?.message || 'Failed to initialize payment order'}`);
   }
 
   // Persist order in database for non-repudiation and cryptographic audit trail
-  const subscriptionOrder = await prisma.subscriptionOrder.create({
+  await prisma.subscriptionOrder.create({
     data: {
       orderId: rzpOrderId,
-      businessId: params.businessId,
+      businessId: business.id,
       tier: plan.tier,
-      amount: plan.amountInPaise,
+      amount: payableAmountInPaise,
       currency: plan.currency,
       status: 'created',
       receipt,
@@ -533,13 +636,19 @@ export async function createSubscriptionOrder(params: {
         planName: plan.name,
         tier: plan.tier,
         userId: params.userId,
+        targetPriceInInr: quote.targetPriceInInr,
+        creditInInr: quote.creditInInr,
+        netPayableInInr: quote.netPayableInInr,
+        isUpgrade: quote.isUpgrade,
       }),
     },
   });
 
   return {
     orderId: rzpOrderId,
-    amount: plan.amountInPaise,
+    amount: payableAmountInPaise,
+    originalAmount: quote.targetPriceInPaise,
+    creditApplied: quote.creditInPaise,
     currency: plan.currency,
     keyId: config.razorpay.keyId,
     businessName: business.name,
@@ -548,7 +657,8 @@ export async function createSubscriptionOrder(params: {
     plan: {
       id: plan.id,
       name: plan.name,
-      priceInInr: plan.priceInInr,
+      priceInInr: quote.netPayableInInr,
+      originalPriceInInr: quote.targetPriceInInr,
       tier: plan.tier,
     },
   };
@@ -617,17 +727,8 @@ export async function verifySubscriptionPayment(params: {
     where: { id: businessId },
   });
 
-  // Calculate 1-year extension
-  let expiresAt = new Date();
-  if (
-    currentBusiness?.subscriptionExpiresAt &&
-    new Date(currentBusiness.subscriptionExpiresAt).getTime() > now.getTime()
-  ) {
-    expiresAt = new Date(currentBusiness.subscriptionExpiresAt);
-    expiresAt.setFullYear(expiresAt.getFullYear() + 1);
-  } else {
-    expiresAt.setFullYear(now.getFullYear() + 1);
-  }
+  // Validity resets to exactly 1 year (365 days) from the upgrade payment confirmation date
+  const expiresAt = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
 
   const plan = SUBSCRIPTION_PLANS[existingOrder.tier] || SUBSCRIPTION_PLANS['silver'];
 
@@ -720,8 +821,8 @@ export async function handleRazorpayWebhook(params: {
 
       if (dbOrder && dbOrder.status !== 'paid') {
         const now = new Date();
-        const expiresAt = new Date();
-        expiresAt.setFullYear(now.getFullYear() + 1);
+        // Validity resets to exactly 1 year (365 days) from the upgrade payment confirmation date
+        const expiresAt = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
 
         await prisma.$transaction(async (tx) => {
           await tx.subscriptionOrder.update({

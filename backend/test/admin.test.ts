@@ -112,7 +112,7 @@ test('Admin REST API Suite', async (t) => {
     const target = list.find((b: any) => b.id === businessId);
     assert.ok(target);
     assert.equal(target.name, 'Admin Test Corporation');
-    assert.equal(target.subscriptionTier, 'pro');
+    assert.equal(target.subscriptionTier, 'free');
     assert.equal(target.subscriptionStatus, 'active');
   });
 

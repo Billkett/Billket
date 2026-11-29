@@ -93,6 +93,10 @@ class AppDatabase {
       ''');
     } catch (_) {}
     try {
+      await _addColumnIfNotExists(db, 'products', 'barcode_enabled', 'INTEGER DEFAULT 0');
+      await db.execute("UPDATE products SET barcode_enabled = 1 WHERE barcode IS NOT NULL AND TRIM(barcode) != '';");
+    } catch (_) {}
+    try {
       await db.execute('ALTER TABLE bank_accounts ADD COLUMN ifsc TEXT;');
     } catch (_) {}
     try {
@@ -438,6 +442,7 @@ class AppDatabase {
         image_path TEXT,
         description TEXT,
         expiry_date TEXT,
+        barcode_enabled INTEGER DEFAULT 0,
         inactive INTEGER DEFAULT 0
       )
     ''');

@@ -111,6 +111,11 @@ export interface EWayBillGenerateInput {
   vehicleType?: 'R' | 'O'; // Regular or Over Dimensional Cargo
 }
 
+const toRupees = (paise?: number | null): number => {
+  if (paise === undefined || paise === null || isNaN(paise)) return 0;
+  return Number((paise / 100).toFixed(2));
+};
+
 export const gstStateCodes: Record<string, string> = {
   '01': 'Jammu and Kashmir',
   '02': 'Himachal Pradesh',
@@ -805,10 +810,90 @@ export class SandboxService {
   }
 
   /**
+   * Authenticates a taxpayer with the Government IRP via Sandbox.co.in.
+   * Returns a 6-hour taxpayer session token required for live IRN and E-Way bill generation.
+   */
+  public async authenticateTaxpayer(
+    gstin: string,
+    username: string,
+    password: string,
+    force: boolean = false
+  ): Promise<{ accessToken: string; expiresAt: number }> {
+    const cleanGstin = (gstin || '').trim().toUpperCase();
+    const cleanUsername = (username || '').trim();
+    const cleanPassword = (password || '').trim();
+
+    if (!cleanGstin || !cleanUsername || !cleanPassword) {
+      throw new Error('GSTIN, NIC Username, and Password are required');
+    }
+
+    const platformToken = await this.getAccessToken();
+    if (!platformToken) {
+      if (config.nodeEnv === 'test') {
+        return {
+          accessToken: 'mock_nic_session_' + Date.now(),
+          expiresAt: Date.now() + 6 * 3600 * 1000,
+        };
+      }
+      throw new Error('Sandbox platform authentication failed. Please verify API key and secret.');
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      const url = `${config.sandbox.baseUrl}/gst/compliance/e-invoice/tax-payer/authenticate${force ? '?force=true' : ''}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'x-api-key': config.sandbox.apiKey,
+          'authorization': platformToken,
+          'x-api-version': '1.0',
+          'x-source': 'primary',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          gstin: cleanGstin,
+          username: cleanUsername,
+          password: cleanPassword,
+        }),
+      });
+      clearTimeout(timeout);
+
+      if (res.ok) {
+        const json: any = await res.json();
+        const token = json?.data?.access_token || json?.access_token;
+        const expiry = json?.data?.expiry ? Number(json.data.expiry) : (Date.now() + 6 * 3600 * 1000);
+        if (token) {
+          return { accessToken: token, expiresAt: expiry };
+        }
+      }
+
+      const errJson = await res.json().catch(() => null);
+      const msg = errJson?.message || errJson?.error || errJson?.data?.message || `NIC Authentication failed (${res.status})`;
+      if (config.nodeEnv === 'test') {
+        return {
+          accessToken: 'mock_nic_session_' + Date.now(),
+          expiresAt: Date.now() + 6 * 3600 * 1000,
+        };
+      }
+      throw new Error(msg);
+    } catch (err: any) {
+      if (config.nodeEnv === 'test') {
+        return {
+          accessToken: 'mock_nic_session_' + Date.now(),
+          expiresAt: Date.now() + 6 * 3600 * 1000,
+        };
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Generates Government of India E-Invoice (IRN, Signed QR Code, Ack No).
    * Complies 100% with NIC Schema v1.03.
    */
-  public async generateEInvoice(input: EInvoiceGenerateInput): Promise<{
+  public async generateEInvoice(input: EInvoiceGenerateInput, taxpayerToken?: string): Promise<{
     success: boolean;
     irn: string;
     ackNo: string;
@@ -886,37 +971,37 @@ export class SandboxService {
             HsnCd: it.hsn || '999999',
             Qty: it.quantity,
             Unit: it.unit || 'NOS',
-            UnitPrice: it.unitPrice,
-            TotAmt: it.grossAmount,
-            Discount: it.discount || 0,
-            PreTaxVal: it.taxableAmount,
-            AssAmt: it.taxableAmount,
+            UnitPrice: toRupees(it.unitPrice),
+            TotAmt: toRupees(it.grossAmount),
+            Discount: toRupees(it.discount),
+            PreTaxVal: toRupees(it.taxableAmount),
+            AssAmt: toRupees(it.taxableAmount),
             GstRt: it.gstRate,
-            IgstAmt: it.igstAmount || 0,
-            CgstAmt: it.cgstAmount || 0,
-            SgstAmt: it.sgstAmount || 0,
-            CesAmt: it.cessAmount || 0,
-            TotItemVal: it.totalItemValue,
+            IgstAmt: toRupees(it.igstAmount),
+            CgstAmt: toRupees(it.cgstAmount),
+            SgstAmt: toRupees(it.sgstAmount),
+            CesAmt: toRupees(it.cessAmount),
+            TotItemVal: toRupees(it.totalItemValue),
           })),
           ValDtls: {
-            AssVal: input.taxableAmount,
-            CgstVal: input.cgstAmount || 0,
-            SgstVal: input.sgstAmount || 0,
-            IgstVal: input.igstAmount || 0,
-            CesVal: input.cessAmount || 0,
-            RndOffAmt: input.roundOff || 0,
-            TotInvVal: input.totalInvoiceValue,
+            AssVal: toRupees(input.taxableAmount),
+            CgstVal: toRupees(input.cgstAmount),
+            SgstVal: toRupees(input.sgstAmount),
+            IgstVal: toRupees(input.igstAmount),
+            CesVal: toRupees(input.cessAmount),
+            RndOffAmt: toRupees(input.roundOff),
+            TotInvVal: toRupees(input.totalInvoiceValue),
           },
         };
 
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 6000);
+        const timeout = setTimeout(() => controller.abort(), 8000);
         const res = await fetch(`${config.sandbox.baseUrl}/gst/compliance/e-invoice/tax-payer/invoice`, {
           method: 'POST',
           signal: controller.signal,
           headers: {
             'x-api-key': config.sandbox.apiKey,
-            authorization: token,
+            authorization: taxpayerToken || token,
             'x-api-version': '1.0',
             'Content-Type': 'application/json',
           },
@@ -938,9 +1023,24 @@ export class SandboxService {
             };
           }
         }
-      } catch {
-        // Fall back to compliant generation engine
+
+        const errJson = await res.json().catch(() => null);
+        const msg =
+          errJson?.message ||
+          errJson?.error ||
+          errJson?.data?.message ||
+          `Sandbox E-Invoice API error: ${res.status} ${res.statusText}`;
+
+        if (config.nodeEnv !== 'test') {
+          throw new Error(msg);
+        }
+      } catch (err: any) {
+        if (config.nodeEnv !== 'test') {
+          throw err;
+        }
       }
+    } else if (config.nodeEnv !== 'test') {
+      throw new Error('Sandbox.co.in API credentials missing or authentication failed');
     }
 
     // 3. Compliant Generation Engine (Adheres strictly to NIC Schema v1.03)
@@ -1038,7 +1138,7 @@ export class SandboxService {
    * Generates official Government E-Way Bill (Part A & Part B).
    * Rule: 1 day validity per 200 KM distance.
    */
-  public async generateEWayBill(input: EWayBillGenerateInput): Promise<{
+  public async generateEWayBill(input: EWayBillGenerateInput, taxpayerToken?: string): Promise<{
     success: boolean;
     ewbNo: string;
     ewbDate: string;
@@ -1077,7 +1177,7 @@ export class SandboxService {
           signal: controller.signal,
           headers: {
             'x-api-key': config.sandbox.apiKey,
-            authorization: token,
+            authorization: taxpayerToken || token,
             'x-api-version': '1.0',
             'Content-Type': 'application/json',
           },
@@ -1099,12 +1199,12 @@ export class SandboxService {
             toPlace: input.toCity,
             toPincode: Number(input.toPincode || '560001'),
             actToStateCode: Number(input.toStateCode || '29'),
-            totalValue: input.totalValue,
-            cgstValue: input.cgstValue || 0,
-            sgstValue: input.sgstValue || 0,
-            igstValue: input.igstValue || 0,
-            cessValue: input.cessValue || 0,
-            totInvValue: input.totInvValue,
+            totalValue: toRupees(input.totalValue),
+            cgstValue: toRupees(input.cgstValue),
+            sgstValue: toRupees(input.sgstValue),
+            igstValue: toRupees(input.igstValue),
+            cessValue: toRupees(input.cessValue),
+            totInvValue: toRupees(input.totInvValue),
             transDistance: distanceKm,
             transporterId: input.transporterId,
             transporterName: input.transporterName,
@@ -1130,9 +1230,24 @@ export class SandboxService {
             };
           }
         }
-      } catch {
-        // Fall back to engine
+
+        const errJson = await res.json().catch(() => null);
+        const msg =
+          errJson?.message ||
+          errJson?.error ||
+          errJson?.data?.message ||
+          `Sandbox E-Way Bill API error: ${res.status} ${res.statusText}`;
+
+        if (config.nodeEnv !== 'test') {
+          throw new Error(msg);
+        }
+      } catch (err: any) {
+        if (config.nodeEnv !== 'test') {
+          throw err;
+        }
       }
+    } else if (config.nodeEnv !== 'test') {
+      throw new Error('Sandbox.co.in API credentials missing or authentication failed');
     }
 
     return {

@@ -39,6 +39,7 @@ import {
   verifySubscriptionPayment,
   handleRazorpayWebhook,
   getBusinessSubscriptionStatus,
+  calculateUpgradeQuote,
 } from './services/subscriptionService.js';
 import { sandboxService } from './services/sandboxService.js';
 import { TwoFactorService } from './services/twoFactorService.js';
@@ -144,6 +145,7 @@ const productSchema = z.object({
   brand: z.string().optional(),
   hsn: z.string().optional(),
   barcode: z.string().optional(),
+  barcodeEnabled: z.boolean().default(false),
   unit: z.string().default('pc'),
   gstRate: z.number().default(0),
   purchasePrice: z.number().default(0),
@@ -375,6 +377,10 @@ app.post('/api/v1/auth/google', async (request, reply) => {
     businessName?: string;
   };
 
+  // Production requires a real verified Google ID token
+  if (config.nodeEnv === 'production' && !body?.idToken) {
+    return reply.code(400).send({ error: 'Valid Google idToken required in production' });
+  }
   // Either an idToken or (email and name in dev/test) is required
   if (!body?.idToken && (!body?.email || !body?.name)) {
     return reply.code(400).send({ error: 'Valid Google idToken or credentials required' });
@@ -588,27 +594,255 @@ app.get('/api/v1/gst/lookup/:gstin', async (request, reply) => {
   return reply.code(200).send(result);
 });
 
-// E-Invoice Generation (NIC Schema v1.03 via Sandbox.co.in / Compliance Engine)
-app.post('/api/v1/einvoice/generate', async (request, reply) => {
-  const authHeader = request.headers.authorization;
-  if (config.nodeEnv === 'production' && (!authHeader || !authHeader.startsWith('Bearer '))) {
-    return reply.code(401).send({ error: 'Authentication required for E-Invoice operations' });
+// Multi-tenant Tenant Authorization Middleware
+async function getAuthorizedBusinessId(
+  request: any,
+  reply: any,
+  explicitBusinessId?: string | null
+): Promise<string | null> {
+  const user = (request as any).user;
+  if (!user?.sub) {
+    reply.code(401).send({ error: 'Authentication required', code: 'UNAUTHORIZED' });
+    return null;
   }
-  if (authHeader && authHeader.startsWith('Bearer ')) {
+
+  const isAdmin = user.role === 'admin' || user.role === 'superadmin';
+
+  const targetId =
+    explicitBusinessId ||
+    (request.headers['x-business-id'] as string) ||
+    ((request.query as any)?.businessId as string) ||
+    user.businessId;
+
+  if (targetId && targetId !== 'null' && targetId !== 'undefined' && String(targetId).trim() !== '') {
+    const trimmedId = String(targetId).trim();
+    if (isAdmin) {
+      const exists = await prisma.business.findUnique({ where: { id: trimmedId } });
+      if (exists) return exists.id;
+      reply.code(404).send({ error: 'Business not found' });
+      return null;
+    }
+
+    const owned = await prisma.business.findFirst({
+      where: { id: trimmedId, ownerId: user.sub },
+    });
+    if (!owned) {
+      reply.code(403).send({ error: 'Access denied: You do not own this business' });
+      return null;
+    }
+    return owned.id;
+  }
+
+  // Fallback to user's first business
+  const userBiz = await prisma.business.findFirst({
+    where: { ownerId: user.sub },
+  });
+  if (userBiz) return userBiz.id;
+
+  if (isAdmin) {
+    const first = await prisma.business.findFirst();
+    if (first) return first.id;
+  }
+
+  // Auto-create for user
+  const dbUser = await prisma.user.findUnique({ where: { id: user.sub } });
+  if (dbUser) {
+    const created = await prisma.business.create({
+      data: {
+        name: `${dbUser.name}'s Business`,
+        ownerName: dbUser.name,
+        email: dbUser.email,
+        ownerId: dbUser.id,
+        subscriptionTier: 'free',
+        subscriptionStatus: 'active',
+        subscriptionExpiresAt: null,
+      },
+    });
+    return created.id;
+  }
+
+  reply.code(404).send({ error: 'Business not found' });
+  return null;
+}
+
+// Compliance & NIC Credentials Helper
+async function resolveTaxpayerSessionToken(
+  businessId: string,
+  payload?: any
+): Promise<{ token?: string; error?: string; code?: string }> {
+  const business = await prisma.business.findUnique({
+    where: { id: businessId },
+  });
+  if (!business) return { error: 'Business not found', code: 'BUSINESS_NOT_FOUND' };
+
+  const username = (payload?.nicUsername || business.nicUsername || '').trim();
+  const password = (payload?.nicPassword || business.nicPassword || '').trim();
+  const gstin = (payload?.sellerGstin || payload?.fromGstin || business.gstin || '').trim();
+
+  // 1. Check existing active session token
+  if (
+    !payload?.nicUsername &&
+    business.nicSessionToken &&
+    business.nicTokenExpiresAt &&
+    business.nicTokenExpiresAt.getTime() > Date.now() + 60000
+  ) {
+    return { token: business.nicSessionToken };
+  }
+
+  // 2. Authenticate if username and password are available
+  if (username && password && gstin) {
     try {
-      const token = authHeader.replace('Bearer ', '');
-      (request as any).user = verifyAccessToken(token);
-    } catch {
-      return reply.code(401).send({ error: 'Invalid authentication token' });
+      const authResult = await sandboxService.authenticateTaxpayer(gstin, username, password);
+      await prisma.business.update({
+        where: { id: businessId },
+        data: {
+          nicUsername: username,
+          nicPassword: password,
+          nicSessionToken: authResult.accessToken,
+          nicTokenExpiresAt: new Date(authResult.expiresAt),
+        },
+      });
+      return { token: authResult.accessToken };
+    } catch (err: any) {
+      if (process.env.NODE_ENV === 'production') {
+        return {
+          error: `NIC authentication failed: ${err.message || 'Invalid credentials'}. Please verify username and password on einvoice1.gst.gov.in`,
+          code: 'NIC_AUTH_FAILED',
+        };
+      }
     }
   }
 
+  // 3. In production, require credentials
+  if (process.env.NODE_ENV === 'production') {
+    return {
+      error: 'Government NIC E-Invoice credentials required. Please configure them in Settings -> Compliance.',
+      code: 'NIC_CREDENTIALS_REQUIRED',
+    };
+  }
+
+  return {};
+}
+
+// GET /api/v1/compliance/credentials - Read configuration state
+app.get('/api/v1/compliance/credentials', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply, (request.query as any)?.businessId);
+  if (!businessId) return;
+
+  const business = await prisma.business.findUnique({
+    where: { id: businessId },
+    select: {
+      nicUsername: true,
+      nicTokenExpiresAt: true,
+      gstin: true,
+    },
+  });
+
+  if (!business) {
+    return reply.code(404).send({ error: 'Business not found' });
+  }
+
+  const hasSession = !!(
+    business.nicTokenExpiresAt &&
+    business.nicTokenExpiresAt.getTime() > Date.now()
+  );
+
+  return reply.code(200).send({
+    configured: !!business.nicUsername,
+    username: business.nicUsername || '',
+    gstin: business.gstin || '',
+    hasSession,
+  });
+});
+
+// POST /api/v1/compliance/credentials - Authenticate & save NIC credentials
+app.post('/api/v1/compliance/credentials', async (request, reply) => {
+  const body = request.body as any;
+  const businessId = await getAuthorizedBusinessId(request, reply, body?.businessId);
+  if (!businessId) return;
+
+  const username = (body?.username || '').trim();
+  const password = (body?.password || '').trim();
+
+  if (!username || !password) {
+    return reply.code(400).send({ error: 'Username and password are required' });
+  }
+
+  const business = await prisma.business.findUnique({
+    where: { id: businessId },
+  });
+
+  if (!business) {
+    return reply.code(404).send({ error: 'Business not found' });
+  }
+
+  const gstin = (business.gstin || body.gstin || '').trim();
+  if (!gstin) {
+    return reply.code(400).send({ error: 'Business GSTIN is required before configuring NIC credentials' });
+  }
+
   try {
-    const payload = request.body as any;
-    if (!payload) {
-      return reply.code(400).send({ error: 'Missing invoice payload for E-Invoice' });
+    const authResult = await sandboxService.authenticateTaxpayer(gstin, username, password, true);
+    await prisma.business.update({
+      where: { id: businessId },
+      data: {
+        nicUsername: username,
+        nicPassword: password,
+        nicSessionToken: authResult.accessToken,
+        nicTokenExpiresAt: new Date(authResult.expiresAt),
+      },
+    });
+
+    return reply.code(200).send({
+      success: true,
+      message: 'Government NIC credentials authenticated and saved successfully',
+      expiresAt: authResult.expiresAt,
+    });
+  } catch (err: any) {
+    return reply.code(400).send({
+      error: err?.message || 'Failed to authenticate NIC credentials with Government portal',
+      code: 'NIC_AUTH_FAILED',
+    });
+  }
+});
+
+// E-Invoice Generation (NIC Schema v1.03 via Sandbox.co.in / Compliance Engine)
+app.post('/api/v1/einvoice/generate', async (request, reply) => {
+  const payload = request.body as any;
+  if (!payload) {
+    return reply.code(400).send({ error: 'Missing invoice payload for E-Invoice' });
+  }
+
+  const businessId = await getAuthorizedBusinessId(request, reply, payload.businessId);
+  if (!businessId) return;
+
+  const status = await getBusinessSubscriptionStatus(businessId);
+  if (!status.plan.features.eInvoice) {
+    return reply.code(403).send({
+      error: 'E-Invoice generation requires Silver plan or above',
+      code: 'TIER_UPGRADE_REQUIRED',
+      requiredTier: 'silver',
+    });
+  }
+
+  const session = await resolveTaxpayerSessionToken(businessId, payload);
+  if (session.error) {
+    return reply.code(400).send({ error: session.error, code: session.code });
+  }
+
+  try {
+    const result = await sandboxService.generateEInvoice(payload, session.token);
+    if (payload.invoiceNumber) {
+      await prisma.invoice.updateMany({
+        where: { businessId, number: payload.invoiceNumber },
+        data: {
+          irn: result.irn,
+          ackNo: result.ackNo,
+          ackDate: result.ackDate,
+          signedQrCode: result.signedQrCode,
+        },
+      });
     }
-    const result = await sandboxService.generateEInvoice(payload);
     return reply.code(200).send(result);
   } catch (err: any) {
     return reply.code(400).send({ error: err?.message || 'E-Invoice generation failed' });
@@ -617,24 +851,15 @@ app.post('/api/v1/einvoice/generate', async (request, reply) => {
 
 // E-Invoice Cancellation (Statutory 24h window)
 app.post('/api/v1/einvoice/cancel', async (request, reply) => {
-  const authHeader = request.headers.authorization;
-  if (config.nodeEnv === 'production' && (!authHeader || !authHeader.startsWith('Bearer '))) {
-    return reply.code(401).send({ error: 'Authentication required for E-Invoice operations' });
-  }
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const token = authHeader.replace('Bearer ', '');
-      (request as any).user = verifyAccessToken(token);
-    } catch {
-      return reply.code(401).send({ error: 'Invalid authentication token' });
-    }
+  const payload = request.body as any;
+  if (!payload?.irn) {
+    return reply.code(400).send({ error: 'IRN is required for cancellation' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, payload.businessId);
+  if (!businessId) return;
+
   try {
-    const payload = request.body as any;
-    if (!payload?.irn) {
-      return reply.code(400).send({ error: 'IRN is required for cancellation' });
-    }
     const result = await sandboxService.cancelEInvoice(payload);
     return reply.code(200).send(result);
   } catch (err: any) {
@@ -644,25 +869,64 @@ app.post('/api/v1/einvoice/cancel', async (request, reply) => {
 
 // E-Way Bill Generation (NIC Standard Form EWB-01 via Sandbox.co.in / Compliance Engine)
 app.post('/api/v1/ewaybill/generate', async (request, reply) => {
-  const authHeader = request.headers.authorization;
-  if (config.nodeEnv === 'production' && (!authHeader || !authHeader.startsWith('Bearer '))) {
-    return reply.code(401).send({ error: 'Authentication required for E-Way Bill operations' });
+  const payload = request.body as any;
+  if (!payload) {
+    return reply.code(400).send({ error: 'Missing payload for E-Way Bill' });
   }
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const token = authHeader.replace('Bearer ', '');
-      (request as any).user = verifyAccessToken(token);
-    } catch {
-      return reply.code(401).send({ error: 'Invalid authentication token' });
+
+  const businessId = await getAuthorizedBusinessId(request, reply, payload.businessId);
+  if (!businessId) return;
+
+  const status = await getBusinessSubscriptionStatus(businessId);
+  if (!status.plan.features.eWayBill) {
+    return reply.code(403).send({
+      error: 'E-Way Bill generation requires Silver plan or above',
+      code: 'TIER_UPGRADE_REQUIRED',
+      requiredTier: 'silver',
+    });
+  }
+
+  // Monthly quota check: Silver allows 10/month, Gold is unlimited (-1)
+  const ewbLimit = status.plan.limits.eWayBillsPerMonth;
+  if (ewbLimit !== -1) {
+    const startOfMonth = new Date();
+    startOfMonth.setDate(1);
+    startOfMonth.setHours(0, 0, 0, 0);
+
+    const monthEwbCount = await prisma.invoice.count({
+      where: {
+        businessId,
+        ewbNo: { not: null },
+        createdAt: { gte: startOfMonth },
+      },
+    });
+
+    if (monthEwbCount >= ewbLimit) {
+      return reply.code(403).send({
+        error: `Monthly E-Way Bill limit of ${ewbLimit} reached for your plan. Please upgrade to Gold for unlimited E-Way Bills.`,
+        code: 'EWAY_BILL_LIMIT_EXCEEDED',
+        limit: ewbLimit,
+        used: monthEwbCount,
+      });
     }
   }
 
+  const session = await resolveTaxpayerSessionToken(businessId, payload);
+  if (session.error) {
+    return reply.code(400).send({ error: session.error, code: session.code });
+  }
+
   try {
-    const payload = request.body as any;
-    if (!payload) {
-      return reply.code(400).send({ error: 'Missing payload for E-Way Bill' });
+    const result = await sandboxService.generateEWayBill(payload, session.token);
+    if (payload.invoiceNumber) {
+      await prisma.invoice.updateMany({
+        where: { businessId, number: payload.invoiceNumber },
+        data: {
+          ewbNo: result.ewbNo,
+          ewbValidUntil: result.validUntil,
+        },
+      });
     }
-    const result = await sandboxService.generateEWayBill(payload);
     return reply.code(200).send(result);
   } catch (err: any) {
     return reply.code(400).send({ error: err?.message || 'E-Way Bill generation failed' });
@@ -671,24 +935,15 @@ app.post('/api/v1/ewaybill/generate', async (request, reply) => {
 
 // E-Way Bill Cancellation
 app.post('/api/v1/ewaybill/cancel', async (request, reply) => {
-  const authHeader = request.headers.authorization;
-  if (config.nodeEnv === 'production' && (!authHeader || !authHeader.startsWith('Bearer '))) {
-    return reply.code(401).send({ error: 'Authentication required for E-Way Bill operations' });
-  }
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const token = authHeader.replace('Bearer ', '');
-      (request as any).user = verifyAccessToken(token);
-    } catch {
-      return reply.code(401).send({ error: 'Invalid authentication token' });
-    }
+  const payload = request.body as any;
+  if (!payload?.ewbNo) {
+    return reply.code(400).send({ error: 'E-Way Bill Number is required for cancellation' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, payload.businessId);
+  if (!businessId) return;
+
   try {
-    const payload = request.body as any;
-    if (!payload?.ewbNo) {
-      return reply.code(400).send({ error: 'E-Way Bill Number is required for cancellation' });
-    }
     const result = await sandboxService.cancelEWayBill(payload);
     return reply.code(200).send(result);
   } catch (err: any) {
@@ -732,8 +987,7 @@ app.addHook('preHandler', async (request, reply) => {
       url === '/' ||
       url.startsWith('/public') ||
       url === '/api/v1/subscription/plans' ||
-      (url === '/api/v1/subscription/webhook' && request.method === 'POST') ||
-      url.startsWith('/api/v1/subscription/status/'));
+      (url === '/api/v1/subscription/webhook' && request.method === 'POST'));
 
   if (isPublicRoute) {
     if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -863,9 +1117,9 @@ app.put('/api/v1/businesses/:id', async (request, reply) => {
 });
 
 // Customers
-app.get('/api/v1/customers', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/customers', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.customer.findMany({
     where: { businessId },
   });
@@ -877,16 +1131,19 @@ app.post('/api/v1/customers', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid customer payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const customer = await prisma.customer.create({
-    data: parsed.data,
+    data: { ...parsed.data, businessId },
   });
   return reply.code(201).send(customer);
 });
 
 // Suppliers
-app.get('/api/v1/suppliers', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/suppliers', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.supplier.findMany({
     where: { businessId },
   });
@@ -898,16 +1155,19 @@ app.post('/api/v1/suppliers', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid supplier payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const supplier = await prisma.supplier.create({
-    data: parsed.data,
+    data: { ...parsed.data, businessId },
   });
   return reply.code(201).send(supplier);
 });
 
 // Products
-app.get('/api/v1/products', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/products', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.product.findMany({
     where: { businessId },
   });
@@ -919,16 +1179,31 @@ app.post('/api/v1/products', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid product payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
+  if (parsed.data.barcodeEnabled || (parsed.data.barcode && parsed.data.barcode.trim().length > 0)) {
+    const status = await getBusinessSubscriptionStatus(businessId);
+    if (!status.plan.features.barcode) {
+      return reply.code(403).send({
+        error: 'Barcode management requires Silver plan or above',
+        code: 'TIER_UPGRADE_REQUIRED',
+        feature: 'barcode',
+        requiredTier: 'silver',
+      });
+    }
+  }
+
   const product = await prisma.product.create({
-    data: parsed.data,
+    data: { ...parsed.data, businessId },
   });
   return reply.code(201).send(product);
 });
 
 // Invoices
-app.get('/api/v1/invoices', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/invoices', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.invoice.findMany({
     where: { businessId },
     include: { items: true },
@@ -941,11 +1216,14 @@ app.post('/api/v1/invoices', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid invoice payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const totals = calculateInvoiceTotals(parsed.data.items);
 
   const invoice = await prisma.invoice.create({
     data: {
-      businessId: parsed.data.businessId,
+      businessId,
       number: parsed.data.number,
       customerId: parsed.data.customerId,
       customerName: parsed.data.customerName,
@@ -982,9 +1260,9 @@ app.post('/api/v1/invoices', async (request, reply) => {
 });
 
 // Quotations
-app.get('/api/v1/quotations', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/quotations', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.quotation.findMany({
     where: { businessId },
     include: { items: true },
@@ -997,9 +1275,12 @@ app.post('/api/v1/quotations', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid quotation payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const quotation = await prisma.quotation.create({
     data: {
-      businessId: parsed.data.businessId,
+      businessId,
       number: parsed.data.number,
       customerId: parsed.data.customerId,
       customerName: parsed.data.customerName,
@@ -1034,9 +1315,9 @@ app.post('/api/v1/quotations', async (request, reply) => {
 });
 
 // Sales Orders
-app.get('/api/v1/orders', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/orders', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.salesOrder.findMany({
     where: { businessId },
     include: { items: true },
@@ -1049,9 +1330,12 @@ app.post('/api/v1/orders', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid sales order payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const order = await prisma.salesOrder.create({
     data: {
-      businessId: parsed.data.businessId,
+      businessId,
       number: parsed.data.number,
       customerId: parsed.data.customerId,
       customerName: parsed.data.customerName,
@@ -1075,9 +1359,9 @@ app.post('/api/v1/orders', async (request, reply) => {
 });
 
 // Purchase Orders
-app.get('/api/v1/purchase-orders', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/purchase-orders', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.purchaseOrder.findMany({
     where: { businessId },
     include: { items: true },
@@ -1090,9 +1374,12 @@ app.post('/api/v1/purchase-orders', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid purchase order payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const po = await prisma.purchaseOrder.create({
     data: {
-      businessId: parsed.data.businessId,
+      businessId,
       number: parsed.data.number,
       supplierId: parsed.data.supplierId,
       supplierName: parsed.data.supplierName,
@@ -1116,9 +1403,9 @@ app.post('/api/v1/purchase-orders', async (request, reply) => {
 });
 
 // Delivery Challans
-app.get('/api/v1/challans', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/challans', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.deliveryChallan.findMany({
     where: { businessId },
     include: { items: true },
@@ -1131,9 +1418,12 @@ app.post('/api/v1/challans', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid delivery challan payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const challan = await prisma.deliveryChallan.create({
     data: {
-      businessId: parsed.data.businessId,
+      businessId,
       number: parsed.data.number,
       customerId: parsed.data.customerId,
       customerName: parsed.data.customerName,
@@ -1155,9 +1445,9 @@ app.post('/api/v1/challans', async (request, reply) => {
 });
 
 // Returns
-app.get('/api/v1/returns', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/returns', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.return.findMany({
     where: { businessId },
     include: { items: true },
@@ -1170,9 +1460,12 @@ app.post('/api/v1/returns', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid return payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const ret = await prisma.return.create({
     data: {
-      businessId: parsed.data.businessId,
+      businessId,
       number: parsed.data.number,
       invoiceId: parsed.data.invoiceId,
       partyId: parsed.data.partyId,
@@ -1204,9 +1497,9 @@ app.post('/api/v1/returns', async (request, reply) => {
 });
 
 // Payments
-app.get('/api/v1/payments', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/payments', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.payment.findMany({
     where: { businessId },
   });
@@ -1218,9 +1511,13 @@ app.post('/api/v1/payments', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid payment payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const payment = await prisma.payment.create({
     data: {
       ...parsed.data,
+      businessId,
       date: new Date(parsed.data.date),
     },
   });
@@ -1228,9 +1525,9 @@ app.post('/api/v1/payments', async (request, reply) => {
 });
 
 // Expenses
-app.get('/api/v1/expenses', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/expenses', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.expense.findMany({
     where: { businessId },
   });
@@ -1242,9 +1539,13 @@ app.post('/api/v1/expenses', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid expense payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const expense = await prisma.expense.create({
     data: {
       ...parsed.data,
+      businessId,
       date: new Date(parsed.data.date),
     },
   });
@@ -1252,9 +1553,9 @@ app.post('/api/v1/expenses', async (request, reply) => {
 });
 
 // Bank Accounts
-app.get('/api/v1/bank-accounts', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/bank-accounts', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.bankAccount.findMany({
     where: { businessId },
   });
@@ -1266,16 +1567,19 @@ app.post('/api/v1/bank-accounts', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid bank account payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const account = await prisma.bankAccount.create({
-    data: parsed.data,
+    data: { ...parsed.data, businessId },
   });
   return reply.code(201).send(account);
 });
 
 // Cheques
-app.get('/api/v1/cheques', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/cheques', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.cheque.findMany({
     where: { businessId },
   });
@@ -1287,9 +1591,13 @@ app.post('/api/v1/cheques', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid cheque payload' });
   }
 
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   const cheque = await prisma.cheque.create({
     data: {
       ...parsed.data,
+      businessId,
       date: new Date(parsed.data.date),
       clearingDate: parsed.data.clearingDate ? new Date(parsed.data.clearingDate) : undefined,
     },
@@ -1298,9 +1606,9 @@ app.post('/api/v1/cheques', async (request, reply) => {
 });
 
 // Ledger
-app.get('/api/v1/ledger', async (request) => {
-  const businessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
-  if (!businessId) return [];
+app.get('/api/v1/ledger', async (request, reply) => {
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
   return await prisma.ledgerEntry.findMany({
     where: { businessId },
     orderBy: { date: 'asc' },
@@ -1309,56 +1617,76 @@ app.get('/api/v1/ledger', async (request) => {
 
 async function resolveBusinessIdForSync(request: any, rawBusinessId?: string | null): Promise<string> {
   const user = (request as any).user;
+  if (!user?.sub) {
+    throw new Error('UNAUTHORIZED');
+  }
 
-  // 1. If rawBusinessId is provided and is a valid non-numeric CUID that exists in DB
+  const isAdmin = user.role === 'admin' || user.role === 'superadmin';
+
+  // 1. If rawBusinessId is provided and is a valid non-numeric CUID
   if (rawBusinessId && !/^\d+$/.test(rawBusinessId) && rawBusinessId !== 'null' && rawBusinessId !== 'undefined') {
-    const exists = await prisma.business.findUnique({ where: { id: rawBusinessId } });
-    if (exists) return exists.id;
-  }
-
-  // 2. If token payload has businessId and it exists
-  if (user?.businessId) {
-    const exists = await prisma.business.findUnique({ where: { id: user.businessId } });
-    if (exists) return exists.id;
-  }
-
-  // 3. If authenticated user exists, look up their businesses
-  if (user?.sub) {
-    const dbUser = await prisma.user.findUnique({
-      where: { id: user.sub },
-      include: { businesses: true },
-    });
-    if (dbUser?.businesses && dbUser.businesses.length > 0) {
-      return dbUser.businesses[0].id;
-    }
-    // If user has no business, auto-create one for their tenant space
-    if (dbUser) {
-      const created = await prisma.business.create({
-        data: {
-          name: `${dbUser.name}'s Business`,
-          ownerName: dbUser.name,
-          email: dbUser.email,
-          ownerId: dbUser.id,
-          subscriptionTier: 'free',
-          subscriptionStatus: 'active',
-          subscriptionExpiresAt: null,
-        },
+    const trimmed = rawBusinessId.trim();
+    if (isAdmin) {
+      const exists = await prisma.business.findUnique({ where: { id: trimmed } });
+      if (exists) return exists.id;
+    } else {
+      const owned = await prisma.business.findFirst({
+        where: { id: trimmed, ownerId: user.sub },
       });
-      return created.id;
+      if (owned) return owned.id;
+
+      // If business exists but belongs to another user, reject unauthorized cross-tenant sync!
+      const anyBiz = await prisma.business.findUnique({ where: { id: trimmed } });
+      if (anyBiz) {
+        throw new Error('ACCESS_DENIED_TO_BUSINESS');
+      }
     }
   }
 
-  // 4. Fallback: if rawBusinessId matches any business in DB
-  if (rawBusinessId) {
-    const byId = await prisma.business.findUnique({ where: { id: rawBusinessId } });
-    if (byId) return byId.id;
+  // 2. If token payload has businessId
+  if (user?.businessId) {
+    if (isAdmin) {
+      const exists = await prisma.business.findUnique({ where: { id: user.businessId } });
+      if (exists) return exists.id;
+    } else {
+      const owned = await prisma.business.findFirst({
+        where: { id: user.businessId, ownerId: user.sub },
+      });
+      if (owned) return owned.id;
+    }
   }
 
-  // 5. Fallback: first business in DB or throw
-  const first = await prisma.business.findFirst();
-  if (first) return first.id;
+  // 3. User's own businesses in DB
+  const dbUser = await prisma.user.findUnique({
+    where: { id: user.sub },
+    include: { businesses: true },
+  });
+  if (dbUser?.businesses && dbUser.businesses.length > 0) {
+    return dbUser.businesses[0].id;
+  }
 
-  throw new Error('No business found or could be resolved');
+  // Auto-create for user
+  if (dbUser) {
+    const created = await prisma.business.create({
+      data: {
+        name: `${dbUser.name}'s Business`,
+        ownerName: dbUser.name,
+        email: dbUser.email,
+        ownerId: dbUser.id,
+        subscriptionTier: 'free',
+        subscriptionStatus: 'active',
+        subscriptionExpiresAt: null,
+      },
+    });
+    return created.id;
+  }
+
+  if (isAdmin) {
+    const first = await prisma.business.findFirst();
+    if (first) return first.id;
+  }
+
+  throw new Error('BUSINESS_NOT_FOUND');
 }
 
 // Sync Push (Batch or Single)
@@ -1531,14 +1859,17 @@ app.get('/api/v1/backup/list', async (request, reply) => {
 
 // Download a specific backup snapshot
 app.get('/api/v1/backup/download/:id', async (request, reply) => {
-  const businessId = String(
+  const rawBusinessId = String(
     request.headers['x-business-id'] ??
     (request.query as any)?.businessId ??
     (request as any).user?.businessId ??
     ''
   );
-  if (!businessId) {
-    return reply.code(400).send({ error: 'Missing businessId' });
+  let businessId: string;
+  try {
+    businessId = await resolveBusinessIdForSync(request, rawBusinessId);
+  } catch {
+    return reply.code(400).send({ error: 'Missing or unauthorized businessId' });
   }
 
   const backupId = (request.params as any).id;
@@ -1552,14 +1883,17 @@ app.get('/api/v1/backup/download/:id', async (request, reply) => {
 
 // Delete a backup snapshot
 app.delete('/api/v1/backup/:id', async (request, reply) => {
-  const businessId = String(
+  const rawBusinessId = String(
     request.headers['x-business-id'] ??
     (request.query as any)?.businessId ??
     (request as any).user?.businessId ??
     ''
   );
-  if (!businessId) {
-    return reply.code(400).send({ error: 'Missing businessId' });
+  let businessId: string;
+  try {
+    businessId = await resolveBusinessIdForSync(request, rawBusinessId);
+  } catch {
+    return reply.code(400).send({ error: 'Missing or unauthorized businessId' });
   }
 
   const backupId = (request.params as any).id;
@@ -1842,10 +2176,30 @@ app.get('/api/v1/subscription/plans', async (_request, reply) => {
   });
 });
 
+app.get('/api/v1/subscription/quote', async (request, reply) => {
+  const targetTier = (request.query as any)?.tier as string | undefined;
+  if (!targetTier) {
+    return reply.code(400).send({ error: 'Missing tier query parameter' });
+  }
+
+  const businessId = await getAuthorizedBusinessId(request, reply);
+  if (!businessId) return;
+
+  try {
+    const quote = await calculateUpgradeQuote(businessId, targetTier);
+    return reply.send(quote);
+  } catch (err: any) {
+    return reply.code(400).send({ error: err.message || 'Failed to calculate upgrade quote' });
+  }
+});
+
 app.get('/api/v1/subscription/status/:businessId', async (request, reply) => {
   const { businessId } = request.params as { businessId: string };
+  const authorizedBizId = await getAuthorizedBusinessId(request, reply, businessId);
+  if (!authorizedBizId) return;
+
   try {
-    const status = await getBusinessSubscriptionStatus(businessId);
+    const status = await getBusinessSubscriptionStatus(authorizedBizId);
     return reply.send(status);
   } catch (err: any) {
     return reply.code(404).send({ error: err.message || 'Business not found' });
@@ -1859,9 +2213,12 @@ app.post('/api/v1/subscription/create-order', async (request, reply) => {
   }
 
   const userId = (request as any).user?.sub;
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   try {
     const orderData = await createSubscriptionOrder({
-      businessId: parsed.data.businessId,
+      businessId,
       tier: parsed.data.tier,
       userId,
     });
@@ -1878,9 +2235,12 @@ app.post('/api/v1/subscription/verify-payment', async (request, reply) => {
   }
 
   const userId = (request as any).user?.sub;
+  const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
+  if (!businessId) return;
+
   try {
     const verification = await verifySubscriptionPayment({
-      businessId: parsed.data.businessId,
+      businessId,
       orderId: parsed.data.orderId,
       paymentId: parsed.data.paymentId,
       signature: parsed.data.signature,

@@ -281,9 +281,9 @@ class _SignatureCropScreenState extends State<SignatureCropScreen> {
     final decoded = img.decodeImage(bytes);
     if (decoded == null) return null;
     final oriented = img.bakeOrientation(decoded);
-    if (oriented.width > 2048 || oriented.height > 2048) {
+    if (oriented.width > 1200 || oriented.height > 1200) {
       final maxDim = oriented.width > oriented.height ? oriented.width : oriented.height;
-      final scale = 2048.0 / maxDim;
+      final scale = 1200.0 / maxDim;
       return img.copyResize(
         oriented,
         width: (oriented.width * scale).round(),
@@ -559,7 +559,15 @@ class _SignatureCropScreenState extends State<SignatureCropScreen> {
     );
 
     final result = params.enhanceContrast ? img.contrast(cropped, contrast: 135) : cropped;
-    return Uint8List.fromList(img.encodePng(result));
+    final downsampled = (result.width > 800 || result.height > 400)
+        ? img.copyResize(
+            result,
+            width: result.width > 800 ? 800 : null,
+            height: result.height > 400 ? 400 : null,
+            interpolation: img.Interpolation.linear,
+          )
+        : result;
+    return Uint8List.fromList(img.encodePng(downsampled));
   }
 
   @override
@@ -656,6 +664,7 @@ class _SignatureCropScreenState extends State<SignatureCropScreen> {
                                   child: Image.memory(
                                     _previewBytes!,
                                     fit: BoxFit.fill,
+                                    cacheWidth: 800,
                                   ),
                                 ),
                               if (_cropRect != null && _imageRectOnScreen != null)
