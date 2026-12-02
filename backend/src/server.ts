@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import rawBodyPlugin from 'fastify-raw-body';
 import fastifyCors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import fs from 'fs';
@@ -26,12 +27,30 @@ import {
   getAuditLogs,
   bootstrapAdminUser,
 } from './services/admin.js';
-import { adminLoginLimiter } from './lib/rate_limiter.js';
+import {
+  adminLoginLimiter,
+  clientIp,
+  otpSendLimiter,
+  otpVerifyLimiter,
+  registerLimiter,
+  userLoginLimiter,
+} from './lib/rate_limiter.js';
+
+function tooManyRequests(reply: any, seconds?: number) {
+  const wait = seconds ?? 900;
+  reply.header('Retry-After', String(wait));
+  return reply.code(429).send({
+    error: `Too many attempts. Please try again in ${Math.ceil(wait / 60)} minute(s).`,
+  });
+}
 import {
   uploadTenantBackup,
   listTenantBackups,
   getTenantBackup,
   deleteTenantBackup,
+  TenantBackupError,
+  MAX_BACKUP_BASE64_LENGTH,
+  MAX_BACKUP_UPLOAD_BODY_BYTES,
 } from './services/backup.js';
 import {
   SUBSCRIPTION_PLANS,
@@ -39,6 +58,9 @@ import {
   verifySubscriptionPayment,
   handleRazorpayWebhook,
   getBusinessSubscriptionStatus,
+  assertBusinessQuotaAvailable,
+  assertBusinessCreationQuotaAvailable,
+  SubscriptionQuotaExceededError,
   calculateUpgradeQuote,
 } from './services/subscriptionService.js';
 import { sandboxService } from './services/sandboxService.js';
@@ -53,6 +75,13 @@ export const app = Fastify({
 await app.register(fastifyCors, {
   origin: true,
   credentials: true,
+});
+
+await app.register(rawBodyPlugin, {
+  field: 'rawBody',
+  global: false,
+  encoding: 'utf8',
+  runFirst: true,
 });
 
 const publicAdminDir = path.resolve(process.cwd(), 'public', 'admin');
@@ -333,9 +362,90 @@ const chequeSchema = z.object({
   notes: z.string().optional(),
 });
 
+
+type BusinessReferenceModel =
+  | 'customer'
+  | 'supplier'
+  | 'product'
+  | 'invoice'
+  | 'bankAccount';
+
+type BusinessReference = {
+  model: BusinessReferenceModel;
+  id?: string | null;
+};
+
+async function validateBusinessReferences(
+  businessId: string,
+  references: Array<BusinessReference | null | undefined>,
+  reply: any
+): Promise<boolean> {
+  for (const reference of references) {
+    if (!reference?.id) continue;
+
+    let exists = false;
+    const where = { id: reference.id, businessId };
+
+    switch (reference.model) {
+      case 'customer':
+        exists = Boolean(await prisma.customer.findFirst({
+          where, select: { id: true },
+        }));
+        break;
+      case 'supplier':
+        exists = Boolean(await prisma.supplier.findFirst({
+          where, select: { id: true },
+        }));
+        break;
+      case 'product':
+        exists = Boolean(await prisma.product.findFirst({
+          where, select: { id: true },
+        }));
+        break;
+      case 'invoice':
+        exists = Boolean(await prisma.invoice.findFirst({
+          where, select: { id: true },
+        }));
+        break;
+      case 'bankAccount':
+        exists = Boolean(await prisma.bankAccount.findFirst({
+          where, select: { id: true },
+        }));
+        break;
+    }
+
+    if (!exists) {
+      reply.code(400).send({
+        error: `Invalid ${reference.model} reference for this business`,
+        code: 'INVALID_BUSINESS_REFERENCE',
+        referenceType: reference.model,
+      });
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function partyBusinessReference(
+  partyType?: string,
+  partyId?: string
+): BusinessReference | null {
+  const type = (partyType || '').trim().toLowerCase();
+
+  if (type === 'customer') return { model: 'customer', id: partyId };
+  if (type === 'supplier') return { model: 'supplier', id: partyId };
+
+  return null;
+}
+
 app.get('/health', async () => ({ ok: true, service: 'pricepilot-bill-backend' }));
 
 app.post('/api/v1/auth/register', async (request, reply) => {
+  const ip = clientIp(request as any);
+  const registerBlock = registerLimiter.isBlocked(ip);
+  if (registerBlock.blocked) return tooManyRequests(reply, registerBlock.remainingSeconds);
+
   const parsed = authRegisterSchema.safeParse(request.body);
   if (!parsed.success) {
     return reply.code(400).send({ error: 'Invalid registration payload' });
@@ -343,6 +453,7 @@ app.post('/api/v1/auth/register', async (request, reply) => {
 
   try {
     const result = await registerUser(parsed.data);
+    registerLimiter.recordFailure(ip); // counts registrations per IP
     return reply.code(201).send(result);
   } catch (error) {
     if (error instanceof Error && error.message === 'USER_EXISTS') {
@@ -353,15 +464,23 @@ app.post('/api/v1/auth/register', async (request, reply) => {
 });
 
 app.post('/api/v1/auth/login', async (request, reply) => {
+  const ip = clientIp(request as any);
+  const loginBlock = userLoginLimiter.isBlocked(ip);
+  if (loginBlock.blocked) return tooManyRequests(reply, loginBlock.remainingSeconds);
+
   const parsed = authLoginSchema.safeParse(request.body);
   if (!parsed.success) {
     return reply.code(400).send({ error: 'Invalid login payload' });
   }
 
   try {
-    return await loginUser(parsed.data);
+    const result = await loginUser(parsed.data);
+    userLoginLimiter.recordSuccess(ip);
+    return result;
   } catch (error) {
     if (error instanceof Error && error.message === 'INVALID_CREDENTIALS') {
+      const failure = userLoginLimiter.recordFailure(ip);
+      if (failure.blocked) return tooManyRequests(reply, failure.remainingSeconds);
       return reply.code(401).send({ error: 'Invalid credentials' });
     }
     return reply.code(500).send({ error: 'Login failed' });
@@ -418,7 +537,12 @@ app.post('/api/v1/auth/phone/otp', async (request, reply) => {
     return reply.code(400).send({ error: 'Phone number is required' });
   }
 
+  const ip = clientIp(request as any);
+  const sendBlock = otpSendLimiter.isBlocked(ip);
+  if (sendBlock.blocked) return tooManyRequests(reply, sendBlock.remainingSeconds);
+
   const result = await TwoFactorService.getInstance().sendOtp(body.phone);
+  if (result.success) otpSendLimiter.recordFailure(ip); // counts SMS sends per IP
   if (!result.success) {
     return reply.code(400).send({ error: result.message || 'Failed to send OTP' });
   }
@@ -437,6 +561,10 @@ app.post('/api/v1/auth/phone/verify', async (request, reply) => {
     return reply.code(400).send({ error: 'Phone and OTP are required' });
   }
 
+  const ip = clientIp(request as any);
+  const verifyBlock = otpVerifyLimiter.isBlocked(ip);
+  if (verifyBlock.blocked) return tooManyRequests(reply, verifyBlock.remainingSeconds);
+
   try {
     const result = await phoneAuth({
       phone: body.phone,
@@ -447,6 +575,8 @@ app.post('/api/v1/auth/phone/verify', async (request, reply) => {
     return reply.code(200).send(result);
   } catch (error: any) {
     const msg = error?.message || 'Phone verification failed';
+    const failure = otpVerifyLimiter.recordFailure(ip);
+    if (failure.blocked) return tooManyRequests(reply, failure.remainingSeconds);
     return reply.code(401).send({ error: msg });
   }
 });
@@ -484,6 +614,15 @@ app.post('/api/v1/auth/refresh', async (request, reply) => {
       return reply.code(401).send({ error: 'User account not found', code: 'USER_NOT_FOUND' });
     }
 
+    const presentedVersion = typeof payload.tokenVersion === 'number'
+      ? payload.tokenVersion : 0;
+    if (presentedVersion !== user.tokenVersion) {
+      return reply.code(401).send({
+        error: 'Session has been revoked. Please sign in again.',
+        code: 'SESSION_REVOKED',
+      });
+    }
+
     let businessId = payload.businessId;
     if (!businessId && user.businesses.length > 0) {
       businessId = user.businesses[0].id;
@@ -494,6 +633,7 @@ app.post('/api/v1/auth/refresh', async (request, reply) => {
       email: user.email,
       role: user.role,
       businessId,
+      tokenVersion: user.tokenVersion,
     });
 
     return reply.send({
@@ -974,10 +1114,16 @@ app.post('/api/v1/ewaybill/verify', async (request, reply) => {
 app.addHook('preHandler', async (request, reply) => {
   const authHeader = request.headers.authorization;
   const url = request.url.split('?')[0];
-  const isAccountDeleteRoute = url === '/api/v1/auth/account' && request.method === 'DELETE';
+
+  const isAccountDeleteRoute =
+    url === '/api/v1/auth/account' && request.method === 'DELETE';
+  const isLogoutRoute =
+    url === '/api/v1/auth/logout' && request.method === 'POST';
+
   const isPublicRoute =
-    !isAccountDeleteRoute &&
-    (url === '/health' ||
+    !isAccountDeleteRoute && !isLogoutRoute &&
+    (
+      url === '/health' ||
       url === '/api/v1/health' ||
       url.startsWith('/api/v1/auth/') ||
       url.startsWith('/api/v1/gst/') ||
@@ -987,35 +1133,139 @@ app.addHook('preHandler', async (request, reply) => {
       url === '/' ||
       url.startsWith('/public') ||
       url === '/api/v1/subscription/plans' ||
-      (url === '/api/v1/subscription/webhook' && request.method === 'POST'));
+      (url === '/api/v1/subscription/webhook' && request.method === 'POST')
+    );
 
+  // Public routes may optionally receive an authenticated user.
+  // Never trust the role embedded in an old JWT.
   if (isPublicRoute) {
-    if (authHeader && authHeader.startsWith('Bearer ')) {
+    if (authHeader?.startsWith('Bearer ')) {
       try {
-        const token = authHeader.replace(/^Bearer\s+/i, '').replace(/["']/g, '').trim();
+        const token = authHeader
+          .replace(/^Bearer\s+/i, '')
+          .replace(/["']/g, '')
+          .trim();
+
         const payload = verifyAccessToken(token);
-        (request as any).user = payload;
-      } catch (_) { }
+
+        if (typeof payload.sub === 'string') {
+          const currentUser = await prisma.user.findUnique({
+            where: { id: payload.sub },
+            select: { id: true, email: true, role: true, tokenVersion: true },
+          });
+
+          const presentedVersion = typeof payload.tokenVersion === 'number'
+            ? payload.tokenVersion : 0;
+          if (currentUser && presentedVersion === currentUser.tokenVersion) {
+            (request as any).user = {
+              ...payload,
+              sub: currentUser.id,
+              email: currentUser.email,
+              role: currentUser.role,
+            };
+          }
+        }
+      } catch {
+        // Authentication is optional on public routes.
+      }
     }
+
     return;
   }
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return reply.code(401).send({ error: 'Missing bearer token', code: 'MISSING_TOKEN' });
+
+  if (!authHeader?.startsWith('Bearer ')) {
+    return reply.code(401).send({
+      error: 'Missing bearer token',
+      code: 'MISSING_TOKEN',
+    });
   }
+
+  const token = authHeader
+    .replace(/^Bearer\s+/i, '')
+    .replace(/["']/g, '')
+    .trim();
+
+  if (!token || token === 'null' || token === 'undefined') {
+    return reply.code(401).send({
+      error: 'Invalid token',
+      code: 'INVALID_TOKEN',
+    });
+  }
+
+  let payload: Record<string, unknown>;
+
   try {
-    const token = authHeader.replace(/^Bearer\s+/i, '').replace(/["']/g, '').trim();
-    if (!token || token === 'null' || token === 'undefined') {
-      return reply.code(401).send({ error: 'Invalid token', code: 'INVALID_TOKEN' });
-    }
-    const payload = verifyAccessToken(token);
-    (request as any).user = payload;
+    payload = verifyAccessToken(token);
   } catch (err: any) {
     if (err?.name === 'TokenExpiredError') {
-      return reply.code(401).send({ error: 'Token expired', code: 'TOKEN_EXPIRED' });
+      return reply.code(401).send({
+        error: 'Token expired',
+        code: 'TOKEN_EXPIRED',
+      });
     }
-    return reply.code(401).send({ error: 'Invalid token', code: 'INVALID_TOKEN' });
+
+    return reply.code(401).send({
+      error: 'Invalid token',
+      code: 'INVALID_TOKEN',
+    });
   }
+
+  if (typeof payload.sub !== 'string') {
+    return reply.code(401).send({
+      error: 'Invalid token payload',
+      code: 'INVALID_TOKEN',
+    });
+  }
+
+  // Load the current identity and role on every protected request.
+  const currentUser = await prisma.user.findUnique({
+    where: { id: payload.sub },
+    select: { id: true, email: true, role: true, tokenVersion: true },
+  });
+
+  if (!currentUser) {
+    return reply.code(401).send({
+      error: 'User account no longer exists',
+      code: 'USER_NOT_FOUND',
+    });
+  }
+
+  const presentedVersion = typeof payload.tokenVersion === 'number'
+    ? payload.tokenVersion : 0;
+  if (presentedVersion !== currentUser.tokenVersion) {
+    return reply.code(401).send({
+      error: 'Session has been revoked. Please sign in again.',
+      code: 'SESSION_REVOKED',
+    });
+  }
+
+  (request as any).user = {
+    ...payload,
+    sub: currentUser.id,
+    email: currentUser.email,
+    role: currentUser.role,
+  };
 });
+
+
+// Revoke all active sessions for the authenticated user.
+app.post('/api/v1/auth/logout', async (request, reply) => {
+  const user = (request as any).user;
+  if (!user?.sub) {
+    return reply.code(401).send({ error: 'Authentication required' });
+  }
+
+  await prisma.user.update({
+    where: { id: user.sub },
+    data: { tokenVersion: { increment: 1 } },
+  });
+
+  return reply.send({
+    success: true,
+    message: 'All sessions have been revoked. Sign in again to continue.',
+  });
+});
+
 
 // Businesses
 app.get('/api/v1/businesses', async (request) => {
@@ -1034,6 +1284,21 @@ app.get('/api/v1/businesses', async (request) => {
     return b;
   });
 });
+
+function replyWithQuotaError(reply: any, error: unknown): boolean {
+  if (!(error instanceof SubscriptionQuotaExceededError)) return false;
+
+  reply.code(403).send({
+    error: error.message,
+    code: error.code,
+    resource: error.resource,
+    used: error.used,
+    limit: error.limit,
+    tier: error.tier,
+    upgradeRequired: true,
+  });
+  return true;
+}
 
 app.post('/api/v1/businesses', async (request, reply) => {
   const parsed = businessSchema.safeParse(request.body);
@@ -1058,6 +1323,13 @@ app.post('/api/v1/businesses', async (request, reply) => {
       data: parsed.data,
     });
     return reply.code(201).send(updated);
+  }
+
+  try {
+    await assertBusinessCreationQuotaAvailable(user.sub);
+  } catch (error) {
+    if (replyWithQuotaError(reply, error)) return;
+    throw error;
   }
 
   const business = await prisma.business.create({
@@ -1134,6 +1406,13 @@ app.post('/api/v1/customers', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
 
+  try {
+    await assertBusinessQuotaAvailable(businessId, 'customers');
+  } catch (error) {
+    if (replyWithQuotaError(reply, error)) return;
+    throw error;
+  }
+
   const customer = await prisma.customer.create({
     data: { ...parsed.data, businessId },
   });
@@ -1158,6 +1437,13 @@ app.post('/api/v1/suppliers', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
 
+  try {
+    await assertBusinessQuotaAvailable(businessId, 'suppliers');
+  } catch (error) {
+    if (replyWithQuotaError(reply, error)) return;
+    throw error;
+  }
+
   const supplier = await prisma.supplier.create({
     data: { ...parsed.data, businessId },
   });
@@ -1181,6 +1467,13 @@ app.post('/api/v1/products', async (request, reply) => {
 
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
+
+  try {
+    await assertBusinessQuotaAvailable(businessId, 'products');
+  } catch (error) {
+    if (replyWithQuotaError(reply, error)) return;
+    throw error;
+  }
 
   if (parsed.data.barcodeEnabled || (parsed.data.barcode && parsed.data.barcode.trim().length > 0)) {
     const status = await getBusinessSubscriptionStatus(businessId);
@@ -1218,6 +1511,21 @@ app.post('/api/v1/invoices', async (request, reply) => {
 
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
+
+  if (!(await validateBusinessReferences(businessId, [
+      { model: 'customer', id: parsed.data.customerId },
+      ...parsed.data.items.map((item) => ({
+        model: 'product' as const,
+        id: item.productId,
+      })),
+    ], reply))) return;
+
+  try {
+    await assertBusinessQuotaAvailable(businessId, 'invoices');
+  } catch (error) {
+    if (replyWithQuotaError(reply, error)) return;
+    throw error;
+  }
 
   const totals = calculateInvoiceTotals(parsed.data.items);
 
@@ -1278,6 +1586,14 @@ app.post('/api/v1/quotations', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
 
+  if (!(await validateBusinessReferences(businessId, [
+      { model: 'customer', id: parsed.data.customerId },
+      ...parsed.data.items.map((item) => ({
+        model: 'product' as const,
+        id: item.productId,
+      })),
+    ], reply))) return;
+
   const quotation = await prisma.quotation.create({
     data: {
       businessId,
@@ -1333,6 +1649,14 @@ app.post('/api/v1/orders', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
 
+  if (!(await validateBusinessReferences(businessId, [
+      { model: 'customer', id: parsed.data.customerId },
+      ...parsed.data.items.map((item) => ({
+        model: 'product' as const,
+        id: item.productId,
+      })),
+    ], reply))) return;
+
   const order = await prisma.salesOrder.create({
     data: {
       businessId,
@@ -1376,6 +1700,14 @@ app.post('/api/v1/purchase-orders', async (request, reply) => {
 
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
+
+  if (!(await validateBusinessReferences(businessId, [
+      { model: 'supplier', id: parsed.data.supplierId },
+      ...parsed.data.items.map((item) => ({
+        model: 'product' as const,
+        id: item.productId,
+      })),
+    ], reply))) return;
 
   const po = await prisma.purchaseOrder.create({
     data: {
@@ -1421,6 +1753,14 @@ app.post('/api/v1/challans', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
 
+  if (!(await validateBusinessReferences(businessId, [
+      { model: 'customer', id: parsed.data.customerId },
+      ...parsed.data.items.map((item) => ({
+        model: 'product' as const,
+        id: item.productId,
+      })),
+    ], reply))) return;
+
   const challan = await prisma.deliveryChallan.create({
     data: {
       businessId,
@@ -1462,6 +1802,15 @@ app.post('/api/v1/returns', async (request, reply) => {
 
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
+
+  if (!(await validateBusinessReferences(businessId, [
+      { model: 'invoice', id: parsed.data.invoiceId },
+      partyBusinessReference(parsed.data.partyType, parsed.data.partyId),
+      ...parsed.data.items.map((item) => ({
+        model: 'product' as const,
+        id: item.productId,
+      })),
+    ], reply))) return;
 
   const ret = await prisma.return.create({
     data: {
@@ -1514,6 +1863,11 @@ app.post('/api/v1/payments', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
 
+  if (!(await validateBusinessReferences(businessId, [
+      { model: 'invoice', id: parsed.data.invoiceId },
+      partyBusinessReference(parsed.data.partyType, parsed.data.partyId),
+    ], reply))) return;
+
   const payment = await prisma.payment.create({
     data: {
       ...parsed.data,
@@ -1541,6 +1895,15 @@ app.post('/api/v1/expenses', async (request, reply) => {
 
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
+
+  if (parsed.data.category.trim().toLowerCase() === 'purchase') {
+    try {
+      await assertBusinessQuotaAvailable(businessId, 'purchases');
+    } catch (error) {
+      if (replyWithQuotaError(reply, error)) return;
+      throw error;
+    }
+  }
 
   const expense = await prisma.expense.create({
     data: {
@@ -1593,6 +1956,11 @@ app.post('/api/v1/cheques', async (request, reply) => {
 
   const businessId = await getAuthorizedBusinessId(request, reply, parsed.data.businessId);
   if (!businessId) return;
+
+  if (!(await validateBusinessReferences(businessId, [
+      { model: 'bankAccount', id: parsed.data.bankAccountId },
+      partyBusinessReference(parsed.data.partyType, parsed.data.partyId),
+    ], reply))) return;
 
   const cheque = await prisma.cheque.create({
     data: {
@@ -1797,7 +2165,9 @@ app.get('/api/v1/sync/pull', async (request, reply) => {
 // ==========================================
 
 // Upload encrypted backup snapshot
-app.post('/api/v1/backup/upload', async (request, reply) => {
+app.post('/api/v1/backup/upload', {
+  bodyLimit: MAX_BACKUP_UPLOAD_BODY_BYTES,
+}, async (request, reply) => {
   const rawBusinessId = String(
     request.headers['x-business-id'] ??
     (request.body as any)?.businessId ??
@@ -1812,11 +2182,13 @@ app.post('/api/v1/backup/upload', async (request, reply) => {
   }
 
   const uploadSchema = z.object({
-    base64Data: z.string().min(10, 'Backup data cannot be empty'),
-    filename: z.string().optional(),
-    checksum: z.string().optional(),
-    deviceName: z.string().optional(),
-    notes: z.string().optional(),
+    base64Data: z.string()
+      .min(10, 'Backup data cannot be empty')
+      .max(MAX_BACKUP_BASE64_LENGTH, 'Backup exceeds the 50 MB limit'),
+    filename: z.string().max(180).optional(),
+    checksum: z.string().max(128).optional(),
+    deviceName: z.string().max(128).optional(),
+    notes: z.string().max(2000).optional(),
   });
 
   const parsed = uploadSchema.safeParse(request.body);
@@ -1825,17 +2197,27 @@ app.post('/api/v1/backup/upload', async (request, reply) => {
   }
 
   const userId = (request as any).user?.sub;
-  const backup = await uploadTenantBackup({
-    businessId,
-    userId,
-    base64Data: parsed.data.base64Data,
-    filename: parsed.data.filename,
-    checksum: parsed.data.checksum,
-    deviceName: parsed.data.deviceName,
-    notes: parsed.data.notes,
-  });
 
-  return reply.code(201).send({ ok: true, backup });
+  try {
+    const backup = await uploadTenantBackup({
+      businessId,
+      userId,
+      base64Data: parsed.data.base64Data,
+      filename: parsed.data.filename,
+      checksum: parsed.data.checksum,
+      deviceName: parsed.data.deviceName,
+      notes: parsed.data.notes,
+    });
+
+    return reply.code(201).send({ ok: true, backup });
+  } catch (err) {
+    if (err instanceof TenantBackupError) {
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
+
+    request.log.error({ err }, 'Tenant backup upload failed');
+    return reply.code(500).send({ error: 'Backup upload failed' });
+  }
 });
 
 // List tenant backups
@@ -1853,8 +2235,13 @@ app.get('/api/v1/backup/list', async (request, reply) => {
     return reply.code(400).send({ error: 'Missing businessId' });
   }
 
-  const backups = await listTenantBackups(businessId);
-  return reply.send({ ok: true, backups });
+  try {
+    const backups = await listTenantBackups(businessId);
+    return reply.send({ ok: true, backups });
+  } catch (err) {
+    request.log.error({ err }, 'Tenant backup listing failed');
+    return reply.code(500).send({ error: 'Could not list backups' });
+  }
 });
 
 // Download a specific backup snapshot
@@ -1876,8 +2263,13 @@ app.get('/api/v1/backup/download/:id', async (request, reply) => {
   try {
     const backup = await getTenantBackup(businessId, backupId);
     return reply.send({ ok: true, backup });
-  } catch (err: any) {
-    return reply.code(404).send({ error: err.message || 'Backup not found' });
+  } catch (err) {
+    if (err instanceof TenantBackupError) {
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
+
+    request.log.error({ err }, 'Tenant backup download failed');
+    return reply.code(500).send({ error: 'Backup download failed' });
   }
 });
 
@@ -1897,8 +2289,18 @@ app.delete('/api/v1/backup/:id', async (request, reply) => {
   }
 
   const backupId = (request.params as any).id;
-  const result = await deleteTenantBackup(businessId, backupId);
-  return reply.send(result);
+
+  try {
+    const result = await deleteTenantBackup(businessId, backupId);
+    return reply.send(result);
+  } catch (err) {
+    if (err instanceof TenantBackupError) {
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
+
+    request.log.error({ err }, 'Tenant backup deletion failed');
+    return reply.code(500).send({ error: 'Backup deletion failed' });
+  }
 });
 
 // ==========================================
@@ -1916,12 +2318,9 @@ function requireAdminRole(request: any, reply: any): boolean {
 
 // Admin Authentication Login
 app.post('/api/v1/admin/login', async (request, reply) => {
-  const clientIp =
-    (request.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
-    request.ip ||
-    'unknown';
+  const adminIp = clientIp(request as any);
 
-  const blockCheck = adminLoginLimiter.isBlocked(clientIp);
+  const blockCheck = adminLoginLimiter.isBlocked(adminIp);
   if (blockCheck.blocked) {
     return reply.code(429).send({
       error: `Too many failed login attempts. Temporarily locked out for ${blockCheck.remainingSeconds ?? 900} seconds.`,
@@ -1936,13 +2335,13 @@ app.post('/api/v1/admin/login', async (request, reply) => {
   try {
     const result = await loginUser(parsed.data);
     if (result.user.role !== 'admin' && result.user.role !== 'superadmin') {
-      adminLoginLimiter.recordFailure(clientIp);
+      adminLoginLimiter.recordFailure(adminIp);
       return reply.code(403).send({ error: 'Access denied: Requires administrator privileges' });
     }
-    adminLoginLimiter.recordSuccess(clientIp);
+    adminLoginLimiter.recordSuccess(adminIp);
     return reply.send(result);
   } catch (error) {
-    const res = adminLoginLimiter.recordFailure(clientIp);
+    const res = adminLoginLimiter.recordFailure(adminIp);
     if (res.blocked) {
       return reply.code(429).send({
         error: `Too many failed login attempts. Account temporarily locked for ${res.remainingSeconds} seconds.`,
@@ -1980,9 +2379,12 @@ app.post('/api/v1/admin/change-password', async (request, reply) => {
   }
 
   const newHash = await hashPassword(parsed.data.newPassword);
-  await prisma.user.update({
+  const updatedUser = await prisma.user.update({
     where: { id: user.sub },
-    data: { passwordHash: newHash },
+    data: {
+      passwordHash: newHash,
+      tokenVersion: { increment: 1 },
+    },
   });
 
   await prisma.auditLog.create({
@@ -1995,7 +2397,19 @@ app.post('/api/v1/admin/change-password', async (request, reply) => {
     },
   });
 
-  return reply.send({ success: true, message: 'Password changed successfully' });
+  const replacementToken = signAccessToken({
+    sub: updatedUser.id,
+    email: updatedUser.email,
+    role: updatedUser.role,
+    businessId: user.businessId,
+    tokenVersion: updatedUser.tokenVersion,
+  });
+
+  return reply.send({
+    success: true,
+    message: 'Password changed successfully. Other sessions have been revoked.',
+    token: replacementToken,
+  });
 });
 
 // Admin Self Profile
@@ -2067,21 +2481,58 @@ app.get('/api/v1/admin/users', async (request, reply) => {
 
 app.patch('/api/v1/admin/users/:id/role', async (request, reply) => {
   if (!requireAdminRole(request, reply)) return;
+
   const user = (request as any).user;
   const { id } = request.params as { id: string };
+
   const roleSchema = z.object({
     role: z.enum(['owner', 'admin', 'manager', 'salesman', 'cashier', 'accountant', 'ca', 'superadmin']),
   });
+
   const parsed = roleSchema.safeParse(request.body);
   if (!parsed.success) {
     return reply.code(400).send({ error: 'Invalid role payload' });
   }
 
   try {
-    const updated = await updateUserRole(id, parsed.data.role, user.sub);
+    // Always check the actor's current database role, not only the JWT claim.
+    const actor = await prisma.user.findUnique({
+      where: { id: user.sub },
+      select: { id: true, role: true },
+    });
+
+    if (!actor || !['admin', 'superadmin'].includes(actor.role)) {
+      return reply.code(403).send({
+        error: 'Your current account does not have administrator privileges',
+        code: 'ADMIN_ACCESS_REVOKED',
+      });
+    }
+
+    const target = await prisma.user.findUnique({
+      where: { id },
+      select: { id: true, role: true },
+    });
+
+    if (!target) {
+      return reply.code(404).send({ error: 'User not found' });
+    }
+
+    // Only a current superadmin can grant or revoke superadmin privileges.
+    const changesSuperadminPrivilege =
+      target.role === 'superadmin' || parsed.data.role === 'superadmin';
+
+    if (changesSuperadminPrivilege && actor.role !== 'superadmin') {
+      return reply.code(403).send({
+        error: 'Only a superadmin can grant or revoke superadmin privileges',
+        code: 'SUPERADMIN_REQUIRED',
+      });
+    }
+
+    const updated = await updateUserRole(id, parsed.data.role, actor.id);
     return reply.send(updated);
   } catch (err: any) {
-    return reply.code(400).send({ error: err.message });
+    request.log.error({ err }, 'Failed to update user role');
+    return reply.code(400).send({ error: 'Unable to update user role' });
   }
 });
 
@@ -2252,15 +2703,25 @@ app.post('/api/v1/subscription/verify-payment', async (request, reply) => {
   }
 });
 
-app.post('/api/v1/subscription/webhook', async (request, reply) => {
+app.post('/api/v1/subscription/webhook', {
+  config: { rawBody: true },
+}, async (request, reply) => {
   const signature = request.headers['x-razorpay-signature'] as string;
   if (!signature) {
     return reply.code(400).send({ error: 'Missing x-razorpay-signature header' });
   }
 
+  const eventId = request.headers['x-razorpay-event-id'] as string;
+  if (!eventId) {
+    return reply.code(400).send({ error: 'Missing x-razorpay-event-id header' });
+  }
+
   try {
-    const rawBody = typeof request.body === 'string' ? request.body : JSON.stringify(request.body);
-    const result = await handleRazorpayWebhook({ rawBody, signature });
+    const rawBody = request.rawBody;
+    if (typeof rawBody !== 'string' || rawBody.length === 0) {
+      return reply.code(400).send({ error: 'Original webhook body unavailable' });
+    }
+    const result = await handleRazorpayWebhook({ rawBody, signature, eventId });
     return reply.send(result);
   } catch (err: any) {
     return reply.code(400).send({ error: err.message || 'Webhook processing failed' });
@@ -2272,22 +2733,7 @@ const start = async () => {
     await bootstrapAdminUser();
     await seedPlayStoreTestAccount();
 
-    // Normalize any legacy un-purchased Pro records to Free tier
-    try {
-      await prisma.business.updateMany({
-        where: {
-          subscriptionTier: { in: ['pro', 'business_pro', 'gold', 'silver', 'starter'] },
-          subscriptionExpiresAt: null,
-          phone: { notIn: ['9999999999'] },
-          email: { notIn: ['playstore.test@billapp.in'] },
-        },
-        data: {
-          subscriptionTier: 'free',
-        },
-      });
-    } catch (normErr) {
-      app.log.warn({ normErr }, 'Subscription normalization notice');
-    }
+    // Customer subscription records are not modified during API startup.
 
     await app.listen({ port: config.port, host: '0.0.0.0' });
     app.log.info(`Server listening at http://localhost:${config.port}`);

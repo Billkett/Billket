@@ -201,7 +201,8 @@ void main() {
     expect((moves.first['change_qty'] as num).toDouble(), -5.0);
     expect((moves.first['qty_after'] as num).toDouble(), 20.0);
 
-    // 3. Remote stock_move entity arrives with change_qty = +8
+    // 3. A raw stock_move from another phone only knows that phone's local
+    // product id, which here may be a different product: it must not touch stock.
     await repo.reconcileRemoteChange({
       'entity': 'stock_move',
       'op': 'create',
@@ -211,8 +212,23 @@ void main() {
         'move_type': 'purchase',
       }),
     });
+    final unchanged = await db.query('products', where: 'id = ?', whereArgs: [prodId]);
+    expect(unchanged.first['stock'], 20);
 
-    // Verify stock became 28
+    // 4. Stock changes from current app versions travel as a delta on the product.
+    await repo.reconcileRemoteChange({
+      'entity': 'product',
+      'op': 'upsert',
+      'payload': jsonEncode({
+        'name': 'Delta Test Product',
+        'sku': 'DELTA-01',
+        'stock': 33,
+        '_stockDelta': 8.0,
+        'originDevice': 'another-phone',
+      }),
+    });
+
+    // Verify stock became 28 (20 + 8), not the other phone's absolute 33
     final prodRowsAfter = await db.query('products', where: 'id = ?', whereArgs: [prodId]);
     expect(prodRowsAfter.first['stock'], 28);
   });

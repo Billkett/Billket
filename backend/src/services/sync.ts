@@ -1,4 +1,9 @@
+import { randomUUID } from 'crypto';
 import { prisma } from './db.js';
+import {
+  assertBusinessQuotaAvailable,
+  withBusinessQuotaLock,
+} from './subscriptionService.js';
 
 export async function enqueueSync(input: {
   businessId: string;
@@ -8,28 +13,79 @@ export async function enqueueSync(input: {
   payload?: string | null;
   idempotencyKey?: string | null;
 }) {
-  const normalizedOp: 'upsert' | 'delete' | 'create' = input.op === 'update' ? 'upsert' : input.op;
-  // Check if already enqueued with this idempotency key
+  const normalizedOp: 'upsert' | 'delete' | 'create' =
+    input.op === 'update' ? 'upsert' : input.op;
+
+  let existing: any = null;
+  let persistedIdempotencyKey: string | null = null;
+
   if (input.idempotencyKey) {
-    const existing = await prisma.syncQueueItem.findUnique({
+    // Backward compatibility: reuse legacy keys only for their owning business.
+    const legacyRecord = await prisma.syncQueueItem.findUnique({
       where: { idempotencyKey: input.idempotencyKey },
     });
-    if (existing) {
-      if (existing.status === 'failed' || (input.payload && input.payload !== existing.payload)) {
-        await prisma.syncQueueItem.update({
-          where: { id: existing.id },
-          data: {
-            payload: input.payload ?? existing.payload,
-            op: normalizedOp,
-            status: 'pending',
-          },
+
+    if (legacyRecord?.businessId === input.businessId) {
+      existing = legacyRecord;
+      persistedIdempotencyKey = legacyRecord.idempotencyKey;
+    } else {
+      // New keys are namespaced by business.
+      const baseKey =
+        `billket:v1:${encodeURIComponent(input.businessId)}:` +
+        encodeURIComponent(input.idempotencyKey);
+
+      // Handle collisions with existing legacy or previously stored keys.
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const candidate = attempt === 0
+          ? baseKey
+          : `${baseKey}:${attempt}`;
+
+        const candidateRecord = await prisma.syncQueueItem.findUnique({
+          where: { idempotencyKey: candidate },
         });
-        try {
-          await processSyncItem(existing.id);
-        } catch { }
+
+        if (
+          candidateRecord &&
+          candidateRecord.businessId !== input.businessId
+        ) {
+          continue;
+        }
+
+        persistedIdempotencyKey = candidate;
+        existing = candidateRecord;
+        break;
       }
-      return await prisma.syncQueueItem.findUnique({ where: { id: existing.id } }) ?? existing;
+
+      if (!persistedIdempotencyKey) {
+        throw new Error('SYNC_IDEMPOTENCY_KEY_COLLISION');
+      }
     }
+  }
+
+  if (existing) {
+    if (
+      existing.status === 'failed' ||
+      (input.payload && input.payload !== existing.payload)
+    ) {
+      await prisma.syncQueueItem.update({
+        where: { id: existing.id },
+        data: {
+          payload: input.payload ?? existing.payload,
+          op: normalizedOp,
+          status: 'pending',
+        },
+      });
+
+      try {
+        await processSyncItem(existing.id);
+      } catch {
+        // processSyncItem records the failure and retry information.
+      }
+    }
+
+    return await prisma.syncQueueItem.findUnique({
+      where: { id: existing.id },
+    }) ?? existing;
   }
 
   const record = await prisma.syncQueueItem.create({
@@ -39,20 +95,114 @@ export async function enqueueSync(input: {
       entityId: input.entityId,
       op: normalizedOp,
       payload: input.payload ?? null,
-      idempotencyKey: input.idempotencyKey ?? null,
+      idempotencyKey: persistedIdempotencyKey,
       status: 'pending',
     },
   });
 
-  // Attempt immediate materialization
   try {
     await processSyncItem(record.id);
   } catch (err) {
-    // Log error and leave status as pending/failed for retry
-    console.error(`Failed to materialize sync item ${record.id}:`, err);
+    console.error(
+      `Failed to materialize sync item ${record.id}:`,
+      err,
+    );
   }
 
-  return await prisma.syncQueueItem.findUnique({ where: { id: record.id } }) ?? record;
+  return await prisma.syncQueueItem.findUnique({
+    where: { id: record.id },
+  }) ?? record;
+}
+
+async function enforceQuotaForNewSyncRecord(
+  input: {
+    businessId: string;
+    entity: string;
+    entityId: string;
+    op: string;
+    payload: Record<string, any>;
+  },
+  db: any = prisma,
+): Promise<void> {
+  if (input.op === 'delete') return;
+
+  const entity = input.entity.toLowerCase();
+  const scopedId = toScopedId(input.businessId, input.entityId);
+  const uid = payloadUid(input.payload, input.entityId);
+  const ids = [...new Set([scopedId, input.entityId, ...(uid ? [toScopedId(input.businessId, uid)] : [])])];
+  // A record counts as existing when either its global sync uid or its legacy id is already stored.
+  const existsWhere = (extra: Record<string, any> = {}) => ({
+    businessId: input.businessId,
+    OR: [
+      { id: { in: ids } },
+      ...(uid ? [{ syncUid: uid }] : []),
+      ...Object.entries(extra).map(([k, v]) => ({ [k]: v })),
+    ],
+  });
+
+  if (['customer', 'customers'].includes(entity)) {
+    const existing = await db.customer.findFirst({
+      where: existsWhere(),
+      select: { id: true },
+    });
+    if (!existing) {
+      await assertBusinessQuotaAvailable(input.businessId, 'customers', db);
+    }
+    return;
+  }
+
+  if (['supplier', 'suppliers'].includes(entity)) {
+    const existing = await db.supplier.findFirst({
+      where: existsWhere(),
+      select: { id: true },
+    });
+    if (!existing) {
+      await assertBusinessQuotaAvailable(input.businessId, 'suppliers', db);
+    }
+    return;
+  }
+
+  if (['product', 'products'].includes(entity)) {
+    const existing = await db.product.findFirst({
+      where: existsWhere(),
+      select: { id: true },
+    });
+    if (!existing) {
+      await assertBusinessQuotaAvailable(input.businessId, 'products', db);
+    }
+    return;
+  }
+
+  if (['invoice', 'invoices'].includes(entity)) {
+    const number = String(input.payload.number ?? input.entityId);
+    const existing = await db.invoice.findFirst({
+      where: uid
+        ? { businessId: input.businessId, OR: [{ syncUid: uid }, { number }] }
+        : { businessId: input.businessId, number },
+      select: { id: true },
+    });
+    if (!existing) {
+      await assertBusinessQuotaAvailable(input.businessId, 'invoices', db);
+    }
+    return;
+  }
+
+  const isPurchase =
+    ['purchase', 'purchases'].includes(entity) ||
+    (
+      ['expense', 'expenses'].includes(entity) &&
+      String(input.payload.category ?? '').trim().toLowerCase() === 'purchase'
+    );
+
+  if (isPurchase) {
+    const existing = await db.expense.findFirst({
+      where: existsWhere(),
+      select: { id: true },
+    });
+    if (!existing) {
+      await assertBusinessQuotaAvailable(input.businessId, 'purchases', db);
+    }
+  }
 }
 
 export async function processSyncItem(queueItemId: string): Promise<boolean> {
@@ -70,22 +220,79 @@ export async function processSyncItem(queueItemId: string): Promise<boolean> {
     }
 
     const { businessId, entity, op } = item;
+    const normalizedEntity = entity.toLowerCase();
 
-    if (op === 'delete') {
-      await handleDelete(entity, item.entityId, businessId);
-    } else {
-      await handleUpsert(entity, item.entityId, businessId, payload);
+    const isPurchaseExpense =
+      ['expense', 'expenses'].includes(normalizedEntity) &&
+      String(payload.category ?? '').trim().toLowerCase() === 'purchase';
+
+    const quotaSensitive =
+      op !== 'delete' &&
+      (
+        [
+          'customer', 'customers',
+          'supplier', 'suppliers',
+          'product', 'products',
+          'invoice', 'invoices',
+          'purchase', 'purchases',
+        ].includes(normalizedEntity) ||
+        isPurchaseExpense
+      );
+
+    const materialize = async (tx: any): Promise<boolean> => {
+      let adjustedPayload: Record<string, any> | null = null;
+      if (op === 'delete') {
+        await handleDelete(entity, item.entityId, businessId, payload, tx);
+      } else {
+        if (quotaSensitive) {
+          await enforceQuotaForNewSyncRecord({
+            businessId,
+            entity,
+            entityId: item.entityId,
+            op,
+            payload,
+          }, tx);
+        }
+
+        const result = await handleUpsert(entity, item.entityId, businessId, payload, tx);
+        adjustedPayload = result?.adjustedPayload ?? null;
+      }
+
+      await tx.syncQueueItem.update({
+        where: { id: queueItemId },
+        data: {
+          status: 'synced',
+          syncedAt: new Date(),
+          lastError: null,
+        },
+      });
+
+      // When the server had to change the record (a bill number already used by a different
+      // bill, or two phones' copies of an old record merged), the corrected version is
+      // appended to the change log as a new entry. Every phone, including the one that made
+      // the change and any phone that already pulled the original, then applies it.
+      if (adjustedPayload) {
+        await tx.syncQueueItem.create({
+          data: {
+            businessId,
+            entity: item.entity,
+            entityId: String(adjustedPayload.uid ?? item.entityId),
+            op: item.op === 'create' ? 'upsert' : item.op,
+            payload: JSON.stringify(adjustedPayload),
+            status: 'synced',
+            syncedAt: new Date(),
+          },
+        });
+      }
+
+      return true;
+    };
+
+    if (quotaSensitive) {
+      return await withBusinessQuotaLock(businessId, materialize);
     }
 
-    await prisma.syncQueueItem.update({
-      where: { id: queueItemId },
-      data: {
-        status: 'synced',
-        syncedAt: new Date(),
-        lastError: null,
-      },
-    });
-    return true;
+    return await prisma.$transaction(materialize);
   } catch (error: any) {
     await prisma.syncQueueItem.update({
       where: { id: queueItemId },
@@ -95,6 +302,7 @@ export async function processSyncItem(queueItemId: string): Promise<boolean> {
         lastError: error?.message ?? String(error),
       },
     });
+
     throw error;
   }
 }
@@ -111,103 +319,278 @@ function fromScopedId(businessId: string, id: string): string {
   return id;
 }
 
-async function handleDelete(entity: string, entityId: string, businessId: string) {
-  const scopedId = toScopedId(businessId, entityId);
-  switch (entity.toLowerCase()) {
-    case 'customer':
-    case 'customers':
-      await prisma.customer.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'supplier':
-    case 'suppliers':
-      await prisma.supplier.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'product':
-    case 'products':
-      await prisma.product.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'invoice':
-    case 'invoices':
-      await prisma.invoice.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'payment':
-    case 'payments':
-      await prisma.payment.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'expense':
-    case 'expenses':
-    case 'purchase':
-    case 'purchases':
-      await prisma.expense.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'quotation':
-    case 'quotations':
-      await prisma.quotation.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'order':
-    case 'orders':
-    case 'sales_order':
-    case 'sales_orders':
-      await prisma.salesOrder.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'purchase_order':
-    case 'purchase_orders':
-      await prisma.purchaseOrder.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'delivery_challan':
-    case 'delivery_challans':
-      await prisma.deliveryChallan.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'bank_account':
-    case 'bank_accounts':
-      await prisma.bankAccount.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'cheque':
-    case 'cheques':
-      await prisma.cheque.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'return':
-    case 'returns':
-      await prisma.return.deleteMany({
-        where: { OR: [{ id: scopedId }, { id: entityId, businessId }] },
-      });
-      break;
-    case 'business':
-    case 'businesses':
-      break;
-    case 'staff':
-    case 'staff_member':
-    case 'staff_members':
-      break;
+// ---------------------------------------------------------------------------
+// Record identity
+//
+// Phones number their rows 1, 2, 3... in their own SQLite database, so the same
+// local id means different records on different phones. Newer app versions send
+// a device-generated global id (`uid`) with every change; it is stored in the
+// `syncUid` column and is the primary way to find a record. Legacy changes
+// (old app versions, no uid) fall back to the local id, but only when the stored
+// row also looks like the same record (same name / number / amount ...).
+// When unsure we create a new row instead of overwriting: a duplicate can be
+// cleaned up, an overwritten bill is lost.
+// ---------------------------------------------------------------------------
+
+export function payloadUid(data: Record<string, any> | null | undefined, entityId?: string | null): string | null {
+  const raw = data?.uid ?? data?.syncUid;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    return String(raw).trim();
   }
+  // New clients also send the uid as the entityId. Purely numeric ids are legacy local ids.
+  if (entityId && !/^\d+$/.test(String(entityId).trim())) {
+    return String(entityId).trim();
+  }
+  return null;
 }
 
-async function handleUpsert(entity: string, entityId: string, businessId: string, data: Record<string, any>) {
+function val(data: Record<string, any>, ...keys: string[]): any {
+  for (const k of keys) {
+    if (data[k] !== undefined && data[k] !== null) return data[k];
+  }
+  return undefined;
+}
+
+function intVal(data: Record<string, any>, ...keys: string[]): number | undefined {
+  const v = val(data, ...keys);
+  if (v === undefined || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n) : undefined;
+}
+
+function floatVal(data: Record<string, any>, ...keys: string[]): number | undefined {
+  const v = val(data, ...keys);
+  if (v === undefined || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function strVal(data: Record<string, any>, ...keys: string[]): string | undefined {
+  const v = val(data, ...keys);
+  if (v === undefined) return undefined;
+  return String(v);
+}
+
+/** Parses app dates. Plain `YYYY-MM-DD` values are stored as UTC midnight so the day never shifts. */
+function dateVal(data: Record<string, any>, ...keys: string[]): Date | undefined {
+  const v = val(data, ...keys);
+  if (v === undefined || v === '') return undefined;
+  const s = String(v).trim();
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T00:00:00.000Z`) : new Date(s);
+  return Number.isFinite(d.getTime()) ? d : undefined;
+}
+
+function dayOf(value: any): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  const s = value instanceof Date ? value.toISOString() : String(value);
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
+}
+
+function norm(value: any): string {
+  return String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Removes keys whose value is undefined so Prisma updates only touch fields the device sent. */
+function defined<T extends Record<string, any>>(obj: T): Partial<T> {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/**
+ * Uids starting with `L-` were assigned by a phone to a record that existed before
+ * uids were introduced. Two phones holding the same old record give it different
+ * `L-` uids, so such records may still be matched by their natural key (number,
+ * name, phone ...). Plain uids belong to records created after the upgrade and are
+ * only ever matched exactly.
+ */
+export function isLegacyUid(uid: string | null | undefined): boolean {
+  return !uid || uid.startsWith('L-');
+}
+
+type SyncTarget = { row: any; aliasOf?: string };
+
+/**
+ * Finds the stored row for an incoming change.
+ * 1. by global uid (exact, safe)
+ * 2. a plain uid that is a server row id (record created on the server, e.g. web dashboard)
+ * 3. legacy records only: by the phone-local id (including rows created as `<biz>_<id>_<random>`
+ *    after an id clash) or by natural key, and only when `looksSame(row)` confirms it and the row
+ *    is not owned by a post-upgrade record. If the row already carries another phone's `L-` uid,
+ *    that uid stays canonical and the incoming one is reported as its alias.
+ */
+async function findSyncTarget(
+  delegate: any,
+  businessId: string,
+  entityId: string,
+  uid: string | null,
+  looksSame: (row: any) => boolean,
+  naturalWhere?: Record<string, any> | null,
+): Promise<SyncTarget | null> {
+  if (uid) {
+    const byUid = await delegate.findFirst({ where: { businessId, syncUid: uid } });
+    if (byUid) return { row: byUid };
+  }
+
+  if (!isLegacyUid(uid)) {
+    const byId = await delegate.findFirst({
+      where: { businessId, syncUid: null, id: { in: [uid!, toScopedId(businessId, uid!)] } },
+    });
+    return byId ? { row: byId } : null;
+  }
+
+  const legacyIds = [...new Set([toScopedId(businessId, entityId), entityId])];
+  const candidates = await delegate.findMany({
+    where: {
+      businessId,
+      OR: [
+        { id: { in: legacyIds } },
+        { id: { startsWith: `${toScopedId(businessId, entityId)}_` } },
+        ...(naturalWhere ? [naturalWhere] : []),
+      ],
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+
+  for (const row of candidates) {
+    if (row.syncUid && !isLegacyUid(row.syncUid)) continue; // a post-upgrade record: never merged
+    if (!looksSame(row)) continue;
+    return { row, aliasOf: uid && row.syncUid && row.syncUid !== uid ? uid : undefined };
+  }
+  return null;
+}
+
+/** Builds an OR of the natural-key fields that were provided, for legacy matching. */
+function naturalKey(fields: Record<string, any>): Record<string, any> | null {
+  const or = Object.entries(fields)
+    .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(([k, v]) => ({ [k]: v }));
+  return or.length > 0 ? { OR: or } : null;
+}
+
+/** Picks a primary key for a new row that cannot collide with another device's record. */
+async function newRowId(delegate: any, businessId: string, entityId: string, uid: string | null): Promise<string> {
+  const preferred = toScopedId(businessId, uid ?? entityId);
+  const clash = await delegate.findUnique({ where: { id: preferred }, select: { id: true } });
+  if (!clash) return preferred;
+  return `${toScopedId(businessId, entityId)}_${randomUUID()}`;
+}
+
+/** Payload sent back to every phone (including the sender) when the server changed the record identity. */
+function aliasPayload(data: Record<string, any>, canonicalUid: string, aliasOf: string): Record<string, any> {
+  return { ...data, uid: canonicalUid, _uidAliasOf: aliasOf, _serverAdjusted: true };
+}
+
+async function upsertBySyncUid(
+  delegate: any,
+  businessId: string,
+  entityId: string,
+  uid: string | null,
+  looksSame: (row: any) => boolean,
+  createData: Record<string, any>,
+  updateData: Record<string, any>,
+  naturalWhere?: Record<string, any> | null,
+): Promise<{ row: any; aliasOf?: string }> {
+  const target = await findSyncTarget(delegate, businessId, entityId, uid, looksSame, naturalWhere);
+  if (target) {
+    const row = await delegate.update({
+      where: { id: target.row.id },
+      data: defined({
+        ...updateData,
+        businessId,
+        // Adopt the uid for legacy rows the first time an upgraded phone touches them.
+        ...(uid && !target.row.syncUid ? { syncUid: uid } : {}),
+      }),
+    });
+    return { row, aliasOf: target.aliasOf };
+  }
+  const id = await newRowId(delegate, businessId, entityId, uid);
+  const row = await delegate.create({
+    data: { ...defined(createData), id, businessId, syncUid: uid },
+  });
+  return { row };
+}
+
+/** Resolves a reference (customer, supplier, product, invoice, bank account) to its server id. */
+async function resolveRef(
+  delegate: any,
+  businessId: string,
+  refUid: any,
+  legacyId: any,
+  confirm?: (row: any) => boolean,
+): Promise<string | null> {
+  if (refUid !== undefined && refUid !== null && String(refUid).trim() !== '') {
+    const row = await delegate.findFirst({ where: { businessId, syncUid: String(refUid) }, select: { id: true } });
+    if (row) return row.id;
+    const direct = await delegate.findFirst({
+      where: { businessId, id: { in: [String(refUid), toScopedId(businessId, String(refUid))] } },
+      select: { id: true },
+    });
+    if (direct) return direct.id;
+  }
+  if (legacyId !== undefined && legacyId !== null && String(legacyId).trim() !== '' && String(legacyId) !== '0') {
+    const raw = String(legacyId);
+    const row = await delegate.findFirst({
+      where: { businessId, id: { in: [raw, toScopedId(businessId, raw)] } },
+    });
+    // A bare local id from another phone may point at a different record: only trust it when confirmed.
+    if (row && (!confirm || confirm(row))) return row.id;
+  }
+  return null;
+}
+
+async function handleDelete(
+  entity: string,
+  entityId: string,
+  businessId: string,
+  data: Record<string, any> = {},
+  db: any = prisma,
+) {
+  const uid = payloadUid(data, entityId);
+  const delegates: Record<string, any> = {
+    customer: db.customer, customers: db.customer,
+    supplier: db.supplier, suppliers: db.supplier,
+    product: db.product, products: db.product,
+    invoice: db.invoice, invoices: db.invoice,
+    payment: db.payment, payments: db.payment,
+    expense: db.expense, expenses: db.expense,
+    purchase: db.expense, purchases: db.expense,
+    quotation: db.quotation, quotations: db.quotation,
+    order: db.salesOrder, orders: db.salesOrder,
+    sales_order: db.salesOrder, sales_orders: db.salesOrder,
+    purchase_order: db.purchaseOrder, purchase_orders: db.purchaseOrder,
+    delivery_challan: db.deliveryChallan, delivery_challans: db.deliveryChallan,
+    bank_account: db.bankAccount, bank_accounts: db.bankAccount,
+    cheque: db.cheque, cheques: db.cheque,
+    return: db.return, returns: db.return,
+  };
+  const delegate = delegates[entity.toLowerCase()];
+  if (!delegate) return; // business / staff: nothing stored server-side to delete
+
+  const hasSyncUid = ['customer', 'customers', 'supplier', 'suppliers', 'product', 'products',
+    'invoice', 'invoices', 'payment', 'payments', 'expense', 'expenses', 'purchase', 'purchases',
+    'bank_account', 'bank_accounts', 'cheque', 'cheques'].includes(entity.toLowerCase());
+
+  if (uid && hasSyncUid) {
+    const deleted = await delegate.deleteMany({ where: { businessId, syncUid: uid } });
+    if (deleted.count > 0) return;
+  }
+
+  // Not found by uid. A legacy delete (old app version, or an old record) only carries a
+  // phone-local id, which on the server may belong to a different phone's record. Deleting
+  // it could destroy data the user never deleted, so the server copy is kept; phones still
+  // apply the delete from the change log, and the server copy is not streamed again.
+}
+
+type UpsertResult = { adjustedPayload?: Record<string, any> } | void;
+
+async function handleUpsert(
+  entity: string,
+  entityId: string,
+  businessId: string,
+  data: Record<string, any>,
+  db: any = prisma,
+): Promise<UpsertResult> {
   const scopedId = toScopedId(businessId, entityId);
+  const uid = payloadUid(data, entityId);
   switch (entity.toLowerCase()) {
     case 'business':
     case 'businesses': {
@@ -225,15 +608,16 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
       if (data.currency) updateData.currency = data.currency;
       if (data.invoice_prefix ?? data.invoicePrefix) updateData.invoicePrefix = data.invoice_prefix ?? data.invoicePrefix;
       if (data.invoice_sequence !== undefined || data.invoiceSequence !== undefined) {
-        updateData.invoiceSequence = Math.round(Number(data.invoice_sequence ?? data.invoiceSequence ?? 0));
+        // Never move the shared sequence backwards when phones report different values.
+        const incoming = Math.round(Number(data.invoice_sequence ?? data.invoiceSequence ?? 0));
+        const current = await db.business.findUnique({ where: { id: businessId }, select: { invoiceSequence: true } });
+        updateData.invoiceSequence = Math.max(incoming, Number(current?.invoiceSequence ?? 0));
       }
       if (Object.keys(updateData).length > 0) {
-        try {
-          await prisma.business.updateMany({
+          await db.business.updateMany({
             where: { id: businessId },
             data: updateData,
           });
-        } catch (_) {}
       }
       break;
     }
@@ -247,238 +631,170 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
 
     case 'customer':
     case 'customers': {
-      const name = data.name ?? 'Unknown Customer';
-      await prisma.customer.upsert({
-        where: { id: scopedId },
-        create: {
-          id: scopedId,
-          businessId,
-          name,
-          phone: data.phone ?? null,
-          whatsapp: data.whatsapp ?? null,
-          email: data.email ?? null,
-          billingAddress: data.billing_address ?? data.billingAddress ?? null,
-          shippingAddress: data.shipping_address ?? data.shippingAddress ?? null,
-          gstin: data.gstin ?? null,
-          pan: data.pan ?? null,
-          state: data.state ?? null,
-          city: data.city ?? null,
-          pin: data.pin ?? data.pin_code ?? null,
-          openingBalance: Math.round(Number(data.opening_balance ?? data.openingBalance ?? 0)),
-          creditLimit: Math.round(Number(data.credit_limit ?? data.creditLimit ?? 0)),
-          customerType: data.customer_type ?? data.customerType ?? 'Retail',
-          notes: data.notes ?? null,
+      const name = strVal(data, 'name');
+      const phone = strVal(data, 'phone');
+      const fields = {
+        name,
+        phone,
+        whatsapp: strVal(data, 'whatsapp'),
+        email: strVal(data, 'email'),
+        billingAddress: strVal(data, 'billing_address', 'billingAddress'),
+        shippingAddress: strVal(data, 'shipping_address', 'shippingAddress'),
+        gstin: strVal(data, 'gstin'),
+        pan: strVal(data, 'pan'),
+        state: strVal(data, 'state'),
+        city: strVal(data, 'city'),
+        pin: strVal(data, 'pin', 'pin_code', 'pinCode'),
+        openingBalance: intVal(data, 'opening_balance', 'openingBalance'),
+        creditLimit: intVal(data, 'credit_limit', 'creditLimit'),
+        customerType: strVal(data, 'customer_type', 'customerType'),
+        notes: strVal(data, 'notes'),
+      };
+      const res = await upsertBySyncUid(
+        db.customer, businessId, entityId, uid,
+        (row) => (name !== undefined && norm(row.name) === norm(name)) ||
+          (!!phone && !!row.phone && norm(row.phone) === norm(phone)),
+        {
+          ...fields,
+          name: name ?? 'Unknown Customer',
+          openingBalance: fields.openingBalance ?? 0,
+          creditLimit: fields.creditLimit ?? 0,
+          customerType: fields.customerType ?? 'Retail',
         },
-        update: {
-          businessId,
-          name,
-          phone: data.phone ?? undefined,
-          whatsapp: data.whatsapp ?? undefined,
-          email: data.email ?? undefined,
-          billingAddress: data.billing_address ?? data.billingAddress ?? undefined,
-          shippingAddress: data.shipping_address ?? data.shippingAddress ?? undefined,
-          gstin: data.gstin ?? undefined,
-          pan: data.pan ?? undefined,
-          state: data.state ?? undefined,
-          city: data.city ?? undefined,
-          openingBalance: data.opening_balance !== undefined ? Math.round(Number(data.opening_balance)) : undefined,
-          creditLimit: data.credit_limit !== undefined ? Math.round(Number(data.credit_limit)) : undefined,
-        },
-      });
+        fields,
+        naturalKey({ phone: phone || undefined, name }),
+      );
+      if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
       break;
     }
 
     case 'supplier':
     case 'suppliers': {
-      const name = data.name ?? 'Unknown Supplier';
-      await prisma.supplier.upsert({
-        where: { id: scopedId },
-        create: {
-          id: scopedId,
-          businessId,
-          name,
-          phone: data.phone ?? null,
-          whatsapp: data.whatsapp ?? null,
-          email: data.email ?? null,
-          address: data.address ?? null,
-          gstin: data.gstin ?? null,
-          pan: data.pan ?? null,
-          state: data.state ?? null,
-          openingBalance: Math.round(Number(data.opening_balance ?? data.openingBalance ?? 0)),
-          creditPeriod: Math.round(Number(data.credit_period ?? data.creditPeriod ?? 0)),
-          notes: data.notes ?? null,
+      const name = strVal(data, 'name');
+      const phone = strVal(data, 'phone');
+      const fields = {
+        name,
+        phone,
+        whatsapp: strVal(data, 'whatsapp'),
+        email: strVal(data, 'email'),
+        address: strVal(data, 'address'),
+        gstin: strVal(data, 'gstin'),
+        pan: strVal(data, 'pan'),
+        state: strVal(data, 'state'),
+        openingBalance: intVal(data, 'opening_balance', 'openingBalance'),
+        creditPeriod: intVal(data, 'credit_period', 'creditPeriod'),
+        notes: strVal(data, 'notes'),
+      };
+      const res = await upsertBySyncUid(
+        db.supplier, businessId, entityId, uid,
+        (row) => (name !== undefined && norm(row.name) === norm(name)) ||
+          (!!phone && !!row.phone && norm(row.phone) === norm(phone)),
+        {
+          ...fields,
+          name: name ?? 'Unknown Supplier',
+          openingBalance: fields.openingBalance ?? 0,
+          creditPeriod: fields.creditPeriod ?? 0,
         },
-        update: {
-          businessId,
-          name,
-          phone: data.phone ?? undefined,
-          whatsapp: data.whatsapp ?? undefined,
-          email: data.email ?? undefined,
-          address: data.address ?? undefined,
-          gstin: data.gstin ?? undefined,
-          pan: data.pan ?? undefined,
-          openingBalance: data.opening_balance !== undefined ? Math.round(Number(data.opening_balance)) : undefined,
-          creditPeriod: data.credit_period !== undefined ? Math.round(Number(data.credit_period)) : undefined,
-        },
-      });
+        fields,
+        naturalKey({ phone: phone || undefined, name }),
+      );
+      if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
       break;
     }
 
     case 'product':
     case 'products': {
-      const name = data.name ?? 'Item';
-      const barcodeEnabled = data.barcode_enabled !== undefined
-        ? Boolean(data.barcode_enabled === 1 || data.barcode_enabled === true)
-        : Boolean(data.barcode && String(data.barcode).trim().length > 0);
-      await prisma.product.upsert({
-        where: { id: scopedId },
-        create: {
-          id: scopedId,
-          businessId,
-          name,
-          sku: data.sku ?? null,
-          itemCode: data.item_code ?? data.itemCode ?? null,
-          category: data.category ?? null,
-          brand: data.brand ?? null,
-          hsn: data.hsn ?? null,
-          barcode: data.barcode ?? null,
-          barcodeEnabled,
-          unit: data.unit ?? 'pc',
-          gstRate: Math.round(Number(data.gst_rate ?? data.gstRate ?? 0)),
-          purchasePrice: Math.round(Number(data.purchase_price ?? data.purchasePrice ?? 0)),
-          salePrice: Math.round(Number(data.sale_price ?? data.salePrice ?? 0)),
-          mrp: Math.round(Number(data.mrp ?? 0)),
-          stock: Number(data.stock ?? 0),
-          costAverage: Math.round(Number(data.cost_average ?? data.costAverage ?? 0)),
-          lowStockThreshold: Math.round(Number(data.low_stock_threshold ?? data.lowStockThreshold ?? 5)),
-          description: data.description ?? null,
+      const name = strVal(data, 'name');
+      const sku = strVal(data, 'sku');
+      const barcode = strVal(data, 'barcode');
+      const rawBarcodeEnabled = val(data, 'barcode_enabled', 'barcodeEnabled');
+      const fields = {
+        name,
+        sku,
+        itemCode: strVal(data, 'item_code', 'itemCode'),
+        category: strVal(data, 'category'),
+        brand: strVal(data, 'brand'),
+        hsn: strVal(data, 'hsn'),
+        barcode,
+        barcodeEnabled: rawBarcodeEnabled !== undefined
+          ? Boolean(rawBarcodeEnabled === 1 || rawBarcodeEnabled === true || rawBarcodeEnabled === '1')
+          : undefined,
+        unit: strVal(data, 'unit'),
+        gstRate: intVal(data, 'gst_rate', 'gstRate'),
+        purchasePrice: intVal(data, 'purchase_price', 'purchasePrice'),
+        salePrice: intVal(data, 'sale_price', 'salePrice'),
+        mrp: intVal(data, 'mrp'),
+        stock: floatVal(data, 'stock'),
+        costAverage: intVal(data, 'cost_average', 'costAverage'),
+        lowStockThreshold: intVal(data, 'low_stock_threshold', 'lowStockThreshold'),
+        description: strVal(data, 'description'),
+      };
+      const res = await upsertBySyncUid(
+        db.product, businessId, entityId, uid,
+        (row) => (name !== undefined && norm(row.name) === norm(name)) ||
+          (!!sku && !!row.sku && norm(row.sku) === norm(sku)) ||
+          (!!barcode && !!row.barcode && norm(row.barcode) === norm(barcode)),
+        {
+          ...fields,
+          name: name ?? 'Item',
+          barcodeEnabled: fields.barcodeEnabled ?? Boolean(barcode && barcode.trim().length > 0),
+          unit: fields.unit ?? 'pc',
+          gstRate: fields.gstRate ?? 0,
+          purchasePrice: fields.purchasePrice ?? 0,
+          salePrice: fields.salePrice ?? 0,
+          mrp: fields.mrp ?? 0,
+          stock: fields.stock ?? 0,
+          costAverage: fields.costAverage ?? 0,
+          lowStockThreshold: fields.lowStockThreshold ?? 5,
         },
-        update: {
-          businessId,
-          name,
-          sku: data.sku ?? undefined,
-          barcode: data.barcode ?? undefined,
-          barcodeEnabled: data.barcode_enabled !== undefined
-            ? Boolean(data.barcode_enabled === 1 || data.barcode_enabled === true)
-            : undefined,
-          salePrice: data.sale_price !== undefined ? Math.round(Number(data.sale_price)) : undefined,
-          purchasePrice: data.purchase_price !== undefined ? Math.round(Number(data.purchase_price)) : undefined,
-          stock: data.stock !== undefined ? Number(data.stock) : undefined,
-          costAverage: data.cost_average !== undefined ? Math.round(Number(data.cost_average)) : undefined,
-        },
-      });
+        fields,
+        naturalKey({ sku: sku || undefined, barcode: barcode || undefined, name }),
+      );
+      if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
       break;
     }
 
     case 'invoice':
-    case 'invoices': {
-      const number = String(data.number ?? entityId);
-      const existing = await prisma.invoice.findFirst({
-        where: { businessId, number },
-      });
-      let verifiedCustomerId: string | null = null;
-      const rawCustId = data.customer_id ? String(data.customer_id) : (data.customerId ? String(data.customerId) : null);
-      if (rawCustId) {
-        const scopedCustId = toScopedId(businessId, rawCustId);
-        const cust = await prisma.customer.findFirst({
-          where: { OR: [{ id: scopedCustId }, { id: rawCustId, businessId }] },
-        });
-        if (cust) {
-          verifiedCustomerId = cust.id;
-        }
-      }
-      const invoiceData = {
-        businessId,
-        number,
-        customerId: verifiedCustomerId,
-        customerName: data.customer_name ?? data.customerName ?? 'Walk-in Customer',
-        date: data.date ? new Date(data.date) : new Date(),
-        dueDate: data.due_date ? new Date(data.due_date) : (data.dueDate ? new Date(data.dueDate) : null),
-        gstType: data.gst_type ?? data.gstType ?? 'gst',
-        subtotal: Math.round(Number(data.subtotal ?? 0)),
-        discount: Math.round(Number(data.discount ?? 0)),
-        taxable: Math.round(Number(data.taxable ?? 0)),
-        cgst: Math.round(Number(data.cgst ?? 0)),
-        sgst: Math.round(Number(data.sgst ?? 0)),
-        igst: Math.round(Number(data.igst ?? 0)),
-        roundOff: Math.round(Number(data.round_off ?? data.roundOff ?? 0)),
-        total: Math.round(Number(data.total ?? 0)),
-        amountPaid: Math.round(Number(data.amount_paid ?? data.amountPaid ?? 0)),
-        paymentMode: data.payment_mode ?? data.paymentMode ?? 'Cash',
-        status: data.status ?? 'Finalized',
-        notes: data.notes ?? null,
-      };
-
-      const invId = existing ? existing.id : scopedId;
-      if (existing) {
-        await prisma.invoice.update({
-          where: { id: existing.id },
-          data: invoiceData,
-        });
-      } else {
-        await prisma.invoice.create({
-          data: {
-            id: scopedId,
-            ...invoiceData,
-          },
-        });
-      }
-
-      if (Array.isArray(data.items) && data.items.length > 0) {
-        try {
-          await prisma.invoiceItem.deleteMany({ where: { invoiceId: invId } });
-          for (let idx = 0; idx < data.items.length; idx++) {
-            const it = data.items[idx];
-            const rawItemId = it.id ? String(it.id) : `item_${idx}_${Date.now()}`;
-            const scopedItemId = toScopedId(businessId, `${invId}_${rawItemId}`);
-            await prisma.invoiceItem.create({
-              data: {
-                id: scopedItemId,
-                invoiceId: invId,
-                name: it.name ?? 'Item',
-                hsn: it.hsn ?? null,
-                gstRate: Math.round(Number(it.gstRate ?? it.gst_rate ?? 0)),
-                quantity: Number(it.quantity ?? 1),
-                price: Math.round(Number(it.price ?? 0)),
-                discount: Math.round(Number(it.discount ?? 0)),
-                taxable: Math.round(Number(it.taxable ?? 0)),
-                tax: Math.round(Number(it.tax ?? 0)),
-                unit: it.unit ?? null,
-              },
-            });
-          }
-        } catch (_) { }
-      }
-      break;
-    }
+    case 'invoices':
+      return await upsertInvoice(entityId, businessId, uid, data, db);
 
     case 'payment':
     case 'payments': {
-      await prisma.payment.upsert({
-        where: { id: scopedId },
-        create: {
-          id: scopedId,
-          businessId,
-          partyType: data.party_type ?? data.partyType ?? 'customer',
-          partyId: data.party_id ? String(data.party_id) : (data.partyId ?? null),
-          partyName: data.party_name ?? data.partyName ?? null,
-          invoiceId: data.invoice_id ? String(data.invoice_id) : (data.invoiceId ?? null),
-          invoiceNumber: data.invoice_number ?? data.invoiceNumber ?? null,
-          amount: Math.round(Number(data.amount ?? 0)),
-          mode: data.mode ?? 'Cash',
-          date: data.date ? new Date(data.date) : new Date(),
-          reference: data.reference ?? null,
-          type: data.type ?? 'in',
-          notes: data.notes ?? null,
+      const amount = intVal(data, 'amount');
+      const date = dateVal(data, 'date');
+      const partyType = strVal(data, 'party_type', 'partyType');
+      const invoiceRef = await resolveRef(
+        db.invoice, businessId, val(data, 'invoice_uid', 'invoiceUid'), val(data, 'invoice_id', 'invoiceId'),
+        (row) => !val(data, 'invoice_number', 'invoiceNumber') || row.number === String(val(data, 'invoice_number', 'invoiceNumber')),
+      );
+      const fields = {
+        partyType,
+        partyId: strVal(data, 'party_uid', 'partyUid', 'party_id', 'partyId'),
+        partyName: strVal(data, 'party_name', 'partyName'),
+        invoiceId: invoiceRef ?? undefined,
+        invoiceNumber: strVal(data, 'invoice_number', 'invoiceNumber'),
+        amount,
+        mode: strVal(data, 'mode'),
+        date,
+        reference: strVal(data, 'reference'),
+        type: strVal(data, 'type'),
+        notes: strVal(data, 'notes'),
+      };
+      const res = await upsertBySyncUid(
+        db.payment, businessId, entityId, uid,
+        (row) => amount !== undefined && row.amount === amount && dayOf(row.date) === dayOf(date),
+        {
+          ...fields,
+          partyType: partyType ?? 'customer',
+          amount: amount ?? 0,
+          mode: fields.mode ?? 'Cash',
+          date: date ?? new Date(),
+          type: fields.type ?? 'in',
         },
-        update: {
-          businessId,
-          amount: Math.round(Number(data.amount ?? 0)),
-          mode: data.mode ?? undefined,
-          date: data.date ? new Date(data.date) : undefined,
-          notes: data.notes ?? undefined,
-        },
-      });
+        fields,
+        amount !== undefined && date ? { amount, date } : null,
+      );
+      if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
       break;
     }
 
@@ -486,143 +802,151 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
     case 'expenses':
     case 'purchase':
     case 'purchases': {
-      let desc = data.description ?? null;
+      const isPurchaseEntity = entity.toLowerCase().startsWith('purchase');
+      let desc = strVal(data, 'description');
       if (Array.isArray(data.items) && data.items.length > 0) {
         const itemJson = JSON.stringify(data.items);
-        desc = desc ? `${desc}<!--ITEMS:${itemJson}-->` : `<!--ITEMS:${itemJson}-->`;
+        const base = (desc ?? '').split('<!--ITEMS:')[0].trim();
+        desc = base ? `${base}<!--ITEMS:${itemJson}-->` : `<!--ITEMS:${itemJson}-->`;
       }
-      await prisma.expense.upsert({
-        where: { id: scopedId },
-        create: {
-          id: scopedId,
-          businessId,
-          category: data.category ?? (entity.toLowerCase().startsWith('purchase') ? 'Purchase' : 'General'),
-          amount: Math.round(Number(data.amount ?? 0)),
-          mode: data.mode ?? (entity.toLowerCase().startsWith('purchase') ? 'Credit' : 'Cash'),
-          date: data.date ? new Date(data.date) : new Date(),
-          description: desc,
-          vendor: data.vendor ?? null,
+      const category = strVal(data, 'category') ?? (isPurchaseEntity ? 'Purchase' : undefined);
+      const date = dateVal(data, 'date');
+      const amount = intVal(data, 'amount');
+      const vendor = strVal(data, 'vendor', 'supplier_name', 'supplierName');
+      const fields = {
+        category,
+        amount,
+        mode: strVal(data, 'mode'),
+        date,
+        description: desc,
+        vendor,
+      };
+      const res = await upsertBySyncUid(
+        db.expense, businessId, entityId, uid,
+        (row) => (category === undefined || norm(row.category) === norm(category)) &&
+          ((date !== undefined && dayOf(row.date) === dayOf(date)) ||
+            (!!vendor && norm(row.vendor) === norm(vendor)) ||
+            (amount !== undefined && row.amount === amount)),
+        {
+          ...fields,
+          category: category ?? 'General',
+          amount: amount ?? 0,
+          mode: fields.mode ?? (isPurchaseEntity ? 'Credit' : 'Cash'),
+          date: date ?? new Date(),
         },
-        update: {
-          businessId,
-          category: data.category ?? undefined,
-          amount: Math.round(Number(data.amount ?? 0)),
-          mode: data.mode ?? undefined,
-          description: desc ?? undefined,
-        },
-      });
+        fields,
+        date && category ? { category, date } : null,
+      );
+      if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
       break;
     }
 
     case 'bank_account':
     case 'bank_accounts': {
-      await prisma.bankAccount.upsert({
-        where: { id: scopedId },
-        create: {
-          id: scopedId,
-          businessId,
-          bankName: data.bank_name ?? data.bankName ?? 'Bank',
-          accountName: data.account_name ?? data.accountName ?? null,
-          accountNumber: data.account_number ?? data.accountNumber ?? null,
-          openingBalance: Number(data.opening_balance ?? data.openingBalance ?? 0),
-        },
-        update: {
-          businessId,
-          bankName: data.bank_name ?? data.bankName ?? undefined,
-          accountName: data.account_name ?? data.accountName ?? undefined,
-          openingBalance: data.opening_balance !== undefined ? Number(data.opening_balance) : undefined,
-        },
-      });
+      const bankName = strVal(data, 'bank_name', 'bankName');
+      const accountNumber = strVal(data, 'account_number', 'accountNumber');
+      const fields = {
+        bankName,
+        accountName: strVal(data, 'account_name', 'accountName'),
+        accountNumber,
+        openingBalance: intVal(data, 'opening_balance', 'openingBalance'),
+      };
+      const res = await upsertBySyncUid(
+        db.bankAccount, businessId, entityId, uid,
+        (row) => (!!accountNumber && norm(row.accountNumber) === norm(accountNumber)) ||
+          (!accountNumber && bankName !== undefined && norm(row.bankName) === norm(bankName)),
+        { ...fields, bankName: bankName ?? 'Bank', openingBalance: fields.openingBalance ?? 0 },
+        fields,
+        naturalKey({ accountNumber: accountNumber || undefined }),
+      );
+      if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
       break;
     }
 
     case 'cheque':
     case 'cheques': {
-      let verifiedBankAccountId: string | null = null;
-      const rawBankId = data.bank_account_id ? String(data.bank_account_id) : (data.bankAccountId ? String(data.bankAccountId) : null);
-      if (rawBankId) {
-        const scopedBankId = toScopedId(businessId, rawBankId);
-        const bank = await prisma.bankAccount.findFirst({
-          where: { OR: [{ id: scopedBankId }, { id: rawBankId, businessId }] },
-        });
-        if (bank) {
-          verifiedBankAccountId = bank.id;
-        }
-      }
-      await prisma.cheque.upsert({
-        where: { id: scopedId },
-        create: {
-          id: scopedId,
-          businessId,
-          chequeNumber: data.cheque_number ?? data.chequeNumber ?? 'CHQ',
-          bankName: data.bank_name ?? data.bankName ?? null,
-          bankAccountId: verifiedBankAccountId,
-          partyType: data.party_type ?? data.partyType ?? null,
-          partyId: data.party_id ? String(data.party_id) : (data.partyId ?? null),
-          partyName: data.party_name ?? data.partyName ?? null,
-          amount: Number(data.amount ?? 0),
-          date: data.date ? new Date(data.date) : new Date(),
-          type: data.type ?? 'in',
-          status: data.status ?? 'Pending',
-          notes: data.notes ?? null,
+      const chequeNumber = strVal(data, 'cheque_number', 'chequeNumber');
+      const bankAccountId = await resolveRef(
+        db.bankAccount, businessId, val(data, 'bank_account_uid', 'bankAccountUid'), val(data, 'bank_account_id', 'bankAccountId'),
+        (row) => !val(data, 'bank_name', 'bankName') || norm(row.bankName) === norm(val(data, 'bank_name', 'bankName')),
+      );
+      const fields = {
+        chequeNumber,
+        bankName: strVal(data, 'bank_name', 'bankName'),
+        bankAccountId: bankAccountId ?? undefined,
+        partyType: strVal(data, 'party_type', 'partyType'),
+        partyId: strVal(data, 'party_uid', 'partyUid', 'party_id', 'partyId'),
+        partyName: strVal(data, 'party_name', 'partyName'),
+        amount: intVal(data, 'amount'),
+        date: dateVal(data, 'date'),
+        clearingDate: dateVal(data, 'clearing_date', 'clearingDate'),
+        type: strVal(data, 'type'),
+        status: strVal(data, 'status'),
+        bounceReason: strVal(data, 'bounce_reason', 'bounceReason'),
+        notes: strVal(data, 'notes'),
+      };
+      const res = await upsertBySyncUid(
+        db.cheque, businessId, entityId, uid,
+        (row) => chequeNumber !== undefined && norm(row.chequeNumber) === norm(chequeNumber),
+        {
+          ...fields,
+          chequeNumber: chequeNumber ?? 'CHQ',
+          amount: fields.amount ?? 0,
+          date: fields.date ?? new Date(),
+          type: fields.type ?? 'in',
+          status: fields.status ?? 'Pending',
         },
-        update: {
-          businessId,
-          status: data.status ?? undefined,
-          clearingDate: data.clearing_date ? new Date(data.clearing_date) : undefined,
-          bounceReason: data.bounce_reason ?? data.bounceReason ?? undefined,
-        },
-      });
+        fields,
+        naturalKey({ chequeNumber }),
+      );
+      if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
       break;
     }
 
     case 'stock_move':
     case 'stock_moves': {
-      const rawProdId = String(data.product_id ?? data.productId ?? entityId);
-      const scopedProdId = toScopedId(businessId, rawProdId);
-      const changeQty = Number(data.change_qty ?? data.changeQty ?? 0);
-      const qtyAfter = Number(data.qty_after ?? data.qtyAfter ?? 0);
-      const moveType = String(data.move_type ?? data.moveType ?? 'adjustment');
-      const refType = data.ref_type ?? data.refType ?? null;
-      const refId = data.ref_id ? String(data.ref_id) : (data.refId ? String(data.refId) : null);
-      const date = data.date ? new Date(data.date) : new Date();
-
-      const product = await prisma.product.findFirst({
-        where: { OR: [{ id: scopedProdId }, { id: rawProdId, businessId }] },
-      });
-      if (product) {
-        await prisma.stockMove.create({
-          data: {
-            id: scopedId,
-            businessId,
-            productId: product.id,
-            changeQty,
-            qtyAfter,
-            moveType,
-            refType,
-            refId,
-            date,
-          },
-        });
-        await prisma.product.update({
-          where: { id: product.id },
-          data: { stock: { increment: changeQty } },
-        });
+      // Stock moves are append-only events: apply each one exactly once.
+      if (uid) {
+        const seen = await db.stockMove.findFirst({ where: { businessId, syncUid: uid }, select: { id: true } });
+        if (seen) break;
       }
+      const productId = await resolveRef(
+        db.product, businessId, val(data, 'product_uid', 'productUid'), val(data, 'product_id', 'productId'),
+      );
+      if (!productId) break;
+      const changeQty = floatVal(data, 'change_qty', 'changeQty') ?? 0;
+      await db.stockMove.create({
+        data: {
+          id: await newRowId(db.stockMove, businessId, entityId, uid),
+          businessId,
+          productId,
+          changeQty,
+          qtyAfter: floatVal(data, 'qty_after', 'qtyAfter') ?? 0,
+          moveType: strVal(data, 'move_type', 'moveType') ?? 'adjustment',
+          refType: strVal(data, 'ref_type', 'refType') ?? null,
+          refId: strVal(data, 'ref_id', 'refId') ?? null,
+          date: dateVal(data, 'date') ?? new Date(),
+          syncUid: uid,
+        },
+      });
+      await db.product.update({
+        where: { id: productId },
+        data: { stock: { increment: changeQty } },
+      });
       break;
     }
 
     case 'quotation':
     case 'quotations': {
       const number = String(data.number ?? entityId);
-      const existing = await prisma.quotation.findFirst({
+      const existing = await db.quotation.findFirst({
         where: { businessId, number },
       });
       let verifiedCustomerId: string | null = null;
       const rawCustId = data.customer_id ? String(data.customer_id) : (data.customerId ? String(data.customerId) : null);
       if (rawCustId) {
         const scopedCustId = toScopedId(businessId, rawCustId);
-        const cust = await prisma.customer.findFirst({
+        const cust = await db.customer.findFirst({
           where: { OR: [{ id: scopedCustId }, { id: rawCustId, businessId }] },
         });
         if (cust) verifiedCustomerId = cust.id;
@@ -649,19 +973,18 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
 
       const qId = existing ? existing.id : scopedId;
       if (existing) {
-        await prisma.quotation.update({ where: { id: existing.id }, data: quotationData });
+        await db.quotation.update({ where: { id: existing.id }, data: quotationData });
       } else {
-        await prisma.quotation.create({ data: { id: scopedId, ...quotationData } });
+        await db.quotation.create({ data: { id: scopedId, ...quotationData } });
       }
 
       if (Array.isArray(data.items) && data.items.length > 0) {
-        try {
-          await prisma.quotationItem.deleteMany({ where: { quotationId: qId } });
+          await db.quotationItem.deleteMany({ where: { quotationId: qId } });
           for (let idx = 0; idx < data.items.length; idx++) {
             const it = data.items[idx];
             const rawItemId = it.id ? String(it.id) : `qitem_${idx}_${Date.now()}`;
             const scopedItemId = toScopedId(businessId, `${qId}_${rawItemId}`);
-            await prisma.quotationItem.create({
+            await db.quotationItem.create({
               data: {
                 id: scopedItemId,
                 quotationId: qId,
@@ -676,7 +999,6 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
               },
             });
           }
-        } catch (_) { }
       }
       break;
     }
@@ -686,14 +1008,14 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
     case 'sales_order':
     case 'sales_orders': {
       const number = String(data.number ?? entityId);
-      const existing = await prisma.salesOrder.findFirst({
+      const existing = await db.salesOrder.findFirst({
         where: { businessId, number },
       });
       let verifiedCustomerId: string | null = null;
       const rawCustId = data.customer_id ? String(data.customer_id) : (data.customerId ? String(data.customerId) : null);
       if (rawCustId) {
         const scopedCustId = toScopedId(businessId, rawCustId);
-        const cust = await prisma.customer.findFirst({
+        const cust = await db.customer.findFirst({
           where: { OR: [{ id: scopedCustId }, { id: rawCustId, businessId }] },
         });
         if (cust) verifiedCustomerId = cust.id;
@@ -712,19 +1034,18 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
 
       const oId = existing ? existing.id : scopedId;
       if (existing) {
-        await prisma.salesOrder.update({ where: { id: existing.id }, data: orderData });
+        await db.salesOrder.update({ where: { id: existing.id }, data: orderData });
       } else {
-        await prisma.salesOrder.create({ data: { id: scopedId, ...orderData } });
+        await db.salesOrder.create({ data: { id: scopedId, ...orderData } });
       }
 
       if (Array.isArray(data.items) && data.items.length > 0) {
-        try {
-          await prisma.salesOrderItem.deleteMany({ where: { orderId: oId } });
+          await db.salesOrderItem.deleteMany({ where: { orderId: oId } });
           for (let idx = 0; idx < data.items.length; idx++) {
             const it = data.items[idx];
             const rawItemId = it.id ? String(it.id) : `soitem_${idx}_${Date.now()}`;
             const scopedItemId = toScopedId(businessId, `${oId}_${rawItemId}`);
-            await prisma.salesOrderItem.create({
+            await db.salesOrderItem.create({
               data: {
                 id: scopedItemId,
                 orderId: oId,
@@ -734,7 +1055,6 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
               },
             });
           }
-        } catch (_) { }
       }
       break;
     }
@@ -742,14 +1062,14 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
     case 'purchase_order':
     case 'purchase_orders': {
       const number = String(data.number ?? entityId);
-      const existing = await prisma.purchaseOrder.findFirst({
+      const existing = await db.purchaseOrder.findFirst({
         where: { businessId, number },
       });
       let verifiedSupplierId: string | null = null;
       const rawSuppId = data.supplier_id ? String(data.supplier_id) : (data.supplierId ? String(data.supplierId) : null);
       if (rawSuppId) {
         const scopedSuppId = toScopedId(businessId, rawSuppId);
-        const supp = await prisma.supplier.findFirst({
+        const supp = await db.supplier.findFirst({
           where: { OR: [{ id: scopedSuppId }, { id: rawSuppId, businessId }] },
         });
         if (supp) verifiedSupplierId = supp.id;
@@ -768,19 +1088,18 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
 
       const poId = existing ? existing.id : scopedId;
       if (existing) {
-        await prisma.purchaseOrder.update({ where: { id: existing.id }, data: poData });
+        await db.purchaseOrder.update({ where: { id: existing.id }, data: poData });
       } else {
-        await prisma.purchaseOrder.create({ data: { id: scopedId, ...poData } });
+        await db.purchaseOrder.create({ data: { id: scopedId, ...poData } });
       }
 
       if (Array.isArray(data.items) && data.items.length > 0) {
-        try {
-          await prisma.purchaseOrderItem.deleteMany({ where: { orderId: poId } });
+          await db.purchaseOrderItem.deleteMany({ where: { orderId: poId } });
           for (let idx = 0; idx < data.items.length; idx++) {
             const it = data.items[idx];
             const rawItemId = it.id ? String(it.id) : `poitem_${idx}_${Date.now()}`;
             const scopedItemId = toScopedId(businessId, `${poId}_${rawItemId}`);
-            await prisma.purchaseOrderItem.create({
+            await db.purchaseOrderItem.create({
               data: {
                 id: scopedItemId,
                 orderId: poId,
@@ -790,7 +1109,6 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
               },
             });
           }
-        } catch (_) { }
       }
       break;
     }
@@ -798,14 +1116,14 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
     case 'delivery_challan':
     case 'delivery_challans': {
       const number = String(data.number ?? entityId);
-      const existing = await prisma.deliveryChallan.findFirst({
+      const existing = await db.deliveryChallan.findFirst({
         where: { businessId, number },
       });
       let verifiedCustomerId: string | null = null;
       const rawCustId = data.customer_id ? String(data.customer_id) : (data.customerId ? String(data.customerId) : null);
       if (rawCustId) {
         const scopedCustId = toScopedId(businessId, rawCustId);
-        const cust = await prisma.customer.findFirst({
+        const cust = await db.customer.findFirst({
           where: { OR: [{ id: scopedCustId }, { id: rawCustId, businessId }] },
         });
         if (cust) verifiedCustomerId = cust.id;
@@ -823,19 +1141,18 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
 
       const dcId = existing ? existing.id : scopedId;
       if (existing) {
-        await prisma.deliveryChallan.update({ where: { id: existing.id }, data: dcData });
+        await db.deliveryChallan.update({ where: { id: existing.id }, data: dcData });
       } else {
-        await prisma.deliveryChallan.create({ data: { id: scopedId, ...dcData } });
+        await db.deliveryChallan.create({ data: { id: scopedId, ...dcData } });
       }
 
       if (Array.isArray(data.items) && data.items.length > 0) {
-        try {
-          await prisma.deliveryChallanItem.deleteMany({ where: { challanId: dcId } });
+          await db.deliveryChallanItem.deleteMany({ where: { challanId: dcId } });
           for (let idx = 0; idx < data.items.length; idx++) {
             const it = data.items[idx];
             const rawItemId = it.id ? String(it.id) : `dcitem_${idx}_${Date.now()}`;
             const scopedItemId = toScopedId(businessId, `${dcId}_${rawItemId}`);
-            await prisma.deliveryChallanItem.create({
+            await db.deliveryChallanItem.create({
               data: {
                 id: scopedItemId,
                 challanId: dcId,
@@ -844,7 +1161,6 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
               },
             });
           }
-        } catch (_) { }
       }
       break;
     }
@@ -852,7 +1168,7 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
     case 'return':
     case 'returns': {
       const number = String(data.number ?? entityId);
-      const existing = await prisma.return.findFirst({
+      const existing = await db.return.findFirst({
         where: { businessId, number },
       });
       const retData = {
@@ -873,19 +1189,18 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
 
       const retId = existing ? existing.id : scopedId;
       if (existing) {
-        await prisma.return.update({ where: { id: existing.id }, data: retData });
+        await db.return.update({ where: { id: existing.id }, data: retData });
       } else {
-        await prisma.return.create({ data: { id: scopedId, ...retData } });
+        await db.return.create({ data: { id: scopedId, ...retData } });
       }
 
       if (Array.isArray(data.items) && data.items.length > 0) {
-        try {
-          await prisma.returnItem.deleteMany({ where: { returnId: retId } });
+          await db.returnItem.deleteMany({ where: { returnId: retId } });
           for (let idx = 0; idx < data.items.length; idx++) {
             const it = data.items[idx];
             const rawItemId = it.id ? String(it.id) : `retitem_${idx}_${Date.now()}`;
             const scopedItemId = toScopedId(businessId, `${retId}_${rawItemId}`);
-            await prisma.returnItem.create({
+            await db.returnItem.create({
               data: {
                 id: scopedItemId,
                 returnId: retId,
@@ -899,7 +1214,6 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
               },
             });
           }
-        } catch (_) { }
       }
       break;
     }
@@ -909,303 +1223,419 @@ async function handleUpsert(entity: string, entityId: string, businessId: string
   }
 }
 
-export async function pullSyncChanges(businessId: string, since?: string, limit = 100) {
-  const sinceDate = since ? new Date(since) : new Date(0);
-  const changes: Array<{
+async function nextFreeInvoiceNumber(db: any, businessId: string, base: string): Promise<string> {
+  for (let n = 2; n < 1000; n++) {
+    const candidate = `${base}-${n}`;
+    const taken = await db.invoice.findFirst({ where: { businessId, number: candidate }, select: { id: true } });
+    if (!taken) return candidate;
+  }
+  return `${base}-${randomUUID().slice(0, 6)}`;
+}
+
+/**
+ * Bills are matched by uid first. Legacy bills (stored before uids existed) are matched by bill
+ * number, as before. If a *different* bill already owns the number (two phones issued the same
+ * number while offline), both bills are kept: the later one gets the next free suffix
+ * (INV-0012 -> INV-0012-2) and the change log is rewritten so every phone shows the same number.
+ */
+async function upsertInvoice(
+  entityId: string,
+  businessId: string,
+  uid: string | null,
+  data: Record<string, any>,
+  db: any,
+): Promise<UpsertResult> {
+  const requestedNumber = strVal(data, 'number')?.trim() || undefined;
+  const customerName = strVal(data, 'customer_name', 'customerName');
+  const date = dateVal(data, 'date');
+
+  let target: any = uid ? await db.invoice.findFirst({ where: { businessId, syncUid: uid } }) : null;
+  let aliasOf: string | undefined;
+
+  if (!target && uid && !isLegacyUid(uid)) {
+    // A plain uid may be the id of a bill created on the server (web dashboard).
+    target = await db.invoice.findFirst({
+      where: { businessId, syncUid: null, id: { in: [uid, toScopedId(businessId, uid)] } },
+    });
+  }
+
+  // Bills created before uids existed are identified by their number, as before.
+  // A post-upgrade bill (plain uid) is always a new bill, even if its number is taken.
+  if (!target && requestedNumber && isLegacyUid(uid)) {
+    const byNumber = await db.invoice.findFirst({ where: { businessId, number: requestedNumber } });
+    if (byNumber && isLegacyUid(byNumber.syncUid)) {
+      const sameBill =
+        !uid || // old app version: number is the only identity it has (previous behaviour)
+        byNumber.id === toScopedId(businessId, entityId) ||
+        (customerName !== undefined && norm(byNumber.customerName) === norm(customerName)) ||
+        (date !== undefined && dayOf(byNumber.date) === dayOf(date));
+      if (sameBill) {
+        target = byNumber;
+        if (uid && byNumber.syncUid && byNumber.syncUid !== uid) aliasOf = uid;
+      }
+    }
+  }
+
+  if (!target && !requestedNumber) {
+    throw new Error('INVOICE_NUMBER_MISSING: cannot create a bill without a number');
+  }
+
+  let finalNumber = requestedNumber ?? target?.number;
+  let adjusted = false;
+  if (finalNumber && (!target || target.number !== finalNumber)) {
+    const clash = await db.invoice.findFirst({
+      where: { businessId, number: finalNumber, ...(target ? { NOT: { id: target.id } } : {}) },
+      select: { id: true },
+    });
+    if (clash) {
+      finalNumber = await nextFreeInvoiceNumber(db, businessId, finalNumber);
+      adjusted = true;
+    }
+  }
+
+  const hasCustomerInfo = val(data, 'customer_uid', 'customerUid', 'customer_id', 'customerId', 'customer_name', 'customerName') !== undefined;
+  const customerId = hasCustomerInfo
+    ? await resolveRef(
+        db.customer, businessId,
+        val(data, 'customer_uid', 'customerUid'),
+        val(data, 'customer_id', 'customerId'),
+        (row) => customerName === undefined || norm(row.name) === norm(customerName),
+      )
+    : undefined;
+
+  const fields = {
+    number: finalNumber,
+    customerId,
+    customerName,
+    date,
+    dueDate: dateVal(data, 'due_date', 'dueDate'),
+    gstType: strVal(data, 'gst_type', 'gstType'),
+    subtotal: intVal(data, 'subtotal'),
+    discount: intVal(data, 'discount'),
+    taxable: intVal(data, 'taxable'),
+    cgst: intVal(data, 'cgst'),
+    sgst: intVal(data, 'sgst'),
+    igst: intVal(data, 'igst'),
+    cess: intVal(data, 'cess'),
+    roundOff: intVal(data, 'round_off', 'roundOff'),
+    total: intVal(data, 'total'),
+    amountPaid: intVal(data, 'amount_paid', 'amountPaid'),
+    paymentMode: strVal(data, 'payment_mode', 'paymentMode'),
+    status: strVal(data, 'status'),
+    notes: strVal(data, 'notes'),
+    irn: strVal(data, 'irn'),
+    ewbNo: strVal(data, 'eway_bill_number', 'ewbNo'),
+  };
+
+  let invId: string;
+  if (target) {
+    invId = target.id;
+    await db.invoice.update({
+      where: { id: target.id },
+      data: defined({ ...fields, ...(uid && !target.syncUid ? { syncUid: uid } : {}) }),
+    });
+  } else {
+    invId = await newRowId(db.invoice, businessId, entityId, uid);
+    await db.invoice.create({
+      data: {
+        ...defined(fields),
+        id: invId,
+        businessId,
+        number: finalNumber!,
+        customerName: customerName ?? 'Walk-in Customer',
+        date: date ?? new Date(),
+        syncUid: uid,
+      },
+    });
+  }
+
+  if (Array.isArray(data.items) && data.items.length > 0) {
+    await db.invoiceItem.deleteMany({ where: { invoiceId: invId } });
+    for (let idx = 0; idx < data.items.length; idx++) {
+      const it = data.items[idx] ?? {};
+      const itemName = strVal(it, 'name') ?? 'Item';
+      const productId = await resolveRef(
+        db.product, businessId,
+        val(it, 'product_uid', 'productUid'),
+        val(it, 'product_id', 'productId'),
+        (row) => norm(row.name) === norm(itemName),
+      );
+      await db.invoiceItem.create({
+        data: {
+          id: `${invId}_i${idx}_${randomUUID()}`,
+          invoiceId: invId,
+          productId,
+          name: itemName,
+          hsn: strVal(it, 'hsn') ?? null,
+          gstRate: intVal(it, 'gst_rate', 'gstRate') ?? 0,
+          quantity: floatVal(it, 'quantity') ?? 1,
+          price: intVal(it, 'price') ?? 0,
+          discount: intVal(it, 'discount') ?? 0,
+          discountPercent: floatVal(it, 'discount_percent', 'discountPercent') ?? 0,
+          taxable: intVal(it, 'taxable') ?? 0,
+          tax: intVal(it, 'tax') ?? 0,
+          unit: strVal(it, 'unit') ?? null,
+        },
+      });
+    }
+  }
+
+  if (adjusted || aliasOf) {
+    return {
+      adjustedPayload: {
+        ...data,
+        number: finalNumber,
+        ...(aliasOf ? { uid: target.syncUid, _uidAliasOf: aliasOf } : uid ? { uid } : {}),
+        _serverAdjusted: true,
+        ...(adjusted ? { _numberAdjustedFrom: requestedNumber } : {}),
+      },
+    };
+  }
+}
+
+type SyncPullCursor = {
+  version: 1;
+  timestamp: string;
+  source: string;
+  sourceId: string;
+};
+
+function decodeSyncPullCursor(raw?: string): SyncPullCursor | null {
+  if (!raw) return null;
+  if (!raw.startsWith('c1.')) {
+    const legacyDate = new Date(raw);
+    if (!Number.isFinite(legacyDate.getTime())) {
+      throw new Error('Invalid sync cursor');
+    }
+    // Legacy cursors keep their original strict timestamp semantics for the
+    // first upgraded request. New responses always use the composite cursor.
+    return {
+      version: 1,
+      timestamp: legacyDate.toISOString(),
+      // Sort after every source at this timestamp to retain legacy strict-gt behavior.
+      source: '\uffff',
+      sourceId: '',
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(raw.slice(3), 'base64url').toString('utf8'));
+    const date = new Date(parsed.timestamp);
+    if (
+      parsed.version !== 1 ||
+      !Number.isFinite(date.getTime()) ||
+      typeof parsed.source !== 'string' ||
+      typeof parsed.sourceId !== 'string'
+    ) {
+      throw new Error('Invalid cursor fields');
+    }
+    return {
+      version: 1,
+      timestamp: date.toISOString(),
+      source: parsed.source,
+      sourceId: parsed.sourceId,
+    };
+  } catch {
+    throw new Error('Invalid sync cursor');
+  }
+}
+
+function encodeSyncPullCursor(cursor: SyncPullCursor): string {
+  return `c1.${Buffer.from(JSON.stringify(cursor)).toString('base64url')}`;
+}
+
+export async function pullSyncChanges(businessId: string, since?: string, requestedLimit = 100) {
+  const limit = Math.max(1, Math.min(500, Math.trunc(Number(requestedLimit) || 100)));
+  const cursor = decodeSyncPullCursor(since);
+  const sinceDate = cursor ? new Date(cursor.timestamp) : new Date(0);
+
+  // Each table is an independent ordered stream. The opaque cursor contains
+  // (timestamp, source table, source row id), so rows sharing one timestamp
+  // cannot disappear at a page boundary.
+  const whereAfter = (source: string): any => {
+    if (!cursor) return { businessId, createdAt: { gt: new Date(0) } };
+
+    const alternatives: any[] = [{ createdAt: { gt: sinceDate } }];
+    if (source > cursor.source) {
+      alternatives.push({ createdAt: sinceDate });
+    } else if (source === cursor.source) {
+      alternatives.push({ createdAt: sinceDate, id: { gt: cursor.sourceId } });
+    }
+
+    return { businessId, OR: alternatives };
+  };
+
+  type PullChange = {
     entity: string;
     entityId: string;
     op: string;
     payload: string;
     timestamp: string;
-  }> = [];
+    _source: string;
+    _sourceId: string;
+    _skip?: boolean; // consumed by the cursor but not sent (already covered by the change log)
+  };
 
-  const [
-    customers,
-    suppliers,
-    products,
-    invoices,
-    quotations,
-    salesOrders,
-    purchaseOrders,
-    deliveryChallans,
-    returns,
-    payments,
-    expenses,
-    bankAccounts,
-    cheques,
-    stockMoves,
-    syncQueueItems,
-  ] = await Promise.all([
-    prisma.customer.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.supplier.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.product.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.invoice.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      include: { items: true },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.quotation.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      include: { items: true },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.salesOrder.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      include: { items: true },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.purchaseOrder.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      include: { items: true },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.deliveryChallan.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      include: { items: true },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.return.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      include: { items: true },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.payment.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.expense.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.bankAccount.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.cheque.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.stockMove.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-    }),
+  // Server tables are only streamed for rows that never came through the change log
+  // (e.g. created from the web dashboard or seed data). Rows that phones pushed are
+  // delivered from the change log itself, which carries the device's full record and
+  // its global uid; streaming both used to replay stale or collided server rows.
+  // Stock moves are not streamed: each phone derives stock from bills and purchases.
+  const tables: Array<{
+    source: string;
+    delegate: any;
+    include?: any;
+    logEntities: string[];
+    entityFor: (row: any) => string;
+  }> = [
+    { source: 'customer', delegate: prisma.customer, logEntities: ['customer', 'customers'], entityFor: () => 'customer' },
+    { source: 'supplier', delegate: prisma.supplier, logEntities: ['supplier', 'suppliers'], entityFor: () => 'supplier' },
+    { source: 'product', delegate: prisma.product, logEntities: ['product', 'products'], entityFor: () => 'product' },
+    { source: 'invoice', delegate: prisma.invoice, include: { items: true }, logEntities: ['invoice', 'invoices'], entityFor: () => 'invoice' },
+    { source: 'quotation', delegate: prisma.quotation, include: { items: true }, logEntities: ['quotation', 'quotations'], entityFor: () => 'quotation' },
+    { source: 'sales_order', delegate: prisma.salesOrder, include: { items: true }, logEntities: ['order', 'orders', 'sales_order', 'sales_orders'], entityFor: () => 'sales_order' },
+    { source: 'purchase_order', delegate: prisma.purchaseOrder, include: { items: true }, logEntities: ['purchase_order', 'purchase_orders'], entityFor: () => 'purchase_order' },
+    { source: 'delivery_challan', delegate: prisma.deliveryChallan, include: { items: true }, logEntities: ['delivery_challan', 'delivery_challans'], entityFor: () => 'delivery_challan' },
+    { source: 'return', delegate: prisma.return, include: { items: true }, logEntities: ['return', 'returns'], entityFor: () => 'return' },
+    { source: 'payment', delegate: prisma.payment, logEntities: ['payment', 'payments'], entityFor: () => 'payment' },
+    { source: 'expense', delegate: prisma.expense, logEntities: ['expense', 'expenses', 'purchase', 'purchases'], entityFor: (row) => (row.category === 'Purchase' ? 'purchase' : 'expense') },
+    { source: 'bank_account', delegate: prisma.bankAccount, logEntities: ['bank_account', 'bank_accounts'], entityFor: () => 'bank_account' },
+    { source: 'cheque', delegate: prisma.cheque, logEntities: ['cheque', 'cheques'], entityFor: () => 'cheque' },
+  ];
+
+  const orderBy = [{ createdAt: 'asc' }, { id: 'asc' }];
+  const [tableRows, logRows] = await Promise.all([
+    Promise.all(tables.map((t) => t.delegate.findMany({
+      where: whereAfter(t.source),
+      ...(t.include ? { include: t.include } : {}),
+      take: limit + 1,
+      orderBy,
+    }))),
     prisma.syncQueueItem.findMany({
-      where: { businessId, createdAt: { gt: sinceDate } },
-      take: limit,
-      orderBy: { createdAt: 'asc' },
+      // 'superseded' = an old failed change that newer data replaced (see
+      // scripts/repair-sync-failures.ts); never hand stale data to phones.
+      where: { ...whereAfter('sync_queue'), status: { not: 'superseded' } },
+      take: limit + 1,
+      orderBy: orderBy as any,
     }),
   ]);
 
-  for (const c of customers) {
-    changes.push({
-      entity: 'customer',
-      entityId: fromScopedId(businessId, c.id),
-      op: 'upsert',
-      payload: JSON.stringify(c),
-      timestamp: c.createdAt.toISOString(),
-    });
-  }
+  const candidates: PullChange[] = [];
 
-  for (const s of suppliers) {
-    changes.push({
-      entity: 'supplier',
-      entityId: fromScopedId(businessId, s.id),
-      op: 'upsert',
-      payload: JSON.stringify(s),
-      timestamp: s.createdAt.toISOString(),
-    });
-  }
+  for (let t = 0; t < tables.length; t++) {
+    const table = tables[t];
+    const rows: any[] = tableRows[t];
+    if (rows.length === 0) continue;
 
-  for (const p of products) {
-    changes.push({
-      entity: 'product',
-      entityId: fromScopedId(businessId, p.id),
-      op: 'upsert',
-      payload: JSON.stringify(p),
-      timestamp: p.createdAt.toISOString(),
-    });
-  }
-
-  for (const inv of invoices) {
-    changes.push({
-      entity: 'invoice',
-      entityId: fromScopedId(businessId, inv.id),
-      op: 'upsert',
-      payload: JSON.stringify(inv),
-      timestamp: inv.createdAt.toISOString(),
-    });
-  }
-
-  for (const q of quotations) {
-    changes.push({
-      entity: 'quotation',
-      entityId: fromScopedId(businessId, q.id),
-      op: 'upsert',
-      payload: JSON.stringify(q),
-      timestamp: q.createdAt.toISOString(),
-    });
-  }
-
-  for (const so of salesOrders) {
-    changes.push({
-      entity: 'sales_order',
-      entityId: fromScopedId(businessId, so.id),
-      op: 'upsert',
-      payload: JSON.stringify(so),
-      timestamp: so.createdAt.toISOString(),
-    });
-  }
-
-  for (const po of purchaseOrders) {
-    changes.push({
-      entity: 'purchase_order',
-      entityId: fromScopedId(businessId, po.id),
-      op: 'upsert',
-      payload: JSON.stringify(po),
-      timestamp: po.createdAt.toISOString(),
-    });
-  }
-
-  for (const dc of deliveryChallans) {
-    changes.push({
-      entity: 'delivery_challan',
-      entityId: fromScopedId(businessId, dc.id),
-      op: 'upsert',
-      payload: JSON.stringify(dc),
-      timestamp: dc.createdAt.toISOString(),
-    });
-  }
-
-  for (const ret of returns) {
-    changes.push({
-      entity: 'return',
-      entityId: fromScopedId(businessId, ret.id),
-      op: 'upsert',
-      payload: JSON.stringify(ret),
-      timestamp: ret.createdAt.toISOString(),
-    });
-  }
-
-  for (const pay of payments) {
-    changes.push({
-      entity: 'payment',
-      entityId: fromScopedId(businessId, pay.id),
-      op: 'upsert',
-      payload: JSON.stringify(pay),
-      timestamp: pay.createdAt.toISOString(),
-    });
-  }
-
-  for (const exp of expenses) {
-    let payloadObj: any = { ...exp };
-    if (exp.category === 'Purchase' && exp.description && exp.description.includes('<!--ITEMS:')) {
-      try {
-        const parts = exp.description.split('<!--ITEMS:');
-        payloadObj.description = parts[0].trim() || null;
-        payloadObj.items = JSON.parse(parts[1].replace('-->', '').trim());
-      } catch (_) { }
+    // Legacy rows (no syncUid) that phones pushed are identified by their phone-local id in the log.
+    const legacyIds = rows.filter((r) => !r.syncUid).map((r) => fromScopedId(businessId, r.id));
+    const logged = new Set<string>();
+    if (legacyIds.length > 0) {
+      const hits = await prisma.syncQueueItem.findMany({
+        where: { businessId, entity: { in: table.logEntities }, entityId: { in: legacyIds } },
+        select: { entityId: true },
+        distinct: ['entityId'],
+      });
+      for (const h of hits) logged.add(h.entityId);
     }
-    changes.push({
-      entity: exp.category === 'Purchase' ? 'purchase' : 'expense',
-      entityId: fromScopedId(businessId, exp.id),
-      op: 'upsert',
-      payload: JSON.stringify(payloadObj),
-      timestamp: exp.createdAt.toISOString(),
-    });
-  }
 
-  for (const ba of bankAccounts) {
-    changes.push({
-      entity: 'bank_account',
-      entityId: fromScopedId(businessId, ba.id),
-      op: 'upsert',
-      payload: JSON.stringify(ba),
-      timestamp: ba.createdAt.toISOString(),
-    });
-  }
-
-  for (const chq of cheques) {
-    changes.push({
-      entity: 'cheque',
-      entityId: fromScopedId(businessId, chq.id),
-      op: 'upsert',
-      payload: JSON.stringify(chq),
-      timestamp: chq.createdAt.toISOString(),
-    });
-  }
-
-  for (const sm of stockMoves) {
-    changes.push({
-      entity: 'stock_move',
-      entityId: fromScopedId(businessId, sm.id),
-      op: 'upsert',
-      payload: JSON.stringify(sm),
-      timestamp: sm.createdAt.toISOString(),
-    });
-  }
-
-  for (const sq of syncQueueItems) {
-    changes.push({
-      entity: sq.entity,
-      entityId: fromScopedId(businessId, sq.entityId),
-      op: sq.op,
-      payload: sq.payload ?? JSON.stringify({ id: sq.entityId }),
-      timestamp: sq.createdAt.toISOString(),
-    });
-  }
-
-  // Deduplicate by entity:entityId, keeping latest event; if older has items and newer lacks items, preserve items
-  changes.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-  const deduped = new Map<string, typeof changes[0]>();
-  for (const c of changes) {
-    const key = `${c.entity}:${c.entityId}`;
-    const prev = deduped.get(key);
-    if (prev && prev.payload && c.payload) {
-      try {
-        const prevObj = JSON.parse(prev.payload);
-        const currObj = JSON.parse(c.payload);
-        if (prevObj.items && (!currObj.items || currObj.items.length === 0)) {
-          currObj.items = prevObj.items;
-          c.payload = JSON.stringify(currObj);
+    for (const row of rows) {
+      const covered = !!row.syncUid || logged.has(fromScopedId(businessId, row.id));
+      const uid = row.syncUid ?? fromScopedId(businessId, row.id);
+      let payloadObj: any = { ...row, uid, _serverRow: true };
+      if (table.source === 'expense' && row.category === 'Purchase' && row.description && row.description.includes('<!--ITEMS:')) {
+        try {
+          const parts = row.description.split('<!--ITEMS:');
+          payloadObj.description = parts[0].trim() || null;
+          payloadObj.items = JSON.parse(parts[1].replace('-->', '').trim());
+        } catch {
+          // Preserve the original description if legacy item metadata is malformed.
         }
-      } catch (_) { }
+      }
+      candidates.push({
+        entity: table.entityFor(row),
+        entityId: uid,
+        op: 'upsert',
+        payload: JSON.stringify(payloadObj),
+        timestamp: row.createdAt.toISOString(),
+        _source: table.source,
+        _sourceId: String(row.id),
+        _skip: covered,
+      });
     }
-    deduped.set(key, c);
   }
 
-  const finalChanges = Array.from(deduped.values());
-  finalChanges.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  for (const row of logRows) {
+    let parsed: any = null;
+    if (row.payload) {
+      try { parsed = JSON.parse(row.payload); } catch { parsed = null; }
+    }
+    const uid = payloadUid(parsed, row.entityId);
+    candidates.push({
+      entity: row.entity,
+      entityId: uid ?? fromScopedId(businessId, row.entityId),
+      op: row.op,
+      payload: row.payload ?? JSON.stringify({ id: row.entityId }),
+      timestamp: row.createdAt.toISOString(),
+      _source: 'sync_queue',
+      _sourceId: String(row.id),
+    });
+  }
 
-  const returnedChanges = finalChanges.slice(0, limit);
-  const nextCursor = returnedChanges.length > 0 && returnedChanges.length < finalChanges.length
-    ? returnedChanges[returnedChanges.length - 1].timestamp
-    : (returnedChanges.length > 0 ? returnedChanges[returnedChanges.length - 1].timestamp : new Date().toISOString());
+  const compare = (a: PullChange, b: PullChange) =>
+    a.timestamp.localeCompare(b.timestamp) ||
+    a._source.localeCompare(b._source) ||
+    a._sourceId.localeCompare(b._sourceId);
+  candidates.sort(compare);
+
+  // Each stream fetched limit+1 rows after the cursor, so the first `limit` of the merged
+  // list are exactly the next `limit` changes overall. The cursor moves to the last of them.
+  const page = candidates.slice(0, limit);
+  const hasMore = candidates.length > limit;
+  const last = page[page.length - 1];
+  const nextCursor = last
+    ? encodeSyncPullCursor({ version: 1, timestamp: last.timestamp, source: last._source, sourceId: last._sourceId })
+    : (since ?? encodeSyncPullCursor({ version: 1, timestamp: new Date(0).toISOString(), source: '', sourceId: '' }));
+
+  // Coalesce several versions of the same record inside this page (keyed by the global uid,
+  // so two different records that share a phone-local id are never merged), keeping the
+  // newest payload and preserving line items when a later partial update omitted them.
+  const canonicalEntity = (e: string) => {
+    const lower = e.toLowerCase();
+    const map: Record<string, string> = {
+      customers: 'customer', suppliers: 'supplier', products: 'product', invoices: 'invoice',
+      payments: 'payment', expenses: 'expense', purchases: 'purchase', quotations: 'quotation',
+      orders: 'sales_order', order: 'sales_order', sales_orders: 'sales_order',
+      purchase_orders: 'purchase_order', delivery_challans: 'delivery_challan', returns: 'return',
+      bank_accounts: 'bank_account', cheques: 'cheque', staff_members: 'staff', staff_member: 'staff',
+      businesses: 'business',
+    };
+    return map[lower] ?? lower;
+  };
+  const deduped = new Map<string, PullChange>();
+  for (const change of page) {
+    if (change._skip) continue;
+    const key = `${canonicalEntity(change.entity)}:${change.entityId}`;
+    const previous = deduped.get(key);
+    if (previous && previous.payload && change.payload && change.op !== 'delete') {
+      try {
+        const previousPayload = JSON.parse(previous.payload);
+        const currentPayload = JSON.parse(change.payload);
+        if (Array.isArray(previousPayload.items) && (!Array.isArray(currentPayload.items) || currentPayload.items.length === 0)) {
+          currentPayload.items = previousPayload.items;
+          change.payload = JSON.stringify(currentPayload);
+        }
+      } catch {
+        // Leave payloads unchanged if either is not valid JSON.
+      }
+    }
+    deduped.delete(key); // re-insert so the record sorts at its newest position
+    deduped.set(key, change);
+  }
 
   return {
-    changes: returnedChanges,
+    changes: Array.from(deduped.values()).map(({ _source, _sourceId, _skip, ...change }) => change),
     serverTime: nextCursor,
+    hasMore,
   };
 }

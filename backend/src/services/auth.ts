@@ -44,6 +44,7 @@ export async function registerUser(input: {
     email: user.email,
     role: user.role,
     businessId: business.id,
+    tokenVersion: user.tokenVersion,
   });
 
   return {
@@ -98,6 +99,7 @@ export async function loginUser(input: { email: string; password: string }) {
     email: user.email,
     role: user.role,
     businessId: business.id,
+    tokenVersion: user.tokenVersion,
   });
 
   return {
@@ -256,6 +258,7 @@ export async function googleAuth(input: {
     email: user.email,
     role: user.role,
     businessId: business.id,
+    tokenVersion: user.tokenVersion,
   });
 
   return {
@@ -385,6 +388,7 @@ export async function phoneAuth(input: {
     email: user.email,
     role: user.role,
     businessId: business.id,
+    tokenVersion: user.tokenVersion,
   });
 
   return {

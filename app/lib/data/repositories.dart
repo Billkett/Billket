@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' hide Batch;
 
 import '../core/billing_engine.dart';
@@ -57,20 +60,261 @@ class Repository {
     return double.tryParse(s);
   }
 
+  // ---------------------------------------------------------------------------
+  // Multi-device sync: record identity and outgoing changes
+  //
+  // Local integer ids are only unique on one phone (both phones have an invoice
+  // #5), so every synced row carries a global `uid`. Rows that existed before
+  // uids were introduced get an `L-` prefixed uid: another phone may hold the
+  // same old record under a different `L-` uid, and both the server and the
+  // phones still match those by number / name.
+  // ---------------------------------------------------------------------------
+
+  static const Symbol _remoteApplyKey = #billketRemoteApply;
+
+  /// True while a change pulled from the cloud is being applied. Writes made for
+  /// it must not be queued back to the cloud. A Zone is used instead of a flag so
+  /// that a user action running at the same moment is still synced normally.
+  bool get _isRemoteApply => Zone.current[_remoteApplyKey] == true;
+
+  Future<T> _asRemoteApply<T>(Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_remoteApplyKey: true});
+
+  static final Random _uidRandom = Random.secure();
+
+  /// Random RFC 4122 version-4 UUID.
+  static String newSyncUid() {
+    final b = List<int>.generate(16, (_) => _uidRandom.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-'
+        '${h.substring(16, 20)}-${h.substring(20)}';
+  }
+
+  static const String _kDeviceIdKey = 'sync.device_id';
+  String? _deviceIdCache;
+
+  /// Stable id of this installation; lets a phone recognise its own changes when
+  /// the server sends them back.
+  Future<String> syncDeviceId() async {
+    final cached = _deviceIdCache;
+    if (cached != null) return cached;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      var id = prefs.getString(_kDeviceIdKey);
+      if (id == null || id.isEmpty) {
+        id = newSyncUid();
+        await prefs.setString(_kDeviceIdKey, id);
+      }
+      return _deviceIdCache = id;
+    } catch (_) {
+      // Preferences unavailable: use an id for this run rather than failing a save.
+      return _deviceIdCache = newSyncUid();
+    }
+  }
+
+  /// Tests simulate several phones in one process.
+  set syncDeviceIdForTesting(String? id) => _deviceIdCache = id;
+
+  /// Local table holding rows of a synced entity, or null when the entity has no uid.
+  static String? syncTableFor(String entity) {
+    switch (entity.toLowerCase()) {
+      case 'customer':
+      case 'customers':
+        return 'customers';
+      case 'supplier':
+      case 'suppliers':
+        return 'suppliers';
+      case 'product':
+      case 'products':
+        return 'products';
+      case 'invoice':
+      case 'invoices':
+        return 'invoices';
+      case 'payment':
+      case 'payments':
+        return 'payments';
+      case 'expense':
+      case 'expenses':
+      case 'purchase':
+      case 'purchases':
+        return 'expenses';
+      case 'stock_move':
+      case 'stock_moves':
+        return 'stock_moves';
+      case 'cheque':
+      case 'cheques':
+        return 'cheques';
+      case 'bank_account':
+      case 'bank_accounts':
+        return 'bank_accounts';
+      case 'staff':
+      case 'staff_member':
+      case 'staff_members':
+        return 'staff_members';
+      default:
+        return null;
+    }
+  }
+
+  Future<int> _legacyWatermark(DatabaseExecutor db, String table) async {
+    try {
+      final rows = await db.query('sync_meta',
+          columns: ['value'], where: 'key = ?', whereArgs: ['legacy_max_id.$table'], limit: 1);
+      if (rows.isEmpty) return 0;
+      return int.tryParse(rows.first['value']?.toString() ?? '') ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// The row's global uid, assigned the first time the row itself is synced.
+  Future<String?> _ensureRowUid(DatabaseExecutor db, String table, int id) async {
+    final rows = await db.query(table, columns: ['uid'], where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return null;
+    final existing = rows.first['uid'] as String?;
+    if (existing != null && existing.isNotEmpty) return existing;
+    final legacy = id <= await _legacyWatermark(db, table);
+    final uid = '${legacy ? 'L-' : ''}${newSyncUid()}';
+    await db.update(table, {'uid': uid},
+        where: "id = ? AND (uid IS NULL OR uid = '')", whereArgs: [id]);
+    final again = await db.query(table, columns: ['uid'], where: 'id = ?', whereArgs: [id], limit: 1);
+    return (again.isEmpty ? null : again.first['uid'] as String?) ?? uid;
+  }
+
+  /// Uid of a referenced row, if it has one. Never assigns a uid: giving an old
+  /// record a fresh uid only because something points at it would make other
+  /// phones treat it as a different record.
+  Future<String?> _existingUid(DatabaseExecutor db, String table, Object? id) async {
+    final intId = _safeInt(id);
+    if (intId == null || intId == 0) return null;
+    final rows = await db.query(table, columns: ['uid'], where: 'id = ?', whereArgs: [intId], limit: 1);
+    if (rows.isEmpty) return null;
+    final uid = rows.first['uid'] as String?;
+    return (uid == null || uid.isEmpty) ? null : uid;
+  }
+
+  /// Full current row (with line items), so other phones receive every field and
+  /// not only the ones a particular screen happened to put in its payload.
+  Future<Map<String, dynamic>?> _syncSnapshot(DatabaseExecutor db, String table, int id) async {
+    final rows = await db.query(table, where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return null;
+    final map = Map<String, dynamic>.from(rows.first);
+    if (table == 'invoices') {
+      final items = await db.query('invoice_items', where: 'invoice_id = ?', whereArgs: [id], orderBy: 'id ASC');
+      map['items'] = items.map((e) => Map<String, dynamic>.from(e)).toList();
+    } else if (table == 'expenses' && map['category'] == 'Purchase') {
+      final items = await db.query('purchase_items', where: 'purchase_id = ?', whereArgs: [id], orderBy: 'id ASC');
+      if (items.isNotEmpty) {
+        map['items'] = items.map((e) => Map<String, dynamic>.from(e)).toList();
+      }
+    }
+    return map;
+  }
+
+  /// Adds the global uid of every record this change points at (customer,
+  /// product, invoice ...), so the receiving phone links its own copy instead of
+  /// whatever happens to have the same local id there.
+  Future<void> _attachRefUids(DatabaseExecutor db, Map<String, dynamic> map) async {
+    Future<void> ref(Map<String, dynamic> m, String idKey, String altKey, String table, String uidKey) async {
+      final uid = await _existingUid(db, table, m[idKey] ?? m[altKey]);
+      if (uid != null) m[uidKey] = uid;
+    }
+
+    await ref(map, 'customer_id', 'customerId', 'customers', 'customer_uid');
+    await ref(map, 'supplier_id', 'supplierId', 'suppliers', 'supplier_uid');
+    await ref(map, 'invoice_id', 'invoiceId', 'invoices', 'invoice_uid');
+    await ref(map, 'product_id', 'productId', 'products', 'product_uid');
+    await ref(map, 'bank_account_id', 'bankAccountId', 'bank_accounts', 'bank_account_uid');
+    final partyType = (map['party_type'] ?? map['partyType'])?.toString();
+    if (partyType == 'customer' || partyType == 'supplier') {
+      await ref(map, 'party_id', 'partyId', partyType == 'customer' ? 'customers' : 'suppliers', 'party_uid');
+    }
+    for (final key in const ['items', 'allocations']) {
+      final list = map[key];
+      if (list is! List) continue;
+      final out = <dynamic>[];
+      for (final raw in list) {
+        if (raw is Map) {
+          final m = Map<String, dynamic>.from(raw);
+          await ref(m, 'product_id', 'productId', 'products', 'product_uid');
+          await ref(m, 'invoice_id', 'invoiceId', 'invoices', 'invoice_uid');
+          out.add(m);
+        } else {
+          out.add(raw);
+        }
+      }
+      map[key] = out;
+    }
+  }
+
+  /// Uid and last state of a row that is about to be deleted locally, so other
+  /// phones can find their copy of exactly this record.
+  Future<(String?, String?)> _deleteSyncInfo(Database db, String table, int id) async {
+    if (_isRemoteApply) return (null, null);
+    try {
+      await AppDatabase.ensureSyncSchema(db);
+      final uid = await _ensureRowUid(db, table, id);
+      final snap = await _syncSnapshot(db, table, id);
+      if (snap != null) await _attachRefUids(db, snap);
+      return (uid, snap == null ? null : jsonEncode(snap));
+    } catch (_) {
+      return (null, null);
+    }
+  }
+
   Future<void> _enqueueSync(int businessId, {
     required String entity,
     required int entityId,
     required String op,
     String? payload,
+    /// Uid of a row that was already deleted locally (deletes only).
+    String? uid,
   }) async {
+    // Applying a change that came from the cloud: it is already there.
+    if (_isRemoteApply) return;
     final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+
+    var map = <String, dynamic>{};
+    if (payload != null && payload.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map) map = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+
+    final table = syncTableFor(entity);
+    var rowUid = uid;
+    if (table != null && op != 'delete') {
+      try {
+        rowUid ??= await _ensureRowUid(db, table, entityId);
+        final snapshot = await _syncSnapshot(db, table, entityId);
+        if (snapshot != null) {
+          // Stored values win; extra keys added by the caller (amountPaid,
+          // allocations, _stockDelta ...) are kept.
+          snapshot.forEach((key, value) {
+            if (key == 'items' && value is List && value.isEmpty && map['items'] is List) return;
+            map[key] = value;
+          });
+        }
+        await _attachRefUids(db, map);
+      } catch (_) {
+        // Never lose a change because enrichment failed; send what we have.
+      }
+    }
+    if (rowUid != null) map['uid'] = rowUid;
+    map.putIfAbsent('id', () => entityId);
+    map['originDevice'] = await syncDeviceId();
+
     await db.insert('sync_queue', {
       'business_id': businessId,
       'entity': entity,
       'entity_id': entityId,
       'op': op,
-      'payload': payload,
-      'idempotency_key': '${session.mobile ?? 'device'}#$entity#$entityId#$op#${DateTime.now().millisecondsSinceEpoch}',
+      'payload': jsonEncode(map),
+      'idempotency_key': '${session.mobile ?? 'device'}#$entity#$entityId#$op#${DateTime.now().millisecondsSinceEpoch}#${newSyncUid().substring(0, 8)}',
       'status': 'pending',
       'attempts': 0,
       'created_at': timestampNow(),
@@ -767,8 +1011,12 @@ class Repository {
         entityId: product.id,
         before: before.isEmpty ? null : before.first,
         after: map);
+    // Stock is synced as a change, never as an absolute number: the other phone
+    // has its own sales since then that an absolute value would erase.
+    final productSyncPayload = Map<String, Object?>.from(map)
+      ..['_stockDelta'] = (product.stock - beforeStock).toDouble();
     await _enqueueSync(businessId,
-        entity: 'product', entityId: product.id!, op: 'upsert', payload: jsonEncode(map));
+        entity: 'product', entityId: product.id!, op: 'upsert', payload: jsonEncode(productSyncPayload));
     return product.id!;
   }
 
@@ -875,7 +1123,7 @@ class Repository {
         entity: 'product',
         entityId: product.id!,
         op: 'upsert',
-        payload: jsonEncode(updates),
+        payload: jsonEncode({...updates, '_stockDelta': change}),
       );
     }
   }
@@ -962,7 +1210,9 @@ class Repository {
         whereArgs: [businessId, number.trim().toLowerCase()],
         limit: 1,
       );
-      if (exists.isNotEmpty) {
+      // A bill replayed from another phone keeps its number (clashes are resolved
+      // before replaying); only bills created on this phone are renumbered.
+      if (exists.isNotEmpty && !_isRemoteApply) {
         final bizRows = await txn.query('businesses',
             columns: ['invoice_prefix'], where: 'id = ?', whereArgs: [businessId], limit: 1);
         final pfx = bizRows.isNotEmpty ? (bizRows.first['invoice_prefix'] as String? ?? 'INV') : 'INV';
@@ -1073,7 +1323,9 @@ class Repository {
 
       final bizRows = await txn.query('businesses',
           columns: ['allow_negative_stock'], where: 'id = ?', whereArgs: [businessId], limit: 1);
-      final allowNegative = (bizRows.isEmpty ? 1 : (bizRows.first['allow_negative_stock'] as int? ?? 1)) == 1;
+      // The other phone already made this sale; never reject it here for low stock.
+      final allowNegative = _isRemoteApply ||
+          (bizRows.isEmpty ? 1 : (bizRows.first['allow_negative_stock'] as int? ?? 1)) == 1;
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
         if (line.productId == null) continue;
@@ -1260,6 +1512,9 @@ class Repository {
       'roundOff': quote.roundOff.paise,
       'total': quote.total.paise,
       'amountPaid': amountPaid,
+      'tcsTotal': quote.tcsTotal.paise,
+      'chargesSubtotal': quote.chargesSubtotal.paise,
+      'chargesTax': quote.chargesTax.paise,
       'paymentMode': paymentMode,
       'status': resolveInvoiceStatus(total: quote.total.paise, amountPaid: amountPaid),
       'notes': notes,
@@ -1418,10 +1673,11 @@ class Repository {
           where: 'id = ?',
           whereArgs: [businessId],
           limit: 1);
-      final allowNegative = (bizRows.isEmpty
-              ? 1
-              : (bizRows.first['allow_negative_stock'] as int? ?? 1)) ==
-          1;
+      final allowNegative = _isRemoteApply ||
+          (bizRows.isEmpty
+                  ? 1
+                  : (bizRows.first['allow_negative_stock'] as int? ?? 1)) ==
+              1;
 
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
@@ -1698,6 +1954,9 @@ class Repository {
       'roundOff': quote.roundOff.paise,
       'total': quote.total.paise,
       'amountPaid': amountPaid,
+      'tcsTotal': quote.tcsTotal.paise,
+      'chargesSubtotal': quote.chargesSubtotal.paise,
+      'chargesTax': quote.chargesTax.paise,
       'paymentMode': paymentMode,
       'status': resolveInvoiceStatus(total: quote.total.paise, amountPaid: amountPaid),
       'notes': notes,
@@ -2064,6 +2323,7 @@ class Repository {
       'supplierId': supplierId?.toString(),
       'supplierName': supplierName,
       'amount': resolvedTotal,
+      'amountPaid': amountPaid,
       'mode': paymentMode ?? 'Credit',
       'date': date,
       'description': notes == null || notes.isEmpty
@@ -2079,6 +2339,7 @@ class Repository {
         'gstRate': it.$5,
         'unit': 'pc',
       }).toList(),
+      'isConvertedFromPO': isConvertedFromPO,
       'updatedAt': DateTime.now().toIso8601String(),
     };
     await _enqueueSync(businessId, entity: 'purchase', entityId: purchaseId, op: 'create', payload: jsonEncode(purchasePayload));
@@ -2376,6 +2637,7 @@ class Repository {
       'supplierId': supplierId?.toString(),
       'supplierName': supplierName,
       'amount': resolvedTotal,
+      'amountPaid': amountPaid,
       'mode': paymentMode ?? 'Credit',
       'date': date,
       'description': notes == null || notes.isEmpty
@@ -2398,6 +2660,7 @@ class Repository {
 
   Future<void> deletePurchase(int businessId, int purchaseId) async {
     final db = await _database;
+    final syncInfo = await _deleteSyncInfo(db, 'expenses', purchaseId);
     await db.transaction((txn) async {
       final prevMoves = await txn.query(
         'stock_moves',
@@ -2421,7 +2684,7 @@ class Repository {
       await txn.delete('expenses', where: 'id = ? AND business_id = ?', whereArgs: [purchaseId, businessId]);
     });
     await _audit(businessId, action: 'delete', entity: 'purchase', entityId: purchaseId);
-    await _enqueueSync(businessId, entity: 'purchase', entityId: purchaseId, op: 'delete');
+    await _enqueueSync(businessId, entity: 'purchase', entityId: purchaseId, op: 'delete', uid: syncInfo.$1, payload: syncInfo.$2);
   }
 
   Future<int> recordExpense({
@@ -2501,6 +2764,7 @@ class Repository {
     String? partyName,
   }) async {
     final db = await _database;
+    final allocations = <Map<String, Object?>>[];
     final id = await db.transaction<int>((txn) async {
       final isIn = partyType == 'customer';
       final paymentId = await txn.insert('payments', {
@@ -2529,6 +2793,7 @@ class Repository {
 
       var remaining = amount;
       var allocated = 0;
+      allocations.clear();
       var resolvedPartyId = partyId;
       var resolvedPartyName = partyName;
       if (invoiceIds != null) {
@@ -2545,6 +2810,7 @@ class Repository {
           if (allocate <= 0) continue;
           remaining -= allocate;
           allocated += allocate;
+          allocations.add({'invoice_id': invoiceId, 'invoice_number': map['number'], 'amount': allocate});
           resolvedPartyId ??= map['customer_id'] as int?;
           resolvedPartyName ??= map['customer_name'] as String?;
           await txn.update('invoices', {
@@ -2609,6 +2875,8 @@ class Repository {
     payMap['partyName'] = payMap['party_name'] ?? partyName;
     payMap['invoiceId'] = payMap['invoice_id']?.toString();
     payMap['invoiceNumber'] = payMap['invoice_number'];
+    // How the amount was split across bills, so other phones apply it identically.
+    payMap['allocations'] = allocations;
     payMap['updatedAt'] = DateTime.now().toIso8601String();
     await _enqueueSync(businessId, entity: 'payment', entityId: id, op: 'create', payload: jsonEncode(payMap));
     return id;
@@ -2616,6 +2884,7 @@ class Repository {
 
   Future<void> deletePayment(int businessId, int paymentId) async {
     final db = await _database;
+    final syncInfo = await _deleteSyncInfo(db, 'payments', paymentId);
     await db.transaction((txn) async {
       final rows = await txn.query('payments', where: 'id = ? AND business_id = ?', whereArgs: [paymentId, businessId], limit: 1);
       if (rows.isNotEmpty) {
@@ -2639,7 +2908,7 @@ class Repository {
       await txn.delete('payments', where: 'id = ? AND business_id = ?', whereArgs: [paymentId, businessId]);
     });
     await _audit(businessId, action: 'delete', entity: 'payment', entityId: paymentId);
-    await _enqueueSync(businessId, entity: 'payment', entityId: paymentId, op: 'delete');
+    await _enqueueSync(businessId, entity: 'payment', entityId: paymentId, op: 'delete', uid: syncInfo.$1, payload: syncInfo.$2);
   }
 
   Future<List<Invoice>> invoices(int businessId) async {
@@ -4567,447 +4836,907 @@ class Repository {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Multi-device sync: applying changes made on other phones
+  //
+  // Records are matched by global uid. Bills, payments, purchases and expenses
+  // are replayed through the same functions the other phone used (finalizeSale,
+  // updateSale, cancelInvoice, recordPayment, createPurchase ...), so stock,
+  // ledger, customer balances and reports here end up exactly as there.
+  // ---------------------------------------------------------------------------
+
+  static final RegExp _isoDateTime = RegExp(r'^\d{4}-\d{2}-\d{2}T');
+  static const Set<String> _remoteDateKeys = {
+    'date', 'due_date', 'dueDate', 'po_date', 'poDate', 'expiry_date', 'expiryDate',
+    'clearing_date', 'clearingDate',
+  };
+
+  /// Server rows carry timestamps ("2026-12-01T00:00:00.000Z"); this app stores
+  /// plain days ("2026-12-01") and filters on them, so convert.
+  static void _normalizeRemoteDates(Map<String, dynamic> data) {
+    for (final key in _remoteDateKeys) {
+      final v = data[key];
+      if (v is String && _isoDateTime.hasMatch(v)) data[key] = v.substring(0, 10);
+    }
+  }
+
+  static String? _remoteUid(Map<String, dynamic> data, Object? entityId) {
+    final raw = data['uid'];
+    if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+    final id = entityId?.toString().trim();
+    if (id != null && id.isNotEmpty && int.tryParse(id) == null) return id;
+    return null;
+  }
+
+  static bool _isLegacyUid(String? uid) => uid == null || uid.startsWith('L-');
+
+  static String _snakeCase(String key) =>
+      key.replaceAllMapped(RegExp(r'[A-Z]'), (m) => '_${m[0]!.toLowerCase()}');
+
+  static String _norm(Object? v) => (v ?? '').toString().trim().toLowerCase();
+
+  Future<Set<String>> _columnsOf(DatabaseExecutor db, String table) async =>
+      (await db.rawQuery('PRAGMA table_info($table)')).map((c) => c['name'] as String).toSet();
+
+  /// Remote fields that map onto local columns. Local ids and foreign keys are
+  /// never copied: on this phone the same number means a different record.
+  Future<Map<String, Object?>> _remoteColumns(
+    DatabaseExecutor db,
+    String table,
+    Map<String, dynamic> data, {
+    Set<String> skip = const {},
+  }) async {
+    final cols = await _columnsOf(db, table);
+    final out = <String, Object?>{};
+    data.forEach((key, value) {
+      final col = cols.contains(key) ? key : _snakeCase(key);
+      if (!cols.contains(col)) return;
+      if (col == 'id' || col == 'business_id' || col == 'uid' || col.endsWith('_id') || skip.contains(col)) return;
+      if (value is Map || value is List) return;
+      if (out.containsKey(col) && key != col) return; // the snake_case field wins over its camelCase twin
+      out[col] = value is bool ? (value ? 1 : 0) : value;
+    });
+    return out;
+  }
+
+  /// Local row with this uid, or — when the server merged two copies of an old
+  /// record — the row still carrying the alias uid (which is then replaced).
+  Future<Map<String, Object?>?> _rowByUid(
+    DatabaseExecutor db,
+    String table,
+    int bizId,
+    String? uid,
+    String? aliasOf,
+  ) async {
+    if (uid != null) {
+      final rows = await db.query(table, where: 'business_id = ? AND uid = ?', whereArgs: [bizId, uid], limit: 1);
+      if (rows.isNotEmpty) return rows.first;
+    }
+    if (aliasOf != null && aliasOf.isNotEmpty) {
+      final rows = await db.query(table, where: 'business_id = ? AND uid = ?', whereArgs: [bizId, aliasOf], limit: 1);
+      if (rows.isNotEmpty) {
+        if (uid != null) {
+          await db.update(table, {'uid': uid}, where: 'id = ?', whereArgs: [rows.first['id']]);
+        }
+        return rows.first;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _adoptUid(DatabaseExecutor db, String table, Map<String, Object?> row, String? uid) async {
+    final current = row['uid'] as String?;
+    if (uid != null && (current == null || current.isEmpty)) {
+      await db.update(table, {'uid': uid}, where: 'id = ?', whereArgs: [row['id']]);
+    }
+  }
+
+  Future<int?> _localIdForUid(DatabaseExecutor db, String table, int bizId, Object? uid) async {
+    final u = uid?.toString().trim();
+    if (u == null || u.isEmpty) return null;
+    final rows = await db.query(table, columns: ['id'], where: 'business_id = ? AND uid = ?', whereArgs: [bizId, u], limit: 1);
+    return rows.isEmpty ? null : rows.first['id'] as int?;
+  }
+
+  Future<int?> _localIdByName(DatabaseExecutor db, String table, int bizId, Object? name) async {
+    final n = _norm(name);
+    if (n.isEmpty) return null;
+    final rows = await db.query(table,
+        columns: ['id'], where: 'business_id = ? AND LOWER(TRIM(name)) = ?', whereArgs: [bizId, n], limit: 1);
+    return rows.isEmpty ? null : rows.first['id'] as int?;
+  }
+
+  /// Local customer/supplier for a remote reference: by uid, else by name.
+  Future<int?> _localParty(DatabaseExecutor db, String table, int bizId, Object? uid, Object? name) async =>
+      await _localIdForUid(db, table, bizId, uid) ?? await _localIdByName(db, table, bizId, name);
+
+  /// Applies one change pulled from the cloud. Throws when it cannot be applied,
+  /// so the sync engine can keep it for a retry instead of dropping it.
   Future<void> reconcileRemoteChange(Map<String, dynamic> change) async {
     final entity = (change['entity'] as String? ?? '').toLowerCase();
+    final op = (change['op'] as String? ?? 'upsert').toLowerCase();
     final payloadStr = change['payload'] as String?;
-    if (payloadStr == null || payloadStr.isEmpty) return;
-
-    Map<String, dynamic> data;
-    try {
-      data = jsonDecode(payloadStr) as Map<String, dynamic>;
-    } catch (_) {
-      return;
+    var data = <String, dynamic>{};
+    if (payloadStr != null && payloadStr.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(payloadStr);
+        if (decoded is Map) data = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        return; // not a record payload; nothing to apply
+      }
     }
 
-    final db = await _database;
     final bizId = session.businessId;
     if (bizId == null) return;
 
-    switch (entity) {
-      case 'customer':
-      case 'customers':
-        final name = data['name'] as String? ?? '';
-        if (name.isEmpty) return;
-        final phone = data['phone'] as String?;
-        final existing = await db.query(
-          'customers',
-          where: 'business_id = ? AND (phone = ? OR name = ?)',
-          whereArgs: [bizId, phone ?? '', name],
-          limit: 1,
-        );
-        final map = {
-          'business_id': bizId,
-          'name': name,
-          'phone': phone,
-          'email': data['email'] as String?,
-          'gstin': data['gstin'] as String?,
-          'billing_address': data['billingAddress'] ?? data['billing_address'],
-          'city': data['city'] as String?,
-          'state': data['state'] as String?,
-          'opening_balance': _safeInt(data['openingBalance'] ?? data['opening_balance']) ?? 0,
-        };
-        if (existing.isNotEmpty) {
-          await db.update('customers', map,
-              where: 'id = ?', whereArgs: [existing.first['id']]);
-        } else {
-          await db.insert('customers', map);
-        }
-        break;
+    // This phone made the change and already has it — unless the server had to
+    // adjust it (renumbered a clashing bill, merged two copies of an old record).
+    final origin = data['originDevice']?.toString();
+    if (origin != null && origin == await syncDeviceId() && data['_serverAdjusted'] != true) return;
 
-      case 'product':
-      case 'products':
-        final name = data['name'] as String? ?? '';
-        if (name.isEmpty) return;
-        final sku = data['sku'] as String?;
-        final barcode = data['barcode'] as String?;
-        final existing = await db.query(
-          'products',
-          where:
-              'business_id = ? AND ((sku IS NOT NULL AND sku = ?) OR (barcode IS NOT NULL AND barcode = ?) OR name = ?)',
-          whereArgs: [bizId, sku ?? '', barcode ?? '', name],
-          limit: 1,
-        );
-        final remoteStock = _safeDouble(data['stock']) ?? 0.0;
-        final map = <String, Object?>{
-          'business_id': bizId,
-          'name': name,
-          'sku': sku,
-          'barcode': barcode,
-          'category': data['category'] as String?,
-          'unit': data['unit'] as String? ?? 'pc',
-          'sale_price': _safeInt(data['salePrice'] ?? data['sale_price']) ?? 0,
-          'purchase_price': _safeInt(data['purchasePrice'] ?? data['purchase_price']) ?? 0,
-          'stock': remoteStock,
-          'gst_rate': _safeInt(data['gstRate'] ?? data['gst_rate']) ?? 0,
-        };
-        if (existing.isNotEmpty) {
-          final existingId = existing.first['id'] as int;
-          final currentStock = (existing.first['stock'] as num?)?.toDouble() ?? 0.0;
-          final pendingLocal = await db.rawQuery(
-            "SELECT COUNT(*) as c FROM sync_queue WHERE business_id = ? AND status = 'pending' AND ((entity = 'product' AND entity_id = ?) OR entity = 'invoice' OR entity = 'stock_move')",
-            [bizId, existingId],
-          );
-          final hasPending = (pendingLocal.first['c'] as int? ?? 0) > 0;
-          if (hasPending) {
-            // Keep local stock; do not revert to older remote snapshot while local changes are pending
-            map['stock'] = currentStock;
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    _normalizeRemoteDates(data);
+    final uid = _remoteUid(data, change['entityId']);
+    final aliasOf = data['_uidAliasOf']?.toString();
+
+    await _asRemoteApply(() async {
+      switch (entity) {
+        case 'customer':
+        case 'customers':
+          await _applyRemoteParty(db, bizId, 'customers', uid, aliasOf, op, data);
+          break;
+        case 'supplier':
+        case 'suppliers':
+          await _applyRemoteParty(db, bizId, 'suppliers', uid, aliasOf, op, data);
+          break;
+        case 'product':
+        case 'products':
+          await _applyRemoteProduct(db, bizId, uid, aliasOf, op, data);
+          break;
+        case 'invoice':
+        case 'invoices':
+          await _applyRemoteInvoice(db, bizId, uid, aliasOf, op, data);
+          break;
+        case 'payment':
+        case 'payments':
+          await _applyRemotePayment(db, bizId, uid, aliasOf, op, data);
+          break;
+        case 'purchase':
+        case 'purchases':
+          await _applyRemotePurchase(db, bizId, uid, aliasOf, op, data);
+          break;
+        case 'expense':
+        case 'expenses':
+          if ((data['category']?.toString() ?? '') == 'Purchase') {
+            await _applyRemotePurchase(db, bizId, uid, aliasOf, op, data);
           } else {
-            final delta = remoteStock - currentStock;
-            if (delta.abs() > 0.0001) {
-              await db.insert('stock_moves', {
-                'business_id': bizId,
-                'product_id': existingId,
-                'change_qty': delta,
-                'qty_after': remoteStock,
-                'move_type': 'cloud_delta',
-                'ref_type': 'sync',
-                'date': todayIso(),
-              });
-            }
+            await _applyRemoteExpense(db, bizId, uid, aliasOf, op, data);
           }
-          await db.update('products', map,
-              where: 'id = ?', whereArgs: [existingId]);
-        } else {
-          final prodId = await db.insert('products', map);
-          if (remoteStock != 0) {
-            await db.insert('stock_moves', {
-              'business_id': bizId,
-              'product_id': prodId,
-              'change_qty': remoteStock,
-              'qty_after': remoteStock,
-              'move_type': 'opening',
-              'ref_type': 'sync',
-              'date': todayIso(),
-            });
-          }
-        }
-        break;
+          break;
+        case 'business':
+        case 'businesses':
+          await _applyRemoteBusiness(db, bizId, data);
+          break;
+        case 'staff':
+        case 'staff_member':
+        case 'staff_members':
+          await _applyRemoteStaff(db, bizId, uid, aliasOf, op, data);
+          break;
+        case 'bank_account':
+        case 'bank_accounts':
+          await _applyRemoteBankAccount(db, bizId, uid, aliasOf, op, data);
+          break;
+        case 'cheque':
+        case 'cheques':
+          await _applyRemoteCheque(db, bizId, uid, aliasOf, op, data);
+          break;
+        default:
+          // Stock moves are not applied: each phone derives stock from the bills,
+          // purchases and stock adjustments it receives. Other entities are not
+          // stored on phones.
+          break;
+      }
+    });
+  }
 
-      case 'stock_move':
-      case 'stock_moves':
-        final prodId = _safeInt(data['product_id'] ?? data['productId']);
-        final changeQty = _safeDouble(data['change_qty'] ?? data['changeQty']) ?? 0.0;
-        if (prodId != null) {
-          final prodRows = await db.query('products', where: 'id = ? AND business_id = ?', whereArgs: [prodId, bizId], limit: 1);
-          if (prodRows.isNotEmpty) {
-            final current = (prodRows.first['stock'] as num?)?.toDouble() ?? 0.0;
-            final updated = current + changeQty;
-            await db.update('products', {'stock': updated}, where: 'id = ?', whereArgs: [prodId]);
-            await db.insert('stock_moves', {
-              'business_id': bizId,
-              'product_id': prodId,
-              'change_qty': changeQty,
-              'qty_after': updated,
-              'move_type': data['move_type'] ?? data['moveType'] ?? 'cloud_delta',
-              'ref_type': data['ref_type'] ?? data['refType'] ?? 'sync',
-              'ref_id': data['ref_id'] ?? data['refId'],
-              'date': data['date'] ?? todayIso(),
-            });
-          }
-        }
-        break;
-
-      case 'invoice':
-      case 'invoices':
-        final number = data['number'] as String? ?? '';
-        if (number.isEmpty) return;
-        final existingInv = await db.query(
-          'invoices',
-          where: 'business_id = ? AND number = ?',
-          whereArgs: [bizId, number],
-          limit: 1,
-        );
-
-        final total = _safeInt(data['total']) ?? 0;
-        final amountPaid = _safeInt(data['amount_paid'] ?? data['amountPaid']) ?? 0;
-        final status = data['status'] as String? ?? resolveInvoiceStatus(total: total, amountPaid: amountPaid);
-        final invMap = {
-          'business_id': bizId,
-          'number': number,
-          'customer_id': _safeInt(data['customer_id'] ?? data['customerId']),
-          'customer_name': data['customer_name'] ?? data['customerName'] ?? 'Walk-in Customer',
-          'date': data['date'] as String? ?? todayIso(),
-          'due_date': data['due_date'] ?? data['dueDate'],
-          'gst_type': data['gst_type'] ?? data['gstType'] ?? 'gst',
-          'subtotal': _safeInt(data['subtotal']) ?? 0,
-          'discount': _safeInt(data['discount']) ?? 0,
-          'taxable': _safeInt(data['taxable']) ?? 0,
-          'cgst': _safeInt(data['cgst']) ?? 0,
-          'sgst': _safeInt(data['sgst']) ?? 0,
-          'igst': _safeInt(data['igst']) ?? 0,
-          'cess': _safeInt(data['cess']) ?? 0,
-          'round_off': _safeInt(data['round_off'] ?? data['roundOff']) ?? 0,
-          'total': total,
-          'amount_paid': amountPaid,
-          'payment_mode': data['payment_mode'] ?? data['paymentMode'] ?? 'Cash',
-          'status': status,
-          'notes': data['notes'] as String?,
-        };
-
-        int targetInvId;
-        if (existingInv.isNotEmpty) {
-          targetInvId = existingInv.first['id'] as int;
-          await db.insert('audit_log', {
-            'business_id': bizId,
-            'actor': 'cloud_sync',
-            'action': 'CONFLICT_RECONCILE',
-            'entity': 'invoice',
-            'entity_id': targetInvId,
-            'before': jsonEncode(existingInv.first),
-            'after': jsonEncode(data),
-            'timestamp': timestampNow(),
-          });
-          await db.update('invoices', invMap, where: 'id = ?', whereArgs: [targetInvId]);
-        } else {
-          targetInvId = await db.insert('invoices', invMap);
-        }
-
-        final rawItems = data['items'];
-        if (rawItems is List && rawItems.isNotEmpty) {
-          await db.delete('invoice_items', where: 'invoice_id = ?', whereArgs: [targetInvId]);
-          for (final raw in rawItems) {
-            if (raw is Map) {
-              await db.insert('invoice_items', {
-                'invoice_id': targetInvId,
-                'product_id': _safeInt(raw['product_id'] ?? raw['productId']),
-                'name': raw['name'] as String? ?? 'Item',
-                'hsn': raw['hsn'] as String?,
-                'gst_rate': _safeInt(raw['gst_rate'] ?? raw['gstRate']) ?? 0,
-                'quantity': _safeDouble(raw['quantity']) ?? 1.0,
-                'price': _safeInt(raw['price']) ?? 0,
-                'discount': _safeInt(raw['discount']) ?? 0,
-                'taxable': _safeInt(raw['taxable']) ?? 0,
-                'tax': _safeInt(raw['tax']) ?? 0,
-              });
-            }
-          }
-        }
-        break;
-
-      case 'payment':
-      case 'payments':
-        final amount = _safeInt(data['amount']) ?? 0;
-        final date = data['date'] as String? ?? todayIso();
-        final mode = data['mode'] as String? ?? 'Cash';
-        final partyType = data['party_type'] ?? data['partyType'] ?? 'customer';
-        final partyId = _safeInt(data['party_id'] ?? data['partyId']) ?? 0;
-        final partyName = data['party_name'] ?? data['partyName'] as String?;
-        final invNumber = data['invoice_number'] ?? data['invoiceNumber'] as String?;
-        final type = data['type'] as String? ?? 'in';
-        final isIn = type == 'in';
-
-        final paymentId = await db.insert('payments', {
-          'business_id': bizId,
-          'party_type': partyType,
-          'party_id': partyId,
-          'party_name': partyName,
-          'invoice_id': _safeInt(data['invoice_id'] ?? data['invoiceId']),
-          'invoice_number': invNumber,
-          'amount': amount,
-          'mode': mode,
-          'date': date,
-          'reference': data['reference'] ?? 'cloud_sync',
-          'type': type,
-          'notes': data['notes'] as String?,
-        });
-
-        final cashAccount = mode == 'Cash' ? 'cash' : 'bank';
-        await db.insert('ledger', {
-          'business_id': bizId,
-          'date': date,
-          'account': cashAccount,
-          'debit': isIn ? amount : 0,
-          'credit': isIn ? 0 : amount,
-          'ref_type': 'payment',
-          'ref_id': paymentId,
-          'note': 'Remote Payment Sync',
-        });
-        await db.insert('ledger', {
-          'business_id': bizId,
-          'date': date,
-          'account': '$partyType:$partyId',
-          'debit': isIn ? 0 : amount,
-          'credit': isIn ? amount : 0,
-          'ref_type': 'payment',
-          'ref_id': paymentId,
-          'note': 'Remote Payment Sync',
-        });
-
-        if (invNumber != null && invNumber.isNotEmpty && amount > 0) {
-          final invRows = await db.query(
-            'invoices',
-            where: 'business_id = ? AND number = ?',
-            whereArgs: [bizId, invNumber],
-            limit: 1,
-          );
-          if (invRows.isNotEmpty) {
-            final inv = invRows.first;
-            final invTotal = inv['total'] as int? ?? 0;
-            final currentPaid = inv['amount_paid'] as int? ?? 0;
-            final newPaid = currentPaid + amount;
-            await db.update('invoices', {
-              'amount_paid': newPaid,
-              'status': resolveInvoiceStatus(total: invTotal, amountPaid: newPaid),
-            }, where: 'id = ?', whereArgs: [inv['id']]);
-          }
-        }
-        break;
-
-      case 'purchase':
-      case 'purchases':
-      case 'expense':
-      case 'expenses':
-        final isPurchase = entity.startsWith('purchase');
-        final cat = data['category'] as String? ?? (isPurchase ? 'Purchase' : 'General');
-        final amt = _safeInt(data['amount']) ?? 0;
-        final expDate = data['date'] as String? ?? todayIso();
-        final expMode = data['mode'] as String? ?? (isPurchase ? 'Credit' : 'Cash');
-        final desc = data['description'] as String?;
-        final vend = data['vendor'] as String?;
-
-        final expId = await db.insert('expenses', {
-          'business_id': bizId,
-          'category': cat,
-          'amount': amt,
-          'mode': expMode,
-          'date': expDate,
-          'description': desc,
-          'vendor': vend,
-        });
-
-        await db.insert('ledger', {
-          'business_id': bizId,
-          'date': expDate,
-          'account': expMode == 'Cash' ? 'cash' : 'bank',
-          'debit': 0,
-          'credit': amt,
-          'ref_type': isPurchase ? 'purchase' : 'expense',
-          'ref_id': expId,
-          'note': desc ?? '$cat ($expMode)',
-        });
-        break;
-
-      case 'supplier':
-      case 'suppliers':
-        final name = data['name'] as String? ?? '';
-        if (name.isEmpty) return;
-        final phone = data['phone'] as String?;
-        final existing = await db.query(
-          'suppliers',
-          where: 'business_id = ? AND (phone = ? OR name = ?)',
-          whereArgs: [bizId, phone ?? '', name],
-          limit: 1,
-        );
-        final map = {
-          'business_id': bizId,
-          'name': name,
-          'phone': phone,
-          'email': data['email'] as String?,
-          'gstin': data['gstin'] as String?,
-          'address': data['address'] as String?,
-          'opening_balance': _safeInt(data['openingBalance'] ?? data['opening_balance']) ?? 0,
-        };
-        if (existing.isNotEmpty) {
-          await db.update('suppliers', map,
-              where: 'id = ?', whereArgs: [existing.first['id']]);
-        } else {
-          await db.insert('suppliers', map);
-        }
-        break;
-
-      case 'bank_account':
-      case 'bank_accounts':
-        final bankName = data['bankName'] ?? data['bank_name'] as String? ?? '';
-        final accNum = data['accountNumber'] ?? data['account_number'] as String?;
-        if (accNum != null && accNum.isNotEmpty) {
-          final existing = await db.query(
-            'bank_accounts',
-            where: 'business_id = ? AND account_number = ?',
-            whereArgs: [bizId, accNum],
-            limit: 1,
-          );
-          final map = {
-            'business_id': bizId,
-            'bank_name': bankName,
-            'account_name': data['accountName'] ?? data['account_name'],
-            'account_number': accNum,
-            'opening_balance': _safeInt(data['openingBalance'] ?? data['opening_balance']) ?? 0,
-          };
-          if (existing.isNotEmpty) {
-            await db.update('bank_accounts', map,
-                where: 'id = ?', whereArgs: [existing.first['id']]);
-          } else {
-            await db.insert('bank_accounts', map);
-          }
-        }
-        break;
-
-      case 'cheque':
-      case 'cheques':
-        final chqNum = data['cheque_number'] ?? data['chequeNumber'] as String?;
-        if (chqNum != null && chqNum.isNotEmpty) {
-          final existing = await db.query(
-            'cheques',
-            where: 'business_id = ? AND cheque_number = ?',
-            whereArgs: [bizId, chqNum],
-            limit: 1,
-          );
-          final chqMap = {
-            'business_id': bizId,
-            'cheque_number': chqNum,
-            'bank_name': data['bank_name'] ?? data['bankName'],
-            'bank_account_id': _safeInt(data['bank_account_id'] ?? data['bankAccountId']),
-            'party_type': data['party_type'] ?? data['partyType'],
-            'party_id': _safeInt(data['party_id'] ?? data['partyId']),
-            'party_name': data['party_name'] ?? data['partyName'],
-            'amount': _safeInt(data['amount']) ?? 0,
-            'date': data['date'] as String? ?? todayIso(),
-            'clearing_date': data['clearing_date'] ?? data['clearingDate'],
-            'type': data['type'] as String? ?? 'in',
-            'status': data['status'] as String? ?? 'Pending',
-            'bounce_reason': data['bounce_reason'] ?? data['bounceReason'],
-            'notes': data['notes'] as String?,
-          };
-          if (existing.isNotEmpty) {
-            await db.update('cheques', chqMap, where: 'id = ?', whereArgs: [existing.first['id']]);
-          } else {
-            await db.insert('cheques', chqMap);
-          }
-        }
-        break;
-
-      case 'staff':
-      case 'staff_members':
-        final sName = data['name'] as String? ?? '';
-        final sPhone = data['phone'] as String? ?? '';
-        if (sName.isNotEmpty && sPhone.isNotEmpty) {
-          final existing = await db.query(
-            'staff_members',
-            where: 'business_id = ? AND phone = ?',
-            whereArgs: [bizId, sPhone],
-            limit: 1,
-          );
-          final staffMap = {
-            'business_id': bizId,
-            'name': sName,
-            'phone': sPhone,
-            'email': data['email'] as String?,
-            'role': data['role'] as String? ?? 'cashier',
-            'pin': data['pin'] as String?,
-            'is_active': _safeInt(data['is_active'] ?? data['isActive']) ?? 1,
-            'created_at': data['created_at'] ?? data['createdAt'] ?? todayIso(),
-          };
-          if (existing.isNotEmpty) {
-            await db.update('staff_members', staffMap, where: 'id = ?', whereArgs: [existing.first['id']]);
-          } else {
-            await db.insert('staff_members', staffMap);
-          }
-        }
-        break;
-
-      default:
-        break;
+  Future<void> _applyRemoteParty(
+    Database db, int bizId, String table, String? uid, String? aliasOf, String op, Map<String, dynamic> data,
+  ) async {
+    if (op == 'delete') return; // the app never deletes customers/suppliers through sync
+    final name = (data['name'] ?? '').toString().trim();
+    final phone = (data['phone'] ?? '').toString().trim();
+    var row = await _rowByUid(db, table, bizId, uid, aliasOf);
+    if (row == null && phone.isNotEmpty) {
+      final rows = await db.query(table, where: 'business_id = ? AND phone = ?', whereArgs: [bizId, phone], limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
     }
+    if (row == null && name.isNotEmpty) {
+      final rows = await db.query(table,
+          where: "business_id = ? AND LOWER(TRIM(name)) = ? AND (phone IS NULL OR phone = '' OR ? = '')",
+          whereArgs: [bizId, name.toLowerCase(), phone],
+          limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
+    }
+
+    final values = await _remoteColumns(db, table, data);
+    final isSupplier = table == 'suppliers';
+    final accountPrefix = isSupplier ? 'supplier' : 'customer';
+    if (row != null) {
+      final id = row['id'] as int;
+      await _adoptUid(db, table, row, uid);
+      if (values.isNotEmpty) await db.update(table, values, where: 'id = ?', whereArgs: [id]);
+      final oldOpening = (row['opening_balance'] as num?)?.toInt() ?? 0;
+      final newOpening = _safeInt(values['opening_balance']) ?? oldOpening;
+      if (newOpening != oldOpening) {
+        await _syncOpeningBalance(db, bizId, account: '$accountPrefix:$id',
+            amount: newOpening - oldOpening, name: name, opening: false, supplierCredit: isSupplier);
+      }
+    } else {
+      if (name.isEmpty) return;
+      final id = await db.insert(table, {...values, 'business_id': bizId, 'name': name, 'uid': uid});
+      await _syncOpeningBalance(db, bizId, account: '$accountPrefix:$id',
+          amount: _safeInt(values['opening_balance']) ?? 0, name: name, supplierCredit: isSupplier);
+    }
+  }
+
+  Future<void> _applyRemoteProduct(
+    Database db, int bizId, String? uid, String? aliasOf, String op, Map<String, dynamic> data,
+  ) async {
+    if (op == 'delete') return;
+    final name = (data['name'] ?? '').toString().trim();
+    final sku = (data['sku'] ?? '').toString().trim();
+    final barcode = (data['barcode'] ?? '').toString().trim();
+    var row = await _rowByUid(db, 'products', bizId, uid, aliasOf);
+    if (row == null && sku.isNotEmpty) {
+      final rows = await db.query('products', where: 'business_id = ? AND sku = ?', whereArgs: [bizId, sku], limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
+    }
+    if (row == null && barcode.isNotEmpty) {
+      final rows = await db.query('products', where: 'business_id = ? AND barcode = ?', whereArgs: [bizId, barcode], limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
+    }
+    if (row == null && name.isNotEmpty) {
+      final rows = await db.query('products',
+          where: 'business_id = ? AND LOWER(TRIM(name)) = ?', whereArgs: [bizId, name.toLowerCase()], limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
+    }
+
+    // Stock is never copied as an absolute number (that would erase this phone's
+    // own sales); it follows from bills/purchases and explicit stock changes.
+    final values = await _remoteColumns(db, 'products', data, skip: const {'stock'});
+    final remoteStock = _safeDouble(data['stock']) ?? 0.0;
+    final delta = _safeDouble(data['_stockDelta']);
+
+    if (row != null) {
+      final id = row['id'] as int;
+      await _adoptUid(db, 'products', row, uid);
+      if (values.isNotEmpty) await db.update('products', values, where: 'id = ?', whereArgs: [id]);
+      final current = (row['stock'] as num?)?.toDouble() ?? 0.0;
+      double? next;
+      if (delta != null) {
+        if (delta.abs() > 1e-9) next = current + delta;
+      } else if (data['originDevice'] == null) {
+        // Change from an older app version, which only sends absolute stock: keep
+        // the previous behaviour (apply it unless this phone has unsynced sales).
+        final pending = await db.rawQuery(
+          "SELECT COUNT(*) AS c FROM sync_queue WHERE business_id = ? AND status != 'synced' AND ((entity = 'product' AND entity_id = ?) OR entity IN ('invoice', 'purchase', 'stock_move'))",
+          [bizId, id],
+        );
+        if (((pending.first['c'] as int?) ?? 0) == 0 && (remoteStock - current).abs() > 1e-9) next = remoteStock;
+      }
+      if (next != null) {
+        await db.update('products', {'stock': next}, where: 'id = ?', whereArgs: [id]);
+        await db.insert('stock_moves', {
+          'business_id': bizId,
+          'product_id': id,
+          'change_qty': next - current,
+          'qty_after': next,
+          'move_type': 'cloud_delta',
+          'ref_type': 'sync',
+          'date': todayIso(),
+        });
+      }
+    } else {
+      if (name.isEmpty) return;
+      final id = await db.insert('products', {...values, 'business_id': bizId, 'name': name, 'stock': remoteStock, 'uid': uid});
+      if (remoteStock != 0) {
+        await db.insert('stock_moves', {
+          'business_id': bizId,
+          'product_id': id,
+          'change_qty': remoteStock,
+          'qty_after': remoteStock,
+          'move_type': 'opening',
+          'ref_type': 'sync',
+          'date': todayIso(),
+        });
+      }
+    }
+  }
+
+  QuoteResult _quoteFromRemote(Map<String, dynamic> data) {
+    Money m(String a, [String? b]) => Money(_safeInt(data[a] ?? (b == null ? null : data[b])) ?? 0);
+    final igst = m('igst');
+    return QuoteResult(
+      lines: const [],
+      subtotal: m('subtotal'),
+      itemDiscount: m('discount'),
+      invoiceDiscount: Money.zero(),
+      taxable: m('taxable'),
+      cgst: m('cgst'),
+      sgst: m('sgst'),
+      igst: igst,
+      cess: m('cess'),
+      roundOff: m('round_off', 'roundOff'),
+      total: m('total'),
+      intraState: igst.paise == 0,
+      chargesSubtotal: m('chargesSubtotal', 'charges_subtotal'),
+      chargesTax: m('chargesTax', 'charges_tax'),
+      tcsTotal: m('tcsTotal', 'tcs_total'),
+    );
+  }
+
+  Future<List<InvoiceLine>> _linesFromRemote(Database db, int bizId, List<dynamic> items) async {
+    final lines = <InvoiceLine>[];
+    for (final raw in items) {
+      if (raw is! Map) continue;
+      final it = Map<String, dynamic>.from(raw);
+      final name = (it['name'] ?? 'Item').toString();
+      final productId = await _localIdForUid(db, 'products', bizId, it['product_uid'] ?? it['productUid']) ??
+          await _localIdByName(db, 'products', bizId, name);
+      lines.add(InvoiceLine(
+        productId: productId,
+        name: name,
+        hsn: it['hsn']?.toString(),
+        gstRate: _safeInt(it['gst_rate'] ?? it['gstRate']) ?? 0,
+        quantity: _safeDouble(it['quantity']) ?? 1.0,
+        price: _safeInt(it['price']) ?? 0,
+        discount: _safeInt(it['discount']) ?? 0,
+        discountPercent: _safeDouble(it['discount_percent'] ?? it['discountPercent']) ?? 0.0,
+        taxable: _safeInt(it['taxable']) ?? 0,
+        tax: _safeInt(it['tax']) ?? 0,
+        unit: it['unit']?.toString(),
+      ));
+    }
+    return lines;
+  }
+
+  /// Two phones issued the same bill number while offline. The cloud already
+  /// holds the other bill under that number, so this phone's not-yet-accepted
+  /// bill moves to the next free number and the change is sent to the cloud.
+  Future<String> _nextFreeLocalInvoiceNumber(Database db, int bizId, String base) async {
+    var n = 2;
+    var candidate = '$base-$n';
+    while ((await db.query('invoices',
+            columns: ['id'], where: 'business_id = ? AND LOWER(TRIM(number)) = ?', whereArgs: [bizId, candidate.toLowerCase()], limit: 1))
+        .isNotEmpty) {
+      n++;
+      candidate = '$base-$n';
+    }
+    return candidate;
+  }
+
+  Future<bool> _hasUnsyncedChanges(Database db, int bizId, String entity, int id) async {
+    final rows = await db.rawQuery(
+        "SELECT COUNT(*) AS c FROM sync_queue WHERE business_id = ? AND entity = ? AND entity_id = ? AND status != 'synced'",
+        [bizId, entity, id]);
+    return ((rows.first['c'] as int?) ?? 0) > 0;
+  }
+
+  Future<void> _moveClashingLocalInvoice(Database db, int bizId, Map<String, Object?> clash) async {
+    final id = clash['id'] as int;
+    final base = (clash['number'] ?? '').toString();
+    final candidate = await _nextFreeLocalInvoiceNumber(db, bizId, base);
+    await db.update('invoices', {'number': candidate}, where: 'id = ?', whereArgs: [id]);
+    await db.update('payments', {'invoice_number': candidate}, where: 'invoice_id = ?', whereArgs: [id]);
+    await db.update('serial_numbers', {'sale_ref': candidate}, where: 'sale_ref = ?', whereArgs: [base]);
+    await db.insert('audit_log', {
+      'business_id': bizId,
+      'actor': 'cloud_sync',
+      'action': 'renumber_duplicate',
+      'entity': 'invoice',
+      'entity_id': id,
+      'before': jsonEncode({'number': base}),
+      'after': jsonEncode({'number': candidate, 'reason': 'Same number was issued on another device'}),
+      'timestamp': timestampNow(),
+    });
+    // This is a change of our own bill: send it (outside remote-apply mode).
+    await runZoned(
+      () => _enqueueSync(bizId, entity: 'invoice', entityId: id, op: 'update'),
+      zoneValues: {_remoteApplyKey: false},
+    );
+  }
+
+  Future<void> _applyRemoteInvoice(
+    Database db, int bizId, String? uid, String? aliasOf, String op, Map<String, dynamic> data,
+  ) async {
+    if (op == 'delete') return; // bills are cancelled, never deleted
+    final number = (data['number'] ?? '').toString().trim();
+    if (number.isEmpty) return;
+    final customerName = (data['customer_name'] ?? data['customerName'] ?? 'Walk-in Customer').toString();
+    final date = (data['date'] ?? todayIso()).toString();
+
+    var row = await _rowByUid(db, 'invoices', bizId, uid, aliasOf);
+    if (row == null && _isLegacyUid(uid)) {
+      // A bill from before the update: identified by its number, as before.
+      final rows = await db.query('invoices',
+          where: 'business_id = ? AND LOWER(TRIM(number)) = ?', whereArgs: [bizId, number.toLowerCase()], limit: 1);
+      if (rows.isNotEmpty && _isLegacyUid(rows.first['uid'] as String?)) {
+        final r = rows.first;
+        final sameBill = uid == null ||
+            _norm(r['customer_name']) == _norm(customerName) ||
+            (r['date']?.toString() ?? '') == date;
+        if (sameBill) {
+          row = r;
+          await _adoptUid(db, 'invoices', r, uid);
+        }
+      }
+    }
+
+    // A different local bill holds the number (two phones issued it offline).
+    var localNumber = number;
+    final clashes = await db.query('invoices',
+        where: 'business_id = ? AND LOWER(TRIM(number)) = ? AND id != ?',
+        whereArgs: [bizId, number.toLowerCase(), row?['id'] ?? -1],
+        limit: 1);
+    if (clashes.isNotEmpty) {
+      final clash = clashes.first;
+      if (await _hasUnsyncedChanges(db, bizId, 'invoice', clash['id'] as int)) {
+        // Ours has not reached the cloud yet; the cloud's bill keeps the number.
+        await _moveClashingLocalInvoice(db, bizId, clash);
+      } else {
+        // Both bills are already in the cloud, which sends a renumbered copy of
+        // one of them shortly. Keep both meanwhile under a temporary number.
+        localNumber = await _nextFreeLocalInvoiceNumber(db, bizId, number);
+      }
+    }
+
+    final status = (data['status'] ?? '').toString();
+    final remoteCancelled = status.toLowerCase() == 'cancelled';
+    final items = data['items'] is List ? data['items'] as List : const [];
+    final customerId = await _localParty(db, 'customers', bizId, data['customer_uid'] ?? data['customerUid'], customerName);
+    final amountPaid = _safeInt(data['amount_paid'] ?? data['amountPaid']) ?? 0;
+    String? s(String a, [String? b]) => (data[a] ?? (b == null ? null : data[b]))?.toString();
+
+    int invoiceId;
+    if (row == null) {
+      invoiceId = await finalizeSale(
+        businessId: bizId,
+        number: localNumber,
+        customerId: customerId,
+        customerName: customerName,
+        billingAddress: s('billing_address', 'billingAddress'),
+        customerPhone: s('customer_phone', 'customerPhone'),
+        customerGstin: s('customer_gstin', 'customerGstin'),
+        date: date,
+        dueDate: s('due_date', 'dueDate'),
+        gstType: s('gst_type', 'gstType') ?? 'gst',
+        quote: _quoteFromRemote(data),
+        lines: await _linesFromRemote(db, bizId, items),
+        paymentMode: s('payment_mode', 'paymentMode'),
+        notes: s('notes'),
+        amountPaid: remoteCancelled ? 0 : amountPaid,
+        shipToName: s('ship_to_name'),
+        shipToAddress: s('ship_to_address'),
+        shipToState: s('ship_to_state'),
+        shipToPincode: s('ship_to_pincode'),
+        placeOfSupply: s('place_of_supply'),
+        poNumber: s('po_number'),
+        poDate: s('po_date'),
+        vehicleNumber: s('vehicle_number'),
+        ewayBillNumber: s('eway_bill_number'),
+        lrRrNumber: s('lr_rr_number'),
+        reverseCharge: (_safeInt(data['reverse_charge']) ?? 0) == 1,
+        customFieldsJson: s('custom_fields_json'),
+      );
+      if (remoteCancelled) await cancelInvoice(bizId, invoiceId);
+    } else {
+      invoiceId = row['id'] as int;
+      // Audit trail: this phone's version of the bill is replaced by another device's.
+      await db.insert('audit_log', {
+        'business_id': bizId,
+        'actor': 'cloud_sync',
+        'action': 'CONFLICT_RECONCILE',
+        'entity': 'invoice',
+        'entity_id': invoiceId,
+        'before': jsonEncode(row),
+        'after': jsonEncode(data),
+        'timestamp': timestampNow(),
+      });
+      final localCancelled = (row['status']?.toString().toLowerCase() ?? '') == 'cancelled';
+      if (remoteCancelled) {
+        if (!localCancelled) await cancelInvoice(bizId, invoiceId);
+      } else if (items.isNotEmpty) {
+        await updateSale(
+          businessId: bizId,
+          invoiceId: invoiceId,
+          number: localNumber,
+          customerId: customerId,
+          customerName: customerName,
+          billingAddress: s('billing_address', 'billingAddress'),
+          customerPhone: s('customer_phone', 'customerPhone'),
+          customerGstin: s('customer_gstin', 'customerGstin'),
+          date: date,
+          dueDate: s('due_date', 'dueDate'),
+          gstType: s('gst_type', 'gstType') ?? 'gst',
+          quote: _quoteFromRemote(data),
+          lines: await _linesFromRemote(db, bizId, items),
+          paymentMode: s('payment_mode', 'paymentMode'),
+          notes: s('notes'),
+          amountPaid: amountPaid,
+          shipToName: s('ship_to_name'),
+          shipToAddress: s('ship_to_address'),
+          shipToState: s('ship_to_state'),
+          shipToPincode: s('ship_to_pincode'),
+          placeOfSupply: s('place_of_supply'),
+          poNumber: s('po_number'),
+          poDate: s('po_date'),
+          vehicleNumber: s('vehicle_number'),
+          ewayBillNumber: s('eway_bill_number'),
+          lrRrNumber: s('lr_rr_number'),
+          reverseCharge: (_safeInt(data['reverse_charge']) ?? 0) == 1,
+          customFieldsJson: s('custom_fields_json'),
+        );
+      }
+      // A change without line items (e.g. e-invoice details) only updates the
+      // fields it carries, below; it must never wipe the bill's items.
+    }
+
+    // Bring every remaining column (IRN, e-way bill, charges, status, notes ...)
+    // to the other phone's values; money columns only when the payload has them.
+    final hasTotals = data.containsKey('total');
+    final values = await _remoteColumns(db, 'invoices', data, skip: {
+      'number',
+      if (!hasTotals) ...{'subtotal', 'discount', 'taxable', 'cgst', 'sgst', 'igst', 'cess', 'round_off', 'total', 'amount_paid'},
+      if (remoteCancelled) 'amount_paid',
+    });
+    if (uid != null) values['uid'] = uid;
+    if (values.isNotEmpty) await db.update('invoices', values, where: 'id = ?', whereArgs: [invoiceId]);
+  }
+
+  Future<void> _applyRemotePayment(
+    Database db, int bizId, String? uid, String? aliasOf, String op, Map<String, dynamic> data,
+  ) async {
+    final amount = _safeInt(data['amount']) ?? 0;
+    final date = (data['date'] ?? todayIso()).toString();
+    final type = (data['type'] ?? 'in').toString();
+
+    var row = await _rowByUid(db, 'payments', bizId, uid, aliasOf);
+    if (row == null && _isLegacyUid(uid) && amount > 0) {
+      final rows = await db.query('payments',
+          where: "business_id = ? AND amount = ? AND date = ? AND type = ? AND (uid IS NULL OR uid LIKE 'L-%')"
+              " AND COALESCE(party_name, '') = ?",
+          whereArgs: [bizId, amount, date, type, (data['party_name'] ?? data['partyName'] ?? '').toString()],
+          limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
+    }
+
+    if (op == 'delete') {
+      if (row != null) await deletePayment(bizId, row['id'] as int);
+      return;
+    }
+    if (row != null) {
+      await _adoptUid(db, 'payments', row, uid); // payments are never edited, only added or deleted
+      return;
+    }
+    // Payments made inside a bill, purchase or expense arrive with that record.
+    final reference = (data['reference'] ?? '').toString();
+    if (type == 'expense' || reference == 'initial_sale' || reference == 'initial_purchase') return;
+    if (amount <= 0) return;
+
+    final partyType = (data['party_type'] ?? data['partyType'] ?? 'customer').toString();
+    final partyName = (data['party_name'] ?? data['partyName'])?.toString();
+    final partyId = partyType == 'customer' || partyType == 'supplier'
+        ? await _localParty(db, partyType == 'customer' ? 'customers' : 'suppliers', bizId,
+            data['party_uid'] ?? data['partyUid'], partyName)
+        : null;
+
+    final invoiceIds = <int>[];
+    Future<void> addInvoice(Object? invUid, Object? invNumber) async {
+      var id = await _localIdForUid(db, 'invoices', bizId, invUid);
+      final number = invNumber?.toString().trim() ?? '';
+      if (id == null && number.isNotEmpty) {
+        final rows = await db.query('invoices',
+            columns: ['id'], where: 'business_id = ? AND LOWER(TRIM(number)) = ?', whereArgs: [bizId, number.toLowerCase()], limit: 1);
+        if (rows.isNotEmpty) id = rows.first['id'] as int;
+      }
+      if (id != null && !invoiceIds.contains(id)) invoiceIds.add(id);
+    }
+
+    final allocations = data['allocations'];
+    if (allocations is List && allocations.isNotEmpty) {
+      for (final a in allocations) {
+        if (a is Map) await addInvoice(a['invoice_uid'], a['invoice_number']);
+      }
+    } else {
+      await addInvoice(data['invoice_uid'] ?? data['invoiceUid'], data['invoice_number'] ?? data['invoiceNumber']);
+    }
+
+    final newId = await recordPayment(
+      businessId: bizId,
+      partyType: partyType,
+      amount: amount,
+      date: date,
+      mode: (data['mode'] ?? 'Cash').toString(),
+      invoiceIds: invoiceIds.isEmpty ? null : invoiceIds,
+      partyId: partyId,
+      partyName: partyName,
+    );
+    if (uid != null) await db.update('payments', {'uid': uid}, where: 'id = ?', whereArgs: [newId]);
+  }
+
+  Future<void> _applyRemoteExpense(
+    Database db, int bizId, String? uid, String? aliasOf, String op, Map<String, dynamic> data,
+  ) async {
+    final amount = _safeInt(data['amount']) ?? 0;
+    final date = (data['date'] ?? todayIso()).toString();
+    final category = (data['category'] ?? 'General').toString();
+    var row = await _rowByUid(db, 'expenses', bizId, uid, aliasOf);
+    if (row == null && _isLegacyUid(uid)) {
+      final rows = await db.query('expenses',
+          where: "business_id = ? AND category = ? AND amount = ? AND date = ? AND (uid IS NULL OR uid LIKE 'L-%')",
+          whereArgs: [bizId, category, amount, date],
+          limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
+    }
+    if (op == 'delete') return; // the app has no expense delete
+    if (row != null) {
+      await _adoptUid(db, 'expenses', row, uid);
+      return;
+    }
+    final newId = await recordExpense(
+      businessId: bizId,
+      category: category,
+      amount: amount,
+      mode: (data['mode'] ?? 'Cash').toString(),
+      date: date,
+      description: data['description']?.toString(),
+      vendor: data['vendor']?.toString(),
+    );
+    if (uid != null) await db.update('expenses', {'uid': uid}, where: 'id = ?', whereArgs: [newId]);
+  }
+
+  Future<void> _applyRemotePurchase(
+    Database db, int bizId, String? uid, String? aliasOf, String op, Map<String, dynamic> data,
+  ) async {
+    final date = (data['date'] ?? todayIso()).toString();
+    final vendor = (data['supplier_name'] ?? data['supplierName'] ?? data['vendor'] ?? '').toString();
+    var row = await _rowByUid(db, 'expenses', bizId, uid, aliasOf);
+    if (row == null && _isLegacyUid(uid)) {
+      final amount = _safeInt(data['amount']);
+      final rows = await db.query('expenses',
+          where: "business_id = ? AND category = 'Purchase' AND date = ? AND COALESCE(vendor, '') = ?"
+              " AND (uid IS NULL OR uid LIKE 'L-%')",
+          whereArgs: [bizId, date, vendor],
+          limit: 5);
+      for (final r in rows) {
+        // Same supplier and day is not enough: two purchases may share both.
+        if (amount != null && (r['amount'] as num?)?.toInt() == amount) {
+          row = r;
+          break;
+        }
+      }
+    }
+
+    if (op == 'delete') {
+      if (row != null) await deletePurchase(bizId, row['id'] as int);
+      return;
+    }
+
+    final items = <(int?, String, double, int, int)>[];
+    final rawItems = data['items'];
+    if (rawItems is List) {
+      for (final raw in rawItems) {
+        if (raw is! Map) continue;
+        final it = Map<String, dynamic>.from(raw);
+        final name = (it['name'] ?? 'Item').toString();
+        final productId = await _localIdForUid(db, 'products', bizId, it['product_uid'] ?? it['productUid']) ??
+            await _localIdByName(db, 'products', bizId, name);
+        items.add((
+          productId,
+          name,
+          _safeDouble(it['quantity']) ?? 1.0,
+          _safeInt(it['price']) ?? 0,
+          _safeInt(it['gstRate'] ?? it['gst_rate'] ?? it['tax']) ?? 0,
+        ));
+      }
+    }
+    final supplierId = await _localParty(db, 'suppliers', bizId, data['supplier_uid'] ?? data['supplierUid'], vendor);
+    var number = (data['number'] ?? '').toString().trim();
+    if (number.isEmpty) {
+      final m = RegExp(r'^Purchase (\S+) from').firstMatch((data['description'] ?? '').toString());
+      number = m?.group(1) ?? '';
+    }
+    final notes = data['notes']?.toString();
+    final amountPaid = _safeInt(data['amountPaid'] ?? data['amount_paid']) ?? 0;
+    final mode = (data['mode'] ?? 'Credit').toString();
+
+    if (row != null) {
+      await _adoptUid(db, 'expenses', row, uid);
+      if (items.isEmpty) return; // nothing to rebuild from; keep the local purchase as it is
+      await updatePurchase(
+        purchaseId: row['id'] as int,
+        businessId: bizId,
+        supplierId: supplierId,
+        supplierName: vendor,
+        date: date,
+        items: items,
+        amountPaid: amountPaid,
+        paymentMode: mode,
+        notes: notes,
+        purchaseNumber: number,
+      );
+    } else {
+      final newId = await createPurchase(
+        businessId: bizId,
+        supplierId: supplierId,
+        supplierName: vendor,
+        date: date,
+        items: items,
+        amountPaid: amountPaid,
+        paymentMode: mode,
+        notes: notes,
+        purchaseNumber: number.isEmpty ? null : number,
+        isConvertedFromPO: data['isConvertedFromPO'] == true,
+      );
+      if (uid != null) await db.update('expenses', {'uid': uid}, where: 'id = ?', whereArgs: [newId]);
+    }
+  }
+
+  Future<void> _applyRemoteBusiness(Database db, int bizId, Map<String, dynamic> data) async {
+    final rows = await db.query('businesses', where: 'id = ?', whereArgs: [bizId], limit: 1);
+    if (rows.isEmpty) return;
+    final local = rows.first;
+    final values = await _remoteColumns(db, 'businesses', data, skip: const {
+      'subscription_tier', 'subscription_status', 'subscription_expires_at',
+    });
+    // Device-specific file paths are meaningless on this phone.
+    values.removeWhere((k, _) => k.endsWith('_path'));
+    // Numbering only moves forward, so no phone re-issues a number already used.
+    for (final seq in const ['invoice_sequence', 'quotation_sequence', 'purchase_sequence']) {
+      if (!values.containsKey(seq)) continue;
+      final remote = _safeInt(values[seq]) ?? 0;
+      final mine = _safeInt(local[seq]) ?? 0;
+      values[seq] = remote > mine ? remote : mine;
+    }
+    if (values.isNotEmpty) await db.update('businesses', values, where: 'id = ?', whereArgs: [bizId]);
+  }
+
+  Future<void> _applyRemoteStaff(
+    Database db, int bizId, String? uid, String? aliasOf, String op, Map<String, dynamic> data,
+  ) async {
+    final phone = (data['phone'] ?? '').toString().trim();
+    var row = await _rowByUid(db, 'staff_members', bizId, uid, aliasOf);
+    if (row == null && phone.isNotEmpty) {
+      final rows = await db.query('staff_members', where: 'business_id = ? AND phone = ?', whereArgs: [bizId, phone], limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
+    }
+    if (op == 'delete') {
+      if (row != null) await deleteStaffMember(bizId, row['id'] as int);
+      return;
+    }
+    final values = await _remoteColumns(db, 'staff_members', data);
+    if (row != null) {
+      await _adoptUid(db, 'staff_members', row, uid);
+      if (values.isNotEmpty) await db.update('staff_members', values, where: 'id = ?', whereArgs: [row['id']]);
+    } else {
+      final name = (data['name'] ?? '').toString().trim();
+      if (name.isEmpty || phone.isEmpty) return;
+      await db.insert('staff_members', {
+        'role': 'cashier',
+        'created_at': timestampNow(),
+        ...values,
+        'business_id': bizId,
+        'name': name,
+        'phone': phone,
+        'uid': uid,
+      });
+    }
+  }
+
+  Future<void> _applyRemoteBankAccount(
+    Database db, int bizId, String? uid, String? aliasOf, String op, Map<String, dynamic> data,
+  ) async {
+    if (op == 'delete') return;
+    final accNum = (data['account_number'] ?? data['accountNumber'] ?? '').toString().trim();
+    var row = await _rowByUid(db, 'bank_accounts', bizId, uid, aliasOf);
+    if (row == null && accNum.isNotEmpty) {
+      final rows = await db.query('bank_accounts',
+          where: 'business_id = ? AND account_number = ?', whereArgs: [bizId, accNum], limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
+    }
+    final values = await _remoteColumns(db, 'bank_accounts', data);
+    if (row != null) {
+      await _adoptUid(db, 'bank_accounts', row, uid);
+      if (values.isNotEmpty) await db.update('bank_accounts', values, where: 'id = ?', whereArgs: [row['id']]);
+    } else {
+      final bankName = (data['bank_name'] ?? data['bankName'] ?? 'Bank').toString();
+      final id = await db.insert('bank_accounts', {...values, 'business_id': bizId, 'bank_name': bankName, 'uid': uid});
+      await _syncOpeningBalance(db, bizId, account: 'bank:$id',
+          amount: _safeInt(values['opening_balance']) ?? 0, name: bankName);
+    }
+  }
+
+  Future<void> _applyRemoteCheque(
+    Database db, int bizId, String? uid, String? aliasOf, String op, Map<String, dynamic> data,
+  ) async {
+    if (op == 'delete') return;
+    final chqNum = (data['cheque_number'] ?? data['chequeNumber'] ?? '').toString().trim();
+    var row = await _rowByUid(db, 'cheques', bizId, uid, aliasOf);
+    if (row == null && chqNum.isNotEmpty) {
+      final rows = await db.query('cheques',
+          where: 'business_id = ? AND cheque_number = ?', whereArgs: [bizId, chqNum], limit: 1);
+      if (rows.isNotEmpty) row = rows.first;
+    }
+    final values = await _remoteColumns(db, 'cheques', data);
+    values['bank_account_id'] = await _localIdForUid(db, 'bank_accounts', bizId, data['bank_account_uid'] ?? data['bankAccountUid']);
+    final partyType = (data['party_type'] ?? data['partyType'] ?? '').toString();
+    if (partyType == 'customer' || partyType == 'supplier') {
+      values['party_id'] = await _localParty(db, partyType == 'customer' ? 'customers' : 'suppliers', bizId,
+          data['party_uid'] ?? data['partyUid'], data['party_name'] ?? data['partyName']);
+    }
+    values.removeWhere((k, v) => (k == 'bank_account_id' || k == 'party_id') && v == null);
+    if (row != null) {
+      await _adoptUid(db, 'cheques', row, uid);
+      if (values.isNotEmpty) await db.update('cheques', values, where: 'id = ?', whereArgs: [row['id']]);
+    } else {
+      if (chqNum.isEmpty) return;
+      await db.insert('cheques', {
+        'type': 'in',
+        'date': todayIso(),
+        ...values,
+        'business_id': bizId,
+        'cheque_number': chqNum,
+        'uid': uid,
+      });
+    }
+  }
+
+  /// Keeps a remote change that could not be applied so it is retried later
+  /// instead of being lost.
+  Future<void> parkRemoteChange(Map<String, dynamic> change, String error) async {
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    await db.insert('sync_remote_failures', {
+      'business_id': session.businessId,
+      'entity': change['entity']?.toString(),
+      'entity_uid': change['entityId']?.toString(),
+      'change_json': jsonEncode(change),
+      'error': error.length > 500 ? error.substring(0, 500) : error,
+      'attempts': 1,
+      'created_at': timestampNow(),
+      'last_attempt_at': timestampNow(),
+    });
+  }
+
+  /// Retries parked remote changes (oldest first). Returns how many now applied.
+  /// Entries stay in the table (with their error) after many failed attempts so
+  /// nothing is ever silently dropped.
+  Future<int> retryParkedRemoteChanges({int maxAttempts = 25}) async {
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    final bizId = session.businessId;
+    if (bizId == null) return 0;
+    final rows = await db.query('sync_remote_failures',
+        where: 'business_id = ? AND attempts < ?', whereArgs: [bizId, maxAttempts], orderBy: 'id ASC', limit: 200);
+    var applied = 0;
+    for (final row in rows) {
+      final id = row['id'] as int;
+      try {
+        final change = Map<String, dynamic>.from(jsonDecode(row['change_json'] as String) as Map);
+        await reconcileRemoteChange(change);
+        await db.delete('sync_remote_failures', where: 'id = ?', whereArgs: [id]);
+        applied++;
+      } catch (e) {
+        final msg = e.toString();
+        await db.update('sync_remote_failures', {
+          'attempts': ((row['attempts'] as int?) ?? 1) + 1,
+          'error': msg.length > 500 ? msg.substring(0, 500) : msg,
+          'last_attempt_at': timestampNow(),
+        }, where: 'id = ?', whereArgs: [id]);
+      }
+    }
+    return applied;
   }
 
   static String _qty(double q) =>
@@ -6607,9 +7336,10 @@ class Repository {
 
   Future<void> deleteStaffMember(int businessId, int id) async {
     final db = await _database;
+    final syncInfo = await _deleteSyncInfo(db, 'staff_members', id);
     await db.update('staff_members', {'is_active': 0}, where: 'id = ? AND business_id = ?', whereArgs: [id, businessId]);
     await _audit(businessId, action: 'delete', entity: 'staff', entityId: id);
-    await _enqueueSync(businessId, entity: 'staff', entityId: id, op: 'delete');
+    await _enqueueSync(businessId, entity: 'staff', entityId: id, op: 'delete', uid: syncInfo.$1, payload: syncInfo.$2);
   }
 
   Future<StaffMember?> findStaffByPhone(String phone, {int? businessId}) async {

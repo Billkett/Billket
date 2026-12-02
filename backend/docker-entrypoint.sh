@@ -1,9 +1,10 @@
 #!/bin/sh
 set -e
 
-# Default to local container postgres if DATABASE_URL is not provided in env
+# Require the protected runtime database connection string.
 if [ -z "$DATABASE_URL" ]; then
-  export DATABASE_URL="postgresql://billket_user:billket_secure_password_2026@postgres:5432/billket_db?schema=public"
+  echo "[Billket Cloud] ERROR: DATABASE_URL is required."
+  exit 1
 fi
 
 echo "=========================================================="

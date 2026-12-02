@@ -496,13 +496,9 @@ export async function calculateUpgradeQuote(
       orderBy: { paidAt: 'desc' },
     });
 
+    // Upgrade credit is granted only when a successful payment is recorded.
     if (lastPaidOrder && lastPaidOrder.amount > 0) {
       creditInPaise = lastPaidOrder.amount;
-    } else {
-      const currentPlan = SUBSCRIPTION_PLANS[currentTier];
-      if (currentPlan) {
-        creditInPaise = currentPlan.amountInPaise;
-      }
     }
   }
 
@@ -511,7 +507,8 @@ export async function calculateUpgradeQuote(
     starter: 1,
     silver: 2,
     gold: 3,
-    business_pro: 3,
+    business_pro: 4,
+    pro: 4,
   };
   const currentRank = tierRanks[currentTier] ?? 0;
   const targetRank = tierRanks[targetPlan.tier] ?? 0;
@@ -543,6 +540,223 @@ export async function calculateUpgradeQuote(
  * Guarantees price integrity by deriving amount exclusively from the verified plan catalog
  * and applying server-verified upgrade credit.
  */
+
+function verifyHmacSignature(
+  secret: string,
+  message: string,
+  signature: string
+): boolean {
+  if (!secret || typeof signature !== 'string' ||
+      !/^[a-f0-9]{64}$/i.test(signature)) {
+    return false;
+  }
+
+  const expected = crypto.createHmac('sha256', secret)
+    .update(message)
+    .digest();
+
+  const supplied = Buffer.from(signature, 'hex');
+
+  return supplied.length === expected.length &&
+    crypto.timingSafeEqual(expected, supplied);
+}
+
+async function fetchAndValidateCapturedPayment(
+  paymentId: string,
+  orderId: string,
+  expectedOrder: { amount: number; currency: string }
+) {
+  const payment = await getRazorpayClient().payments.fetch(paymentId);
+
+  if (payment.id !== paymentId || payment.order_id !== orderId) {
+    throw new Error('PAYMENT_ORDER_MISMATCH');
+  }
+
+  if (payment.status !== 'captured' || payment.captured !== true) {
+    throw new Error('PAYMENT_NOT_CAPTURED');
+  }
+
+  if (
+    payment.amount !== expectedOrder.amount ||
+    payment.currency !== expectedOrder.currency
+  ) {
+    throw new Error('PAYMENT_AMOUNT_OR_CURRENCY_MISMATCH');
+  }
+
+  if ((payment.amount_refunded ?? 0) > 0) {
+    throw new Error('PAYMENT_HAS_REFUND');
+  }
+
+  return payment;
+}
+
+async function applyCapturedSubscriptionPayment(params: {
+  order: {
+    id: string;
+    orderId: string;
+    businessId: string;
+    tier: string;
+  };
+  paymentId: string;
+  signature?: string;
+  userId?: string;
+  webhookEvent?: {
+    eventId: string;
+    eventType: string;
+    payloadHash: string;
+    status?: string;
+  };
+}) {
+  const { order, paymentId, signature, userId, webhookEvent } = params;
+  const plan = SUBSCRIPTION_PLANS[order.tier];
+
+  if (!plan) {
+    throw new Error('INVALID_SUBSCRIPTION_TIER');
+  }
+
+  const now = new Date();
+  const expiresAt = new Date(
+    now.getTime() + 365 * 24 * 60 * 60 * 1000
+  );
+
+  return prisma.$transaction(async (tx) => {
+    // Webhook receipt and subscription update commit or roll back together.
+    if (webhookEvent) {
+      await tx.razorpayWebhookEvent.create({
+        data: {
+          eventId: webhookEvent.eventId,
+          eventType: webhookEvent.eventType,
+          payloadHash: webhookEvent.payloadHash,
+          status: webhookEvent.status || 'processed',
+        },
+      });
+    }
+
+    const currentOrder = await tx.subscriptionOrder.findUnique({
+      where: { id: order.id },
+    });
+
+    if (!currentOrder || currentOrder.businessId !== order.businessId) {
+      throw new Error('ORDER_NOT_FOUND');
+    }
+
+    if (currentOrder.status === 'paid') {
+      if (currentOrder.paymentId !== paymentId) {
+        throw new Error('ORDER_ALREADY_PAID_WITH_DIFFERENT_PAYMENT');
+      }
+
+      return {
+        success: true,
+        alreadyProcessed: true,
+        tier: plan.tier,
+        paymentId,
+        orderId: currentOrder.orderId,
+      };
+    }
+
+    if (currentOrder.status !== 'created' || currentOrder.paymentId) {
+      throw new Error('ORDER_NOT_PAYABLE');
+    }
+
+    const paymentAlreadyUsed =
+      await tx.subscriptionOrder.findUnique({
+        where: { paymentId },
+      });
+
+    if (paymentAlreadyUsed) {
+      throw new Error('PAYMENT_ALREADY_USED');
+    }
+
+    const business = await tx.business.findUnique({
+      where: { id: currentOrder.businessId },
+    });
+
+    if (!business) {
+      throw new Error('BUSINESS_NOT_FOUND');
+    }
+
+    // Claim the order only if it is still unpaid.
+    // The database condition prevents concurrent requests from
+    // granting the same order more than once.
+    const claimed = await tx.subscriptionOrder.updateMany({
+      where: {
+        id: currentOrder.id,
+        status: 'created',
+        paymentId: null,
+      },
+      data: {
+        status: 'paid',
+        paymentId,
+        ...(signature ? { signature } : {}),
+        paidAt: now,
+      },
+    });
+
+    if (claimed.count !== 1) {
+      const latestOrder = await tx.subscriptionOrder.findUnique({
+        where: { id: currentOrder.id },
+      });
+
+      if (
+        latestOrder?.status === 'paid' &&
+        latestOrder.paymentId === paymentId
+      ) {
+        return {
+          success: true,
+          alreadyProcessed: true,
+          tier: plan.tier,
+          paymentId,
+          orderId: currentOrder.orderId,
+        };
+      }
+
+      throw new Error('ORDER_STATE_CHANGED');
+    }
+
+    const updatedBusiness = await tx.business.update({
+      where: { id: currentOrder.businessId },
+      data: {
+        subscriptionTier: plan.tier,
+        subscriptionStatus: 'active',
+        subscriptionExpiresAt: expiresAt,
+        maxDevices: plan.limits.staffUsers === -1
+          ? 99
+          : plan.limits.staffUsers,
+      },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        businessId: currentOrder.businessId,
+        actorId: userId || null,
+        action: 'SUBSCRIPTION_UPGRADED',
+        entity: 'SubscriptionOrder',
+        entityId: currentOrder.id,
+        before: JSON.stringify({
+          tier: business.subscriptionTier,
+        }),
+        after: JSON.stringify({
+          tier: plan.tier,
+          paymentId,
+          orderId: currentOrder.orderId,
+          expiresAt: expiresAt.toISOString(),
+        }),
+      },
+    });
+
+    return {
+      success: true,
+      alreadyProcessed: false,
+      tier: updatedBusiness.subscriptionTier,
+      status: updatedBusiness.subscriptionStatus,
+      expiresAt: updatedBusiness.subscriptionExpiresAt?.toISOString(),
+      paymentId,
+      orderId: currentOrder.orderId,
+      planName: plan.name,
+    };
+  });
+}
+
 export async function createSubscriptionOrder(params: {
   businessId: string;
   tier: string;
@@ -559,42 +773,26 @@ export async function createSubscriptionOrder(params: {
     throw new Error('FREE_PLAN_CANNOT_BE_PURCHASED');
   }
 
-  let business = await prisma.business.findUnique({
+  // Never substitute another business when the requested one is missing.
+  const business = await prisma.business.findUnique({
     where: { id: params.businessId },
   });
-
-  if (!business) {
-    if (params.userId) {
-      business = await prisma.business.findFirst({
-        where: { ownerId: params.userId },
-      });
-    }
-    if (!business) {
-      try {
-        business = await prisma.business.create({
-          data: {
-            id: params.businessId,
-            name: 'PricePilot Business',
-            currency: 'INR',
-            subscriptionTier: 'free',
-            ownerId: params.userId || null,
-          },
-        });
-      } catch {
-        business = await prisma.business.findFirst();
-      }
-    }
-  }
 
   if (!business) {
     throw new Error('BUSINESS_NOT_FOUND');
   }
 
-  // Calculate authoritative upgrade quote with credit discount
   const quote = await calculateUpgradeQuote(business.id, plan.tier);
   const payableAmountInPaise = quote.netPayableInPaise;
 
-  const receipt = `rcpt_${business.id.slice(-6)}_${Date.now().toString().slice(-6)}`;
+  if (!Number.isSafeInteger(payableAmountInPaise) ||
+      payableAmountInPaise <= 0) {
+    throw new Error('INVALID_PAYMENT_AMOUNT');
+  }
+
+  // A compact UUID keeps the Razorpay receipt unique and under 40 characters.
+  const receipt = `rcpt_${crypto.randomUUID().replace(/-/g, '')}`;
+
   let rzpOrderId = '';
 
   try {
@@ -616,13 +814,13 @@ export async function createSubscriptionOrder(params: {
         isUpgrade: String(quote.isUpgrade),
       },
     });
+
     rzpOrderId = order.id;
   } catch (err: any) {
-    console.warn('[Razorpay] Orders API fallback or error:', err?.message || err);
-    throw new Error(`RAZORPAY_API_ERROR: ${err?.message || 'Failed to initialize payment order'}`);
+    console.warn('[Razorpay] Order creation failed:', err?.message || err);
+    throw new Error('RAZORPAY_API_ERROR');
   }
 
-  // Persist order in database for non-repudiation and cryptographic audit trail
   await prisma.subscriptionOrder.create({
     data: {
       orderId: rzpOrderId,
@@ -664,10 +862,6 @@ export async function createSubscriptionOrder(params: {
   };
 }
 
-/**
- * Cryptographically verifies Razorpay payment signature using HMAC SHA-256.
- * Atomically updates business tier and sets annual expiration date.
- */
 export async function verifySubscriptionPayment(params: {
   businessId: string;
   orderId: string;
@@ -677,21 +871,14 @@ export async function verifySubscriptionPayment(params: {
 }) {
   const { businessId, orderId, paymentId, signature } = params;
 
-  if (!orderId || !paymentId || !signature) {
+  if (!businessId || !orderId || !paymentId || !signature) {
     throw new Error('MISSING_VERIFICATION_PARAMETERS');
   }
 
-  // Cryptographic HMAC SHA-256 validation
-  const generatedSignature = crypto
-    .createHmac('sha256', config.razorpay.keySecret)
-    .update(`${orderId}|${paymentId}`)
-    .digest('hex');
-
-  if (generatedSignature !== signature) {
-    throw new Error('SIGNATURE_VERIFICATION_FAILED');
+  if (!config.razorpay.keySecret) {
+    throw new Error('PAYMENT_GATEWAY_NOT_CONFIGURED');
   }
 
-  // Look up order record
   const existingOrder = await prisma.subscriptionOrder.findUnique({
     where: { orderId },
   });
@@ -704,158 +891,234 @@ export async function verifySubscriptionPayment(params: {
     throw new Error('BUSINESS_MISMATCH');
   }
 
-  if (existingOrder.status === 'paid') {
-    // Already processed idempotently
-    return {
-      success: true,
-      alreadyProcessed: true,
-      tier: existingOrder.tier,
-      paymentId: existingOrder.paymentId,
-    };
+  if (!verifyHmacSignature(
+    config.razorpay.keySecret,
+    `${orderId}|${paymentId}`,
+    signature
+  )) {
+    throw new Error('SIGNATURE_VERIFICATION_FAILED');
   }
 
-  // Check replay protection for paymentId
-  const existingPayment = await prisma.subscriptionOrder.findUnique({
-    where: { paymentId },
-  });
-  if (existingPayment && existingPayment.id !== existingOrder.id) {
-    throw new Error('PAYMENT_ALREADY_USED');
-  }
-
-  const now = new Date();
-  const currentBusiness = await prisma.business.findUnique({
-    where: { id: businessId },
-  });
-
-  // Validity resets to exactly 1 year (365 days) from the upgrade payment confirmation date
-  const expiresAt = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
-
-  const plan = SUBSCRIPTION_PLANS[existingOrder.tier] || SUBSCRIPTION_PLANS['silver'];
-
-  // Execute atomic state transition in transaction
-  const result = await prisma.$transaction(async (tx) => {
-    // 1. Mark order paid
-    const updatedOrder = await tx.subscriptionOrder.update({
-      where: { id: existingOrder.id },
-      data: {
-        status: 'paid',
-        paymentId,
-        signature,
-        paidAt: now,
-      },
-    });
-
-    // 2. Upgrade business subscription
-    const updatedBusiness = await tx.business.update({
-      where: { id: businessId },
-      data: {
-        subscriptionTier: existingOrder.tier,
-        subscriptionStatus: 'active',
-        subscriptionExpiresAt: expiresAt,
-        maxDevices: plan.limits.staffUsers === -1 ? 99 : plan.limits.staffUsers,
-      },
-    });
-
-    // 3. Record immutable audit log
-    await tx.auditLog.create({
-      data: {
-        businessId,
-        actorId: params.userId || null,
-        action: 'SUBSCRIPTION_UPGRADED',
-        entity: 'SubscriptionOrder',
-        entityId: updatedOrder.id,
-        before: JSON.stringify({ tier: currentBusiness?.subscriptionTier }),
-        after: JSON.stringify({
-          tier: existingOrder.tier,
-          paymentId,
-          orderId,
-          expiresAt: expiresAt.toISOString(),
-        }),
-      },
-    });
-
-    return { updatedOrder, updatedBusiness };
-  });
-
-  return {
-    success: true,
-    tier: result.updatedBusiness.subscriptionTier,
-    status: result.updatedBusiness.subscriptionStatus,
-    expiresAt: result.updatedBusiness.subscriptionExpiresAt?.toISOString(),
+  // Independently verify the payment with Razorpay's servers.
+  await fetchAndValidateCapturedPayment(
     paymentId,
     orderId,
-    planName: plan.name,
-  };
+    {
+      amount: existingOrder.amount,
+      currency: existingOrder.currency,
+    }
+  );
+
+  return applyCapturedSubscriptionPayment({
+    order: existingOrder,
+    paymentId,
+    signature,
+    userId: params.userId,
+  });
 }
 
-/**
- * Verifies and handles webhooks dispatched by Razorpay.
- */
+
+async function recordWebhookEventOnce(params: {
+  eventId: string;
+  eventType: string;
+  payloadHash: string;
+  status: string;
+}) {
+  try {
+    await prisma.razorpayWebhookEvent.create({ data: params });
+    return { duplicate: false };
+  } catch (error: any) {
+    if (error?.code !== 'P2002') throw error;
+
+    const existing = await prisma.razorpayWebhookEvent.findUnique({
+      where: { eventId: params.eventId },
+    });
+
+    if (!existing) throw error;
+
+    if (existing.payloadHash !== params.payloadHash) {
+      throw new Error('WEBHOOK_EVENT_ID_PAYLOAD_MISMATCH');
+    }
+
+    return { duplicate: true };
+  }
+}
+
 export async function handleRazorpayWebhook(params: {
   rawBody: string;
   signature: string;
+  eventId: string;
 }) {
-  const { rawBody, signature } = params;
+  const { rawBody, signature, eventId } = params;
 
-  const expectedSignature = crypto
-    .createHmac('sha256', config.razorpay.webhookSecret)
-    .update(rawBody)
-    .digest('hex');
+  if (!config.razorpay.webhookSecret) {
+    throw new Error('WEBHOOK_SECRET_NOT_CONFIGURED');
+  }
 
-  if (expectedSignature !== signature) {
+  if (!verifyHmacSignature(
+    config.razorpay.webhookSecret,
+    rawBody,
+    signature
+  )) {
     throw new Error('INVALID_WEBHOOK_SIGNATURE');
   }
 
-  const event = JSON.parse(rawBody);
-
-  if (event.event === 'payment.captured' || event.event === 'order.paid') {
-    const payment = event.payload?.payment?.entity;
-    const order = event.payload?.order?.entity;
-    const orderId = order?.id || payment?.order_id;
-    const paymentId = payment?.id;
-
-    if (orderId && paymentId) {
-      const dbOrder = await prisma.subscriptionOrder.findUnique({
-        where: { orderId },
-      });
-
-      if (dbOrder && dbOrder.status !== 'paid') {
-        const now = new Date();
-        // Validity resets to exactly 1 year (365 days) from the upgrade payment confirmation date
-        const expiresAt = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
-
-        await prisma.$transaction(async (tx) => {
-          await tx.subscriptionOrder.update({
-            where: { id: dbOrder.id },
-            data: {
-              status: 'paid',
-              paymentId,
-              paidAt: now,
-            },
-          });
-
-          await tx.business.update({
-            where: { id: dbOrder.businessId },
-            data: {
-              subscriptionTier: dbOrder.tier,
-              subscriptionStatus: 'active',
-              subscriptionExpiresAt: expiresAt,
-            },
-          });
-        });
-      }
-    }
+  if (
+    typeof eventId !== 'string' ||
+    eventId.trim().length === 0 ||
+    eventId.length > 255
+  ) {
+    throw new Error('INVALID_WEBHOOK_EVENT_ID');
   }
 
-  return { received: true };
+  let event: any;
+
+  try {
+    event = JSON.parse(rawBody);
+  } catch {
+    throw new Error('INVALID_WEBHOOK_PAYLOAD');
+  }
+
+  if (!event || typeof event.event !== 'string' || !event.event) {
+    throw new Error('INVALID_WEBHOOK_PAYLOAD');
+  }
+
+  const payloadHash = crypto.createHash('sha256')
+    .update(rawBody)
+    .digest('hex');
+
+  const eventData = {
+    eventId,
+    eventType: event.event,
+    payloadHash,
+  };
+
+  // Avoid repeating work for an event already committed.
+  const existingEvent = await prisma.razorpayWebhookEvent.findUnique({
+    where: { eventId },
+  });
+
+  if (existingEvent) {
+    if (existingEvent.payloadHash !== payloadHash) {
+      throw new Error('WEBHOOK_EVENT_ID_PAYLOAD_MISMATCH');
+    }
+
+    return { received: true, duplicate: true };
+  }
+
+  // Record unrelated events without granting subscriptions.
+  if (
+    event.event !== 'payment.captured' &&
+    event.event !== 'order.paid'
+  ) {
+    const recorded = await recordWebhookEventOnce({
+      ...eventData,
+      status: 'ignored',
+    });
+
+    return {
+      received: true,
+      ignored: true,
+      duplicate: recorded.duplicate,
+    };
+  }
+
+  const payment = event.payload?.payment?.entity;
+  const orderEntity = event.payload?.order?.entity;
+  const orderId = orderEntity?.id || payment?.order_id;
+  const paymentId = payment?.id;
+
+  if (typeof orderId !== 'string' || typeof paymentId !== 'string') {
+    throw new Error('INVALID_PAYMENT_WEBHOOK_PAYLOAD');
+  }
+
+  const dbOrder = await prisma.subscriptionOrder.findUnique({
+    where: { orderId },
+  });
+
+  if (!dbOrder) {
+    const recorded = await recordWebhookEventOnce({
+      ...eventData,
+      status: 'ignored',
+    });
+
+    return {
+      received: true,
+      ignored: true,
+      duplicate: recorded.duplicate,
+    };
+  }
+
+  // Confirm the payment directly with Razorpay before granting access.
+  await fetchAndValidateCapturedPayment(paymentId, orderId, {
+    amount: dbOrder.amount,
+    currency: dbOrder.currency,
+  });
+
+  try {
+    const result = await applyCapturedSubscriptionPayment({
+      order: dbOrder,
+      paymentId,
+      webhookEvent: {
+        ...eventData,
+        status: 'processed',
+      },
+    });
+
+    return {
+      received: true,
+      alreadyProcessed: result.alreadyProcessed,
+      duplicate: false,
+    };
+  } catch (error: any) {
+    // Another worker may have committed this event concurrently.
+    if (error?.code === 'P2002') {
+      const existing = await prisma.razorpayWebhookEvent.findUnique({
+        where: { eventId },
+      });
+
+      if (existing) {
+        if (existing.payloadHash !== payloadHash) {
+          throw new Error('WEBHOOK_EVENT_ID_PAYLOAD_MISMATCH');
+        }
+
+        return { received: true, duplicate: true };
+      }
+    }
+
+    // Never grant a second subscription for another payment.
+    if (
+      error?.message === 'ORDER_ALREADY_PAID_WITH_DIFFERENT_PAYMENT' ||
+      error?.message === 'PAYMENT_ALREADY_USED'
+    ) {
+      console.error(
+        '[Razorpay] Captured payment requires manual review',
+        { orderId, paymentId, eventId, reason: error.message }
+      );
+
+      const recorded = await recordWebhookEventOnce({
+        ...eventData,
+        status: 'manual_review',
+      });
+
+      return {
+        received: true,
+        ignored: true,
+        manualReview: true,
+        duplicate: recorded.duplicate,
+      };
+    }
+
+    throw error;
+  }
 }
 
 /**
  * Returns comprehensive subscription status, active tier capabilities,
  * usage counts, and remaining allowance.
  */
-export async function getBusinessSubscriptionStatus(businessId: string) {
-  const business = await prisma.business.findUnique({
+export async function getBusinessSubscriptionStatus(businessId: string, db: any = prisma) {
+  const business = await db.business.findUnique({
     where: { id: businessId },
   });
 
@@ -889,12 +1152,49 @@ export async function getBusinessSubscriptionStatus(businessId: string) {
 
   const effectivePlan = SUBSCRIPTION_PLANS[effectiveTier] || SUBSCRIPTION_PLANS['free'];
 
-  // Calculate current usage counts
-  const [invoicesCount, customersCount, suppliersCount, productsCount] = await Promise.all([
-    prisma.invoice.count({ where: { businessId } }),
-    prisma.customer.count({ where: { businessId } }),
-    prisma.supplier.count({ where: { businessId } }),
-    prisma.product.count({ where: { businessId } }),
+  // Annual quota window:
+  // - Free plan: calendar year.
+  // - Paid annual plan: the current 365-day subscription period.
+  // Usage uses server-created timestamps, not client-supplied transaction dates.
+  const subscriptionWindowEnd =
+    effectiveTier === 'free'
+      ? new Date(now.getFullYear() + 1, 0, 1)
+      : (business.subscriptionExpiresAt ?? new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000));
+
+  const subscriptionWindowStart =
+    effectiveTier === 'free'
+      ? new Date(now.getFullYear(), 0, 1)
+      : new Date(subscriptionWindowEnd.getTime() - 365 * 24 * 60 * 60 * 1000);
+
+  const annualCreatedAtFilter = {
+    gte: subscriptionWindowStart,
+    lt: subscriptionWindowEnd,
+  };
+
+  const [
+    invoicesCount,
+    purchasesCount,
+    customersCount,
+    suppliersCount,
+    productsCount,
+    businessesCount,
+  ] = await Promise.all([
+    db.invoice.count({
+      where: { businessId, createdAt: annualCreatedAtFilter },
+    }),
+    db.expense.count({
+      where: {
+        businessId,
+        category: 'Purchase',
+        createdAt: annualCreatedAtFilter,
+      },
+    }),
+    db.customer.count({ where: { businessId } }),
+    db.supplier.count({ where: { businessId } }),
+    db.product.count({ where: { businessId } }),
+    business.ownerId
+      ? db.business.count({ where: { ownerId: business.ownerId } })
+      : Promise.resolve(1),
   ]);
 
   const daysRemaining = business.subscriptionExpiresAt
@@ -925,6 +1225,20 @@ export async function getBusinessSubscriptionStatus(businessId: string) {
           effectivePlan.limits.salesInvoicesPerYear !== -1 &&
           invoicesCount >= effectivePlan.limits.salesInvoicesPerYear,
       },
+      purchases: {
+        used: purchasesCount,
+        limit: effectivePlan.limits.purchasesPerYear,
+        exceeded:
+          effectivePlan.limits.purchasesPerYear !== -1 &&
+          purchasesCount >= effectivePlan.limits.purchasesPerYear,
+      },
+      businesses: {
+        used: businessesCount,
+        limit: effectivePlan.limits.companies,
+        exceeded:
+          effectivePlan.limits.companies !== -1 &&
+          businessesCount >= effectivePlan.limits.companies,
+      },
       customers: {
         used: customersCount,
         limit: effectivePlan.limits.customers,
@@ -948,4 +1262,147 @@ export async function getBusinessSubscriptionStatus(businessId: string) {
       },
     },
   };
+}
+
+
+export type SubscriptionQuotaResource =
+  | 'invoices'
+  | 'purchases'
+  | 'customers'
+  | 'suppliers'
+  | 'products'
+  | 'businesses';
+
+export class SubscriptionQuotaExceededError extends Error {
+  readonly code = 'SUBSCRIPTION_LIMIT_REACHED';
+  readonly statusCode = 403;
+
+  constructor(
+    public readonly resource: SubscriptionQuotaResource,
+    public readonly used: number,
+    public readonly limit: number,
+    public readonly tier: string,
+  ) {
+    super(`Your ${tier} plan limit for ${resource} has been reached.`);
+    this.name = 'SubscriptionQuotaExceededError';
+  }
+}
+
+export async function assertBusinessQuotaAvailable(
+  businessId: string,
+  resource: SubscriptionQuotaResource,
+  db: any = prisma,
+): Promise<void> {
+  const status = await getBusinessSubscriptionStatus(businessId, db);
+  const quota = status.usage[resource];
+
+  if (quota.limit !== -1 && quota.used >= quota.limit) {
+    throw new SubscriptionQuotaExceededError(
+      resource,
+      quota.used,
+      quota.limit,
+      status.tier,
+    );
+  }
+}
+
+export async function assertBusinessCreationQuotaAvailable(
+  ownerId: string,
+): Promise<void> {
+  const ownedBusinesses = await prisma.business.findMany({
+    where: { ownerId },
+    select: { id: true },
+    orderBy: { createdAt: 'asc' },
+  });
+
+  // The first business is always allowed on the Free plan.
+  if (ownedBusinesses.length === 0) return;
+
+  await assertBusinessQuotaAvailable(ownedBusinesses[0].id, 'businesses');
+}
+
+
+function isPostgresTestOrProduction(): boolean {
+  const url = process.env.NODE_ENV === 'test'
+    ? process.env.TEST_DATABASE_URL
+    : process.env.DATABASE_URL;
+
+  return Boolean(url && (
+    url.startsWith('postgresql://') ||
+    url.startsWith('postgres://')
+  ));
+}
+
+/**
+ * Serializes quota check + creation for a business.
+ * PostgreSQL row lock is held until the transaction commits.
+ */
+/**
+ * Holds a business row lock while a sync operation checks quota
+ * and materializes its records.
+ */
+export async function withBusinessQuotaLock<T>(
+  businessId: string,
+  operation: (tx: any) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    if (isPostgresTestOrProduction()) {
+      await tx.$queryRaw`
+        SELECT "id" FROM "Business"
+        WHERE "id" = ${businessId}
+        FOR UPDATE
+      `;
+    }
+
+    return operation(tx);
+  });
+}
+
+export async function withBusinessQuotaTransaction<T>(
+  businessId: string,
+  resource: Exclude<SubscriptionQuotaResource, 'businesses'>,
+  operation: (tx: any) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    if (isPostgresTestOrProduction()) {
+      await tx.$queryRaw`
+        SELECT "id" FROM "Business"
+        WHERE "id" = ${businessId}
+        FOR UPDATE
+      `;
+    }
+
+    await assertBusinessQuotaAvailable(businessId, resource, tx);
+    return operation(tx);
+  });
+}
+
+/**
+ * Serializes business creation for one owner.
+ */
+export async function withBusinessCreationQuotaTransaction<T>(
+  ownerId: string,
+  operation: (tx: any) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    if (isPostgresTestOrProduction()) {
+      await tx.$queryRaw`
+        SELECT "id" FROM "User"
+        WHERE "id" = ${ownerId}
+        FOR UPDATE
+      `;
+    }
+
+    const owned = await tx.business.findMany({
+      where: { ownerId },
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (owned.length > 0) {
+      await assertBusinessQuotaAvailable(owned[0].id, 'businesses', tx);
+    }
+
+    return operation(tx);
+  });
 }

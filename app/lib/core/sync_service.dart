@@ -17,12 +17,28 @@ class SyncService {
     return raw;
   }
 
+  /// The record's global uid when it has one. Local ids are only unique on this
+  /// phone, so the server must never use them to identify a record.
+  String _entityKey(SyncRecord record) {
+    final payload = record.payload;
+    if (payload != null && payload.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map) {
+          final uid = decoded['uid'];
+          if (uid is String && uid.isNotEmpty) return uid;
+        }
+      } catch (_) {}
+    }
+    return record.entityId.toString();
+  }
+
   Future<void> push(SyncRecord record, {String? cloudBusinessId}) async {
     final businessId = cloudBusinessId ?? record.businessId?.toString() ?? '1';
     final response = await _client.post('/api/v1/sync/push', {
       'businessId': businessId,
       'entity': record.entity,
-      'entityId': record.entityId.toString(),
+      'entityId': _entityKey(record),
       'op': _normalizeOp(record.op),
       'payload': record.payload,
       'idempotencyKey': record.idempotencyKey,
@@ -51,7 +67,7 @@ class SyncService {
           .map((r) => {
                 'businessId': cloudBusinessId ?? r.businessId?.toString() ?? '1',
                 'entity': r.entity,
-                'entityId': r.entityId.toString(),
+                'entityId': _entityKey(r),
                 'op': _normalizeOp(r.op),
                 'payload': r.payload,
                 'idempotencyKey': r.idempotencyKey,
@@ -92,7 +108,9 @@ class SyncService {
     final data = jsonDecode(response.body) as Map<String, dynamic>;
     return {
       'changes': (data['changes'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? <Map<String, dynamic>>[],
-      'serverTime': data['serverTime'] as String? ?? DateTime.now().toIso8601String(),
+      'serverTime': data['serverTime'] as String?,
+      // Older servers do not send hasMore; a full page then means "maybe more".
+      'hasMore': data['hasMore'] as bool?,
     };
   }
 }

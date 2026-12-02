@@ -276,7 +276,10 @@ export async function updateUserRole(userId: string, role: string, actorId?: str
 
   const updated = await prisma.user.update({
     where: { id: userId },
-    data: { role },
+    data: {
+      role,
+      tokenVersion: { increment: 1 },
+    },
   });
 
   await prisma.auditLog.create({

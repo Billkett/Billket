@@ -1,4 +1,8 @@
 import 'dotenv/config';
+if (process.env.NODE_ENV === 'production' &&
+    (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'dev-secret-change-me')) {
+    throw new Error('FATAL SECURITY ERROR: JWT_SECRET must be explicitly and securely configured in production.');
+}
 export const config = {
     port: Number(process.env.PORT ?? 4000),
     jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-me',
@@ -19,12 +23,12 @@ export const config = {
         webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
     },
     sandbox: {
-        apiKey: process.env.SANDBOX_API_KEY?.trim() || 'key_live_6000130d928043638b3d70dd31d79f6c',
-        apiSecret: process.env.SANDBOX_API_SECRET?.trim() || 'secret_live_a36390af553441d5907967ddb7c14ad8',
+        apiKey: process.env.SANDBOX_API_KEY?.trim() || '',
+        apiSecret: process.env.SANDBOX_API_SECRET?.trim() || '',
         baseUrl: process.env.SANDBOX_BASE_URL?.trim() || 'https://api.sandbox.co.in',
     },
     twoFactor: {
-        apiKey: process.env.TWOFACTOR_API_KEY?.trim() || '26423af7-c270-11f1-af74-0200cd936042',
+        apiKey: process.env.TWOFACTOR_API_KEY?.trim() || '',
         baseUrl: process.env.TWOFACTOR_BASE_URL?.trim() || 'https://2factor.in/API/V1',
     },
 };

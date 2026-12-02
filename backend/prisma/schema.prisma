@@ -14,6 +14,7 @@ model User {
   passwordHash String
   role         String      @default("owner") // owner, admin, manager, salesman, cashier, accountant, ca
   createdAt    DateTime    @default(now())
+  tokenVersion Int         @default(0)
   businesses   Business[]
   auditLogs    AuditLog[]
 }
@@ -100,10 +101,13 @@ model Customer {
   loyaltyPoints    Int               @default(0)
   inactive         Boolean           @default(false)
   createdAt        DateTime          @default(now())
+  syncUid          String?   // device-generated global id used by multi-device sync
   invoices         Invoice[]
   quotations       Quotation[]
   salesOrders      SalesOrder[]
   deliveryChallans DeliveryChallan[]
+
+  @@unique([businessId, syncUid])
 }
 
 model Supplier {
@@ -124,7 +128,10 @@ model Supplier {
   notes          String?
   inactive       Boolean         @default(false)
   createdAt      DateTime        @default(now())
+  syncUid          String?   // device-generated global id used by multi-device sync
   purchaseOrders PurchaseOrder[]
+
+  @@unique([businessId, syncUid])
 }
 
 model Product {
@@ -157,6 +164,7 @@ model Product {
   description         String?
   inactive            Boolean               @default(false)
   createdAt           DateTime              @default(now())
+  syncUid          String?   // device-generated global id used by multi-device sync
   invoiceItems        InvoiceItem[]
   quotationItems      QuotationItem[]
   salesOrderItems     SalesOrderItem[]
@@ -167,6 +175,8 @@ model Product {
   unitConversions     UnitConversion[]
   batches             Batch[]
   serialNumbers       SerialNumber[]
+
+  @@unique([businessId, syncUid])
 }
 
 model Invoice {
@@ -204,10 +214,13 @@ model Invoice {
   ewbValidUntil String?
   isRecurring   Boolean       @default(false)
   createdAt     DateTime      @default(now())
+  syncUid          String?   // device-generated global id used by multi-device sync
   items         InvoiceItem[]
   ledgerEntries LedgerEntry[]
 
   @@unique([businessId, number])
+
+  @@unique([businessId, syncUid])
 }
 
 model InvoiceItem {
@@ -412,6 +425,9 @@ model Payment {
   type          String?  @default("in")
   notes         String?
   createdAt     DateTime @default(now())
+  syncUid          String?   // device-generated global id used by multi-device sync
+
+  @@unique([businessId, syncUid])
 }
 
 model Expense {
@@ -425,6 +441,9 @@ model Expense {
   description String?
   vendor      String?
   createdAt   DateTime @default(now())
+  syncUid          String?   // device-generated global id used by multi-device sync
+
+  @@unique([businessId, syncUid])
 }
 
 model StockMove {
@@ -440,6 +459,9 @@ model StockMove {
   refId      String?
   date       DateTime
   createdAt  DateTime @default(now())
+  syncUid          String?   // device-generated global id used by multi-device sync
+
+  @@unique([businessId, syncUid])
 }
 
 model BankAccount {
@@ -452,6 +474,9 @@ model BankAccount {
   openingBalance Int      @default(0)
   inactive       Boolean  @default(false)
   createdAt      DateTime @default(now())
+  syncUid          String?   // device-generated global id used by multi-device sync
+
+  @@unique([businessId, syncUid])
 }
 
 model UnitConversion {
@@ -558,6 +583,9 @@ model Cheque {
   bounceReason  String?
   notes         String?
   createdAt     DateTime  @default(now())
+  syncUid          String?   // device-generated global id used by multi-device sync
+
+  @@unique([businessId, syncUid])
 }
 
 model SubscriptionOrder {
@@ -575,5 +603,17 @@ model SubscriptionOrder {
   notes          String?
   createdAt      DateTime  @default(now())
   paidAt         DateTime?
+}
+
+model RazorpayWebhookEvent {
+  id          String   @id @default(cuid())
+  eventId     String   @unique
+  eventType   String
+  payloadHash String
+  status      String   @default("processed")
+  receivedAt  DateTime @default(now())
+  processedAt DateTime @default(now())
+
+  @@index([eventType, receivedAt])
 }
 

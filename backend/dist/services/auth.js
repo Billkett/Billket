@@ -35,6 +35,7 @@ export async function registerUser(input) {
         email: user.email,
         role: user.role,
         businessId: business.id,
+        tokenVersion: user.tokenVersion,
     });
     return {
         token,
@@ -84,6 +85,7 @@ export async function loginUser(input) {
         email: user.email,
         role: user.role,
         businessId: business.id,
+        tokenVersion: user.tokenVersion,
     });
     return {
         token,
@@ -102,8 +104,8 @@ export async function loginUser(input) {
     };
 }
 export async function verifyGoogleIdToken(idToken, fallback) {
-    // Test / Mock deterministic bypass for automated test suites and simulation
-    if (idToken.startsWith('mock_') || idToken.startsWith('local_') || config.nodeEnv === 'test') {
+    // Test / Mock deterministic bypass for automated test suites and simulation ONLY in non-production
+    if (config.nodeEnv !== 'production' && (idToken.startsWith('mock_') || idToken.startsWith('local_') || config.nodeEnv === 'test')) {
         const email = fallback?.email || 'mock.google.user@example.com';
         const name = fallback?.name || (email ? email.split('@')[0] : 'Mock Google User');
         return {
@@ -112,6 +114,9 @@ export async function verifyGoogleIdToken(idToken, fallback) {
             avatarUrl: fallback?.avatarUrl,
             googleId: idToken.slice(0, 32),
         };
+    }
+    if (config.nodeEnv === 'production' && (idToken.startsWith('mock_') || idToken.startsWith('local_'))) {
+        throw new Error('MOCK_TOKENS_PROHIBITED_IN_PRODUCTION');
     }
     // Cryptographically verify the Google ID token via Google's OAuth2 tokeninfo endpoint
     const url = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`;
@@ -198,6 +203,7 @@ export async function googleAuth(input) {
         email: user.email,
         role: user.role,
         businessId: business.id,
+        tokenVersion: user.tokenVersion,
     });
     return {
         token,
@@ -310,6 +316,7 @@ export async function phoneAuth(input) {
         email: user.email,
         role: user.role,
         businessId: business.id,
+        tokenVersion: user.tokenVersion,
     });
     return {
         token,

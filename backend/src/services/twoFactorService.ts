@@ -206,7 +206,25 @@ export class TwoFactorService {
     }
 
     const session = this.sessions.get(phone);
-    const sessionId = explicitSessionId || session?.sessionId;
+
+    // Security: only verify against an OTP this server sent and is still
+    // tracking. Without this, once a session was deleted (5 wrong attempts,
+    // expiry or restart) a caller could keep guessing with the sessionId the
+    // /otp endpoint returned, bypassing the 5-attempt limit.
+    if (!session) {
+      return {
+        success: false,
+        message: 'No active OTP session found. Please request a new OTP.',
+      };
+    }
+    if (explicitSessionId && explicitSessionId !== session.sessionId) {
+      session.attempts = (session.attempts || 0) + 1;
+      return {
+        success: false,
+        message: 'This OTP request is no longer valid. Please request a new OTP.',
+      };
+    }
+    const sessionId = session.sessionId;
 
     if (!sessionId) {
       return {

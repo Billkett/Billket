@@ -79,3 +79,15 @@ app/android/key.properties
 scratch/
 .system_generated/
 *.log
+
+# Local secret copies and pre-change safety backups (never commit)
+backend/.envu
+*.envu
+credential-config-backup-*/
+backend/session-revocation-backup-*/
+*.pre-*-2026*
+*.damaged-*
+docker-compose.yml.backup*
+docker-compose.yml.before-*
+docker-compose.yml.pre-*
+backend/scripts/*.backup.*

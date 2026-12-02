@@ -33,6 +33,10 @@ class SyncEngine extends ChangeNotifier {
   int lastPulledCount = 0;
   Timer? _autoSyncTimer;
 
+  /// Increments whenever changes from other devices were applied, so open
+  /// screens can reload instead of showing stale data.
+  final ValueNotifier<int> remoteDataVersion = ValueNotifier<int>(0);
+
   bool get isAuthError =>
       lastError != null &&
       (lastError!.toLowerCase().contains('expired') ||
@@ -240,36 +244,55 @@ class SyncEngine extends ChangeNotifier {
       final pullBizId = (cloudBizId != null && cloudBizId.isNotEmpty) ? cloudBizId : session.businessId?.toString();
       if (pullBizId != null) {
         final prefs = await SharedPreferences.getInstance();
-        var currentSince = prefs.getString(_kLastSyncTimeKey);
+        final businessCursorKey = '$_kLastSyncTimeKey.$pullBizId';
+        var currentSince = prefs.getString(businessCursorKey);
 
-        while (true) {
-          final pullResult = await _service.pull(pullBizId, since: currentSince, limit: 100);
-          final changes = pullResult['changes'] as List<Map<String, dynamic>>;
-          if (changes.isEmpty) {
-            final serverTime = pullResult['serverTime'] as String?;
-            if (serverTime != null) {
-              await prefs.setString(_kLastSyncTimeKey, serverTime);
-            }
-            break;
+        // Migrate the previous global cursor once, binding it to the business
+        // that was active when this app version first performs a sync.
+        const legacyCursorBusinessKey = 'sync.last_server_time.business_id';
+        if (currentSince == null && prefs.getString(legacyCursorBusinessKey) == null) {
+          final legacyCursor = prefs.getString(_kLastSyncTimeKey);
+          if (legacyCursor != null && legacyCursor.isNotEmpty) {
+            currentSince = legacyCursor;
+            await prefs.setString(businessCursorKey, legacyCursor);
+            await prefs.setString(legacyCursorBusinessKey, pullBizId);
           }
+        }
+
+        // Changes that could not be applied on an earlier run are retried first.
+        pulledCount += await Repository.instance.retryParkedRemoteChanges();
+
+        const pageSize = 100;
+        for (var page = 0; page < 1000; page++) {
+          final pullResult = await _service.pull(pullBizId, since: currentSince, limit: pageSize);
+          final changes = pullResult['changes'] as List<Map<String, dynamic>>;
 
           for (final change in changes) {
-            await Repository.instance.reconcileRemoteChange(change);
-            pulledCount++;
+            try {
+              await Repository.instance.reconcileRemoteChange(change);
+              pulledCount++;
+            } catch (e) {
+              // One bad change must neither block every later change (the cursor
+              // could never move past it) nor be lost: keep it and retry later.
+              await Repository.instance.parkRemoteChange(change, e.toString());
+            }
           }
 
           final serverTime = pullResult['serverTime'] as String?;
+          final cursorMoved = serverTime != null && serverTime != currentSince;
           if (serverTime != null) {
-            await prefs.setString(_kLastSyncTimeKey, serverTime);
+            await prefs.setString(businessCursorKey, serverTime);
             currentSince = serverTime;
           }
 
-          if (changes.length < 100) break;
+          final hasMore = (pullResult['hasMore'] as bool?) ?? changes.length >= pageSize;
+          if (!hasMore || !cursorMoved) break;
         }
       }
 
       lastPushedCount = pushedCount;
       lastPulledCount = pulledCount;
+      if (pulledCount > 0) remoteDataVersion.value++;
       if (pushedCount == 0 && pulledCount == 0) {
         lastSyncResultSummary = 'Up to date';
       } else if (pushedCount > 0 && pulledCount > 0) {

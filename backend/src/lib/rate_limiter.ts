@@ -64,3 +64,36 @@ export class LoginRateLimiter {
 }
 
 export const adminLoginLimiter = new LoginRateLimiter();
+
+/**
+ * Real client address for rate limiting.
+ *
+ * The API port is bound to 127.0.0.1 and only nginx can reach it. nginx sets
+ * X-Real-IP to the TCP peer address ($remote_addr), which a client cannot
+ * forge. X-Forwarded-For is NOT used: nginx appends to whatever the client
+ * sent, so its first entry is attacker-controlled.
+ */
+export function clientIp(request: { headers: Record<string, unknown>; socket?: { remoteAddress?: string } }): string {
+  const realIp = request.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) return realIp.trim();
+  return request.socket?.remoteAddress || 'unknown';
+}
+
+// Limits are per client IP and generous on purpose: many Indian mobile users
+// share one carrier IP (CGNAT), so only clearly abusive volumes are blocked.
+/** Failed email/password logins: 20 per 15 min, then 15 min lockout. */
+export const userLoginLimiter = new LoginRateLimiter({ maxAttempts: 20 });
+/** OTP SMS sends (each one costs SMS credit): 20 per hour per IP. */
+export const otpSendLimiter = new LoginRateLimiter({
+  maxAttempts: 20,
+  windowMs: 60 * 60 * 1000,
+  lockoutMs: 60 * 60 * 1000,
+});
+/** Wrong OTP entries: 20 per 15 min per IP, then 15 min lockout. */
+export const otpVerifyLimiter = new LoginRateLimiter({ maxAttempts: 20 });
+/** New account registrations: 20 per hour per IP. */
+export const registerLimiter = new LoginRateLimiter({
+  maxAttempts: 20,
+  windowMs: 60 * 60 * 1000,
+  lockoutMs: 60 * 60 * 1000,
+});

@@ -496,15 +496,9 @@ test('Sync Engine: Quotations, Orders, Challans, Returns, Purchases with items a
     url: '/api/v1/auth/register',
     payload: { name: 'Ext Sync User', email, password: 'password123', businessName: 'Ext Sync Enterprise' },
   });
-  const { token, user } = regRes.json() as any;
-
-  const bizRes = await app.inject({
-    method: 'POST',
-    url: '/api/v1/businesses',
-    headers: { authorization: `Bearer ${token}` },
-    payload: { name: 'Ext Sync Enterprise' },
-  });
-  const business = bizRes.json() as any;
+  assert.equal(regRes.statusCode, 201);
+  const { token, business } = regRes.json() as any;
+  assert.ok(business?.id, 'Registration should provision the initial business');
   const authHeaders = {
     authorization: `Bearer ${token}`,
     'x-business-id': business.id,

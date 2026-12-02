@@ -50,9 +50,21 @@ class _AppShellState extends State<AppShell> {
     Icons.more_horiz_rounded,
   ];
 
+  /// Changes from another phone were applied: reload the visible tab.
+  void _onRemoteData() {
+    if (mounted) setState(() => _dataVersion++);
+  }
+
+  @override
+  void dispose() {
+    SyncEngine.instance.remoteDataVersion.removeListener(_onRemoteData);
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
+    SyncEngine.instance.remoteDataVersion.addListener(_onRemoteData);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SyncEngine.instance.refreshPending();
       final session = context.read<Session>();

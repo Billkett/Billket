@@ -4,6 +4,36 @@ import crypto from 'node:crypto';
 import { app } from '../src/server.js';
 import { prisma } from '../src/services/db.js';
 import { config } from '../src/config.js';
+import Razorpay from 'razorpay';
+
+// Payment verification now re-fetches the payment from Razorpay's servers.
+// Tests must never call the real gateway, so payments.fetch answers from a
+// local table of "captured" payments keyed by payment id.
+const mockPayments = new Map<string, any>();
+function mockCapturedPayment(paymentId: string, orderId: string, amount: number) {
+  mockPayments.set(paymentId, {
+    id: paymentId,
+    entity: 'payment',
+    order_id: orderId,
+    amount,
+    currency: 'INR',
+    status: 'captured',
+    captured: true,
+    amount_refunded: 0,
+  });
+}
+const originalAddResources = (Razorpay as any).prototype.addResources;
+(Razorpay as any).prototype.addResources = function (this: any, ...args: any[]) {
+  originalAddResources.apply(this, args);
+  this.payments = {
+    ...this.payments,
+    fetch: async (paymentId: string) => {
+      const payment = mockPayments.get(paymentId);
+      if (!payment) throw new Error('MOCK_PAYMENT_NOT_FOUND');
+      return { ...payment };
+    },
+  };
+};
 
 test('Subscription & Razorpay Engine Suite', async (t) => {
   const testEmail = `sub-test-${Date.now()}@example.com`;
@@ -153,6 +183,7 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
       .update(`${validOrderId}|${validPaymentId}`)
       .digest('hex');
 
+    mockCapturedPayment(validPaymentId, validOrderId, 299900);
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/subscription/verify-payment',
@@ -202,6 +233,7 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
       .update(`${secondOrderId}|${reusedPaymentId}`)
       .digest('hex');
 
+    mockCapturedPayment(reusedPaymentId, secondOrderId, 57900);
     const res1 = await app.inject({
       method: 'POST',
       url: '/api/v1/subscription/verify-payment',
@@ -247,7 +279,12 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
 
     assert.equal(res2.statusCode, 400);
     const body2 = JSON.parse(res2.body);
-    assert.ok(body2.error.includes('PAYMENT_ALREADY_USED'));
+    // Razorpay reports the payment's real order, so the reuse is refused either
+    // as an order mismatch or as an already-used payment.
+    assert.ok(
+      body2.error.includes('PAYMENT_ALREADY_USED') || body2.error.includes('PAYMENT_ORDER_MISMATCH'),
+      body2.error,
+    );
   });
 
   await t.test('Upgrade Quote: Starter -> Silver credits 579, payable is 920', async () => {
@@ -368,6 +405,7 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
       .update(`${upgradeOrderId}|${upgradePayId}`)
       .digest('hex');
 
+    mockCapturedPayment(upgradePayId, upgradeOrderId, 150000);
     const beforePayment = Date.now();
     const res = await app.inject({
       method: 'POST',

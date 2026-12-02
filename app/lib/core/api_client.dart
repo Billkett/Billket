@@ -31,6 +31,29 @@ class ApiClient {
 
   String get baseUrl => _baseUrl;
 
+  /// Server addresses that earlier app builds used as their built-in default
+  /// (plain HTTP). Phones saved these, so a new build with an HTTPS default
+  /// must move them over; otherwise they would stay on unencrypted HTTP.
+  static const Set<String> legacyDefaultBaseUrls = {
+    'http://43.204.237.49',
+    'http://43.204.237.49:80',
+    'http://43.204.237.49:4000',
+  };
+
+  /// Returns the address to use for a saved [saved] URL. A saved legacy
+  /// built-in default is replaced by [builtInDefault] when that is HTTPS;
+  /// any address the user typed themselves is kept unchanged.
+  static String upgradeSavedBaseUrl(String saved, String builtInDefault) {
+    final clean = _sanitizeUrl(saved);
+    final target = _sanitizeUrl(builtInDefault);
+    if (legacyDefaultBaseUrls.contains(clean) &&
+        target.startsWith('https://') &&
+        clean != target) {
+      return target;
+    }
+    return clean;
+  }
+
   static String _sanitizeUrl(String url) {
     final trimmed = url.trim();
     return trimmed.replaceAll(RegExp(r'/+$'), '');
@@ -46,7 +69,10 @@ class ApiClient {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getString(_kBaseUrlKey);
       if (saved != null && saved.trim().isNotEmpty) {
-        final clean = _sanitizeUrl(saved);
+        final clean = upgradeSavedBaseUrl(saved, defaultBaseUrl);
+        if (clean != _sanitizeUrl(saved)) {
+          await prefs.setString(_kBaseUrlKey, clean);
+        }
         _baseUrl = clean;
         _cachedBaseUrl = clean;
       }

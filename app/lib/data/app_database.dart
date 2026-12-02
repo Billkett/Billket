@@ -9,6 +9,20 @@ class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
 
+  /// Tables whose rows are synced between devices and carry a global `uid`.
+  static const List<String> syncUidTables = [
+    'customers',
+    'suppliers',
+    'products',
+    'invoices',
+    'payments',
+    'expenses',
+    'stock_moves',
+    'cheques',
+    'bank_accounts',
+    'staff_members',
+  ];
+
   Database? _db;
   bool get _supportsSqlite =>
       !kIsWeb &&
@@ -64,6 +78,56 @@ class AppDatabase {
       if (!exists) {
         await db.execute('ALTER TABLE $table ADD COLUMN $column $typeDefinition;');
       }
+    } catch (_) {}
+  }
+
+  static final Expando<Future<void>> _syncSchemaReady = Expando<Future<void>>();
+
+  /// Adds the multi-device sync columns/tables if missing. Idempotent and cached per
+  /// database handle, so sync code can call it before every use regardless of how the
+  /// database was opened.
+  static Future<void> ensureSyncSchema(Database db) {
+    return _syncSchemaReady[db] ??= _createSyncSchema(db);
+  }
+
+  static Future<void> _createSyncSchema(Database db) async {
+    // Multi-device sync: every synced row gets a device-generated global id. Local
+    // integer ids clash across phones (both phones have an invoice #5), so sync
+    // matches records by uid. Existing rows keep NULL and receive a uid lazily the
+    // first time they are synced. Additive only — no existing data is touched.
+    for (final table in syncUidTables) {
+      await _addColumnIfNotExists(db, table, 'uid', 'TEXT');
+      try {
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_${table}_uid ON $table (uid);');
+      } catch (_) {}
+    }
+    // Remember which rows existed before uids were introduced. Their uids get an
+    // `L-` prefix so the server and other phones know they may hold the same record
+    // under a different uid and can still match it by number / name.
+    try {
+      await db.execute(
+          'CREATE TABLE IF NOT EXISTS sync_meta (key TEXT PRIMARY KEY, value TEXT)');
+      for (final table in syncUidTables) {
+        await db.execute(
+            "INSERT OR IGNORE INTO sync_meta (key, value) SELECT 'legacy_max_id.$table', CAST(COALESCE(MAX(id), 0) AS TEXT) FROM $table");
+      }
+    } catch (_) {}
+    // Remote changes that could not be applied are parked here and retried, instead
+    // of blocking every later change or being silently skipped.
+    try {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS sync_remote_failures (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          business_id INTEGER,
+          entity TEXT,
+          entity_uid TEXT,
+          change_json TEXT NOT NULL,
+          error TEXT,
+          attempts INTEGER DEFAULT 1,
+          created_at TEXT NOT NULL,
+          last_attempt_at TEXT
+        );
+      ''');
     } catch (_) {}
   }
 
@@ -295,6 +359,8 @@ class AppDatabase {
     await _addColumnIfNotExists(db, 'purchase_items', 'taxable', 'INTEGER DEFAULT 0');
     await _addColumnIfNotExists(db, 'purchase_items', 'discount', 'INTEGER DEFAULT 0');
     await _addColumnIfNotExists(db, 'purchase_items', 'hsn', 'TEXT');
+
+    await ensureSyncSchema(db);
 
     try {
       await db.execute('''

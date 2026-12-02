@@ -7,7 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
-    "test": "NODE_ENV=test node --import tsx test/server.test.ts test/admin.test.ts test/subscription.test.ts test/sandbox.test.ts test/playstore.test.ts",
+    "test": "NODE_ENV=test node --import tsx test/server.test.ts test/admin.test.ts test/subscription.test.ts test/sandbox.test.ts test/playstore.test.ts test/payment-hardening.test.ts test/sync-multidevice.test.ts test/security-hardening.test.ts",
     "db:postgres": "node scripts/prepare-db.js postgresql && prisma generate",
     "db:sqlite": "node scripts/prepare-db.js sqlite && prisma generate",
     "db:push": "prisma db push",
@@ -21,9 +21,10 @@
     "bcryptjs": "^2.4.3",
     "dotenv": "^16.4.5",
     "fastify": "^5.0.0",
+    "fastify-raw-body": "6.0.1",
     "jsonwebtoken": "^9.0.2",
     "razorpay": "^2.9.8",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.1",

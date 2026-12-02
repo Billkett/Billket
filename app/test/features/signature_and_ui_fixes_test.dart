@@ -12,7 +12,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Issue 1: Toast Notification Duration & Dismissibility', () {
-    testWidgets('showAppMessage appears and auto-dismisses in 1000ms', (tester) async {
+    testWidgets('showAppMessage appears and auto-dismisses after the default 3500ms', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -40,8 +40,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('Test Toast Notification'), findsOneWidget);
 
-      // Advance beyond 1000ms - toast dismissed
-      await tester.pump(const Duration(milliseconds: 550));
+      // Still visible just before the default 3500ms (set in commit 14ae157)
+      await tester.pump(const Duration(milliseconds: 2900));
+      expect(find.text('Test Toast Notification'), findsOneWidget);
+
+      // Advance beyond 3500ms - toast dismissed
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
       expect(find.text('Test Toast Notification'), findsNothing);
     });
 

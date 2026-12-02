@@ -18,6 +18,11 @@ set -euo pipefail
 
 DOMAIN="${1:-_}"
 EMAIL="${2:-}"
+# Keep plain HTTP working by default. App versions already on customers'
+# phones call http://<EC2 IP> and do not follow redirects for POST, so forcing
+# a redirect would stop their sync. Only set FORCE_HTTPS_REDIRECT=1 once every
+# active phone runs an app build that uses https://.
+FORCE_HTTPS_REDIRECT="${FORCE_HTTPS_REDIRECT:-0}"
 
 echo "=========================================================="
 echo "  🔒 Billket Cloud - Nginx & SSL Automation Setup        "
@@ -54,7 +59,8 @@ systemctl enable nginx
 # 4. Issue Let's Encrypt SSL certificate if domain is provided and not '_'
 if [ "$DOMAIN" != "_" ] && [ -n "$EMAIL" ]; then
   echo "[4/4] Obtaining free SSL certificate from Let's Encrypt for ${DOMAIN}..."
-  certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect
+  if [ "$FORCE_HTTPS_REDIRECT" = "1" ]; then REDIRECT_FLAG="--redirect"; else REDIRECT_FLAG="--no-redirect"; fi
+  certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos -m "$EMAIL" "$REDIRECT_FLAG"
   systemctl reload nginx
   echo "✅ HTTPS SSL certificate successfully installed and activated for ${DOMAIN}!"
 else
