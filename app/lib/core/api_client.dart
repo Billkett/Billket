@@ -7,7 +7,7 @@ import 'auth_service.dart';
 class ApiClient {
   static const String defaultBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://43.204.237.49',
+    defaultValue: 'http://13.234.99.66',
   );
 
   static final ApiClient instance = ApiClient();
@@ -31,9 +31,10 @@ class ApiClient {
 
   String get baseUrl => _baseUrl;
 
-  /// Server addresses that earlier app builds used as their built-in default
-  /// (plain HTTP). Phones saved these, so a new build with an HTTPS default
-  /// must move them over; otherwise they would stay on unencrypted HTTP.
+  /// Server addresses that earlier app builds used as their built-in default.
+  /// 43.204.237.49 stopped working on 2026-12-02 when the EC2 instance was
+  /// restarted and got a new public IP. Phones saved these, so a new build
+  /// must move them to its own default or they could never reconnect.
   static const Set<String> legacyDefaultBaseUrls = {
     'http://43.204.237.49',
     'http://43.204.237.49:80',
@@ -41,13 +42,14 @@ class ApiClient {
   };
 
   /// Returns the address to use for a saved [saved] URL. A saved legacy
-  /// built-in default is replaced by [builtInDefault] when that is HTTPS;
-  /// any address the user typed themselves is kept unchanged.
+  /// built-in default is replaced by this build's [builtInDefault]; any
+  /// address the user typed themselves is kept unchanged.
   static String upgradeSavedBaseUrl(String saved, String builtInDefault) {
     final clean = _sanitizeUrl(saved);
     final target = _sanitizeUrl(builtInDefault);
     if (legacyDefaultBaseUrls.contains(clean) &&
-        target.startsWith('https://') &&
+        target.isNotEmpty &&
+        !legacyDefaultBaseUrls.contains(target) &&
         clean != target) {
       return target;
     }
@@ -104,7 +106,10 @@ class ApiClient {
 
   bool _isRefreshing = false;
   void Function(String newToken)? onTokenRefreshed;
-  void Function()? onAuthExpired;
+  /// Called (once per rejection) when the server definitively refuses the
+  /// saved login, e.g. after the signing secret changed. Shared by every
+  /// ApiClient instance (the sync engine uses its own instance).
+  static void Function()? onAuthExpired;
 
   Future<String?> refreshToken() async {
     if (_isRefreshing) return null;
@@ -139,7 +144,7 @@ class ApiClient {
           return newToken;
         }
       } else if (res.statusCode == 401) {
-        onAuthExpired?.call();
+        ApiClient.onAuthExpired?.call();
       }
     } catch (_) {} finally {
       _isRefreshing = false;

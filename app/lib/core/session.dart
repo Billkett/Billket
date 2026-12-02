@@ -221,6 +221,17 @@ class Session extends ChangeNotifier {
       notifyListeners();
     };
 
+    // The server permanently rejected the saved login (for example after its
+    // signing secret changed). Without this the app stayed "signed in" while
+    // every sync failed silently. Sign out the same way the Logout button
+    // does, which shows the login screen. Local bills and the pending sync
+    // queue are kept on the phone and upload after the user signs in again.
+    ApiClient.onAuthExpired = () {
+      if (_handlingAuthExpired || token == null || token!.isEmpty) return;
+      _handlingAuthExpired = true;
+      logout().whenComplete(() => _handlingAuthExpired = false);
+    };
+
     if (flagSecureEnabled) {
       SecurityService.instance.setFlagSecure(true);
     }
@@ -390,6 +401,8 @@ class Session extends ChangeNotifier {
     _locked = hasPin;
     notifyListeners();
   }
+
+  bool _handlingAuthExpired = false;
 
   Future<void> logout() async {
     _prefs ??= await SharedPreferences.getInstance();
