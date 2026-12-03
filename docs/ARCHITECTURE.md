@@ -73,7 +73,7 @@ flowchart LR
     Repo --> Queue[sync_queue]
     Queue --> Engine[SyncEngine]
   end
-  Engine -- "HTTPS JSON (JWT)" --> Nginx[nginx]
+  Engine -- "HTTP JSON + JWT (HTTPS once a domain is added)" --> Nginx[nginx]
   Nginx --> API[Fastify API · TypeScript]
   API --> PG[(PostgreSQL 16)]
   API --> RZP[Razorpay]
