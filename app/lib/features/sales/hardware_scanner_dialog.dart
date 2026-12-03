@@ -7,13 +7,24 @@ import '../../core/session.dart';
 import '../../data/repositories.dart';
 import '../../theme/stitch_theme.dart';
 import '../inventory/product_form.dart';
+import '../subscription/plan_gate.dart';
+import '../../core/subscription_service.dart';
 
 /// Interactive diagnostic sheet allowing merchants to verify and test
 /// their wired USB or wireless Bluetooth physical barcode scanners.
 class HardwareScannerDialog extends StatefulWidget {
   const HardwareScannerDialog({super.key});
 
-  static Future<void> show(BuildContext context) {
+  static Future<void> show(BuildContext context) async {
+    // Checked here, so every scanner button in the app respects the plan.
+    if (!checkPlanOrShowPaywall(
+      context,
+      allowed: SubscriptionService.instance.canAccessBarcode,
+      featureName: 'POS Hardware & Scanners',
+      description: 'USB and Bluetooth barcode scanners are available on Silver and higher plans.',
+    )) {
+      return;
+    }
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,

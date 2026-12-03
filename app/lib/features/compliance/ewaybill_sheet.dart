@@ -93,6 +93,12 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
       return;
     }
 
+    final missing = ComplianceService.validateForEWayBill(widget.business, widget.invoice, customer: widget.customer);
+    if (missing != null) {
+      showAppMessage(context, missing, error: true);
+      return;
+    }
+
     final vehicle = _vehicleCtrl.text.trim().toUpperCase().replaceAll(' ', '');
     if (vehicle.isEmpty) {
       showAppMessage(context, 'Vehicle number is required (e.g. KA01AB1234)', error: true);
@@ -140,7 +146,7 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
             },
           );
         } else {
-          showAppMessage(context, 'E-Way Bill error: $e', error: true);
+          showAppMessage(context, e is StateError ? e.message : 'E-Way Bill error: $e', error: true);
         }
       }
     } finally {

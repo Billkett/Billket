@@ -1,3 +1,4 @@
+import 'staff_permissions.dart';
 import 'dart:convert';
 import 'money.dart';
 import 'session.dart';
@@ -2641,6 +2642,8 @@ class StaffMember {
     this.pin,
     this.isActive = true,
     String? createdAt,
+    this.permissions,
+    this.roleTitle,
   }) : createdAt = createdAt ?? DateTime.now().toIso8601String();
 
   final int? id;
@@ -2653,6 +2656,19 @@ class StaffMember {
   bool isActive;
   String createdAt;
 
+  /// Permission keys chosen by the owner; null = the role's defaults.
+  List<String>? permissions;
+
+  /// Name of a custom role, e.g. "Billing Clerk".
+  String? roleTitle;
+
+  /// What this staff member may do.
+  Set<StaffPermission> get effectivePermissions =>
+      permissions == null ? defaultPermissionsFor(role) : parsePermissionKeys(permissions!);
+
+  String get roleDisplayName =>
+      role == UserRole.custom && (roleTitle?.trim().isNotEmpty ?? false) ? roleTitle!.trim() : role.label;
+
   Map<String, Object?> toMap() => {
         'id': id,
         'business_id': businessId,
@@ -2663,7 +2679,19 @@ class StaffMember {
         'pin': pin,
         'is_active': isActive ? 1 : 0,
         'created_at': createdAt,
+        'permissions': permissions == null ? null : jsonEncode(permissions),
+        'role_title': roleTitle,
       };
+
+  static List<String>? _decodePermissions(Object? raw) {
+    if (raw == null) return null;
+    try {
+      final v = raw is String ? (raw.isEmpty ? null : jsonDecode(raw)) : raw;
+      return v is List ? v.map((e) => e.toString()).toList() : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static StaffMember fromMap(Map<String, Object?> map) => StaffMember(
         id: map['id'] as int?,
@@ -2675,6 +2703,8 @@ class StaffMember {
         pin: map['pin'] as String?,
         isActive: (map['is_active'] as int? ?? 1) == 1,
         createdAt: map['created_at'] as String? ?? '',
+        permissions: _decodePermissions(map['permissions']),
+        roleTitle: map['role_title'] as String?,
       );
 
   StaffMember copyWith({
@@ -2687,6 +2717,8 @@ class StaffMember {
     String? pin,
     bool? isActive,
     String? createdAt,
+    List<String>? permissions,
+    String? roleTitle,
   }) =>
       StaffMember(
         id: id ?? this.id,
@@ -2698,6 +2730,8 @@ class StaffMember {
         pin: pin ?? this.pin,
         isActive: isActive ?? this.isActive,
         createdAt: createdAt ?? this.createdAt,
+        permissions: permissions ?? this.permissions,
+        roleTitle: roleTitle ?? this.roleTitle,
       );
 }
 

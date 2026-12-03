@@ -112,7 +112,7 @@ class _EInvoiceDetailsSheetState extends State<EInvoiceDetailsSheet> {
             },
           );
         } else {
-          showAppMessage(context, 'E-Invoice generation error: $e', error: true);
+          showAppMessage(context, e is StateError ? e.message : 'E-Invoice generation error: $e', error: true);
         }
       }
     } finally {

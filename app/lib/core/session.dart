@@ -5,6 +5,7 @@ import '../data/app_database.dart';
 import 'api_client.dart';
 import 'auth_service.dart';
 import 'security_service.dart';
+import 'staff_permissions.dart';
 import 'subscription_service.dart';
 
 enum UserRole {
@@ -13,7 +14,9 @@ enum UserRole {
   cashier,
   salesman,
   deliveryBoy,
-  accountant;
+  accountant,
+  /// A role the owner named and picked the permissions for.
+  custom;
 
   String get label {
     switch (this) {
@@ -29,6 +32,8 @@ enum UserRole {
         return 'Delivery Agent';
       case UserRole.accountant:
         return 'Accountant / CA';
+      case UserRole.custom:
+        return 'Custom role';
     }
   }
 
@@ -41,6 +46,7 @@ enum UserRole {
     if (r.contains('salesman')) return UserRole.salesman;
     if (r.contains('delivery')) return UserRole.deliveryBoy;
     if (r.contains('accountant') || r == 'ca') return UserRole.accountant;
+    if (r == 'custom' || r == 'customrole') return UserRole.custom;
     return UserRole.owner;
   }
 
@@ -53,6 +59,7 @@ enum UserRole {
     if (r.contains('salesman')) return UserRole.salesman;
     if (r.contains('delivery')) return UserRole.deliveryBoy;
     if (r.contains('accountant') || r == 'ca') return UserRole.accountant;
+    if (r.contains('custom')) return UserRole.custom;
     return UserRole.cashier;
   }
 }
@@ -94,42 +101,56 @@ class Session extends ChangeNotifier {
 
   int? staffMemberId;
 
-  UserRole get role => UserRole.fromString(currentRole);
+  /// Role code ('cashier', 'custom' ...). The label in [currentRole] can be a
+  /// custom title such as "Billing Clerk", so the role is read from here.
+  String? roleCode;
+
+  /// Title shown for a custom role.
+  String? roleTitle;
+
+  /// Permissions of the signed-in staff member (null = role defaults).
+  Set<StaffPermission>? _staffPermissions;
+
+  UserRole get role =>
+      roleCode != null && roleCode!.isNotEmpty ? UserRole.fromCode(roleCode) : UserRole.fromString(currentRole);
 
   bool get isStaff => role != UserRole.owner && role != UserRole.admin;
 
-  bool get canViewCosts =>
-      role == UserRole.owner || role == UserRole.admin || role == UserRole.accountant;
+  /// What the signed-in person may do.
+  Set<StaffPermission> get permissions => role == UserRole.owner || role == UserRole.admin
+      ? StaffPermission.values.toSet()
+      : (_staffPermissions ?? defaultPermissionsFor(role));
 
-  bool get canViewPL =>
-      role == UserRole.owner || role == UserRole.admin || role == UserRole.accountant;
+  bool has(StaffPermission p) => permissions.contains(p);
 
-  bool get canViewBankBalances =>
-      role == UserRole.owner || role == UserRole.admin || role == UserRole.accountant;
+  /// "Cashier (Biller)", or the owner's own name for a custom role.
+  String get roleDisplayName =>
+      role == UserRole.custom && (roleTitle?.trim().isNotEmpty ?? false) ? roleTitle!.trim() : role.label;
 
-  bool get canManageStaff => role == UserRole.owner || role == UserRole.admin;
+  bool get canViewCosts => has(StaffPermission.viewCosts);
 
-  bool get canManageBusinessSettings => role == UserRole.owner || role == UserRole.admin;
+  bool get canViewPL => has(StaffPermission.financialReports);
 
-  bool get canViewAuditTrail =>
-      role == UserRole.owner || role == UserRole.admin || role == UserRole.accountant;
+  bool get canViewBankBalances => has(StaffPermission.banking);
 
-  bool get canExportTally =>
-      role == UserRole.owner || role == UserRole.admin || role == UserRole.accountant;
+  bool get canManageStaff => has(StaffPermission.staffManage);
 
-  bool get canManageInventory => role == UserRole.owner || role == UserRole.admin;
+  bool get canManageBusinessSettings => has(StaffPermission.settings);
 
-  bool get canCreateSales =>
-      role == UserRole.owner ||
-      role == UserRole.admin ||
-      role == UserRole.cashier ||
-      role == UserRole.salesman;
+  bool get canViewAuditTrail => has(StaffPermission.audit);
+
+  bool get canExportTally => has(StaffPermission.exportData);
+
+  bool get canManageInventory => has(StaffPermission.itemsManage);
+
+  bool get canCreateSales => has(StaffPermission.salesCreate);
 
   bool canEditInvoice(dynamic dateOrTime, {Duration lockWindow = const Duration(minutes: 15)}) {
-    if (role == UserRole.owner || role == UserRole.admin || role == UserRole.accountant) {
+    if (role == UserRole.owner || role == UserRole.admin || has(StaffPermission.salesDelete)) {
       return true;
     }
-    if (role == UserRole.cashier) {
+    if (role == UserRole.accountant && has(StaffPermission.salesEdit)) return true;
+    if (has(StaffPermission.salesEdit)) {
       DateTime? dt;
       if (dateOrTime is DateTime) {
         dt = dateOrTime;
@@ -145,7 +166,7 @@ class Session extends ChangeNotifier {
   bool can(String action) {
     switch (action) {
       case 'view_reports':
-        return canViewPL || role == UserRole.cashier || role == UserRole.salesman;
+        return has(StaffPermission.reports) || canViewPL;
       case 'view_costs':
         return canViewCosts;
       case 'view_pl':
@@ -161,6 +182,8 @@ class Session extends ChangeNotifier {
       case 'view_products':
         return true;
       default:
+        final p = StaffPermission.fromKey(action);
+        if (p != null) return has(p);
         if (role == UserRole.owner || role == UserRole.admin) return true;
         return false;
     }
@@ -173,6 +196,9 @@ class Session extends ChangeNotifier {
   static const _kOnboarded = 'session.onboarded';
   static const _kCurrentUser = 'session.currentUser';
   static const _kCurrentRole = 'session.currentRole';
+  static const _kRoleCode = 'session.roleCode';
+  static const _kRoleTitle = 'session.roleTitle';
+  static const _kStaffPerms = 'session.staffPermissions';
   static const _kLocaleCode = 'session.localeCode';
   static const _kFlagSecure = 'session.flagSecure';
   static const _kBiometric = 'session.biometric';
@@ -186,6 +212,23 @@ class Session extends ChangeNotifier {
   static const _kStaffId = 'session.staffId';
 
   bool get hasPin => (_prefs?.getString(_kPinHash) ?? '').isNotEmpty;
+
+  /// Stored (hashed) app-lock PIN, shared with the owner's other phones.
+  String? get pinHash => _prefs?.getString(_kPinHash);
+
+  /// App lock set / changed / removed by the owner on another phone of this
+  /// business. Staff phones keep their own lock (a cashier should not need the
+  /// owner's PIN). Does not lock the session that is open right now.
+  Future<void> applySyncedPinHash(String? hash) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    if (isStaff) return;
+    if (hash == null || hash.isEmpty) {
+      await _prefs!.remove(_kPinHash);
+    } else {
+      await _prefs!.setString(_kPinHash, hash);
+    }
+    notifyListeners();
+  }
   bool get locked => _locked && hasPin;
   bool get onboarded => _prefs?.getBool(_kOnboarded) ?? false;
   bool get hasSession =>
@@ -203,6 +246,15 @@ class Session extends ChangeNotifier {
     businessId = _prefs!.getInt(_kBusinessId);
     currentUser = _prefs!.getString(_kCurrentUser) ?? 'Owner';
     currentRole = _prefs!.getString(_kCurrentRole) ?? 'Owner';
+    roleCode = _prefs!.getString(_kRoleCode);
+    roleTitle = _prefs!.getString(_kRoleTitle);
+    final permsJson = _prefs!.getString(_kStaffPerms);
+    _staffPermissions = null;
+    if (permsJson != null) {
+      try {
+        _staffPermissions = parsePermissionKeys(jsonDecode(permsJson) as List);
+      } catch (_) {}
+    }
     staffMemberId = _prefs!.getInt(_kStaffId);
     localeCode = _prefs!.getString(_kLocaleCode) ?? 'en';
     flagSecureEnabled = _prefs!.getBool(_kFlagSecure) ?? false;
@@ -326,12 +378,58 @@ class Session extends ChangeNotifier {
   }
 
   Future<void> setRole(UserRole newRole) async {
+    // Role preview is for the owner's own phone; a signed-in staff member can
+    // never switch themselves to another role.
+    if (staffMemberId != null) return;
     currentRole = newRole.label;
+    roleCode = newRole.name;
+    roleTitle = null;
+    _staffPermissions = null; // the role's defaults
     notifyListeners();
     try {
       _prefs ??= await SharedPreferences.getInstance();
       await _prefs!.setString(_kCurrentRole, currentRole);
+      await _prefs!.setString(_kRoleCode, newRole.name);
+      await _prefs!.remove(_kRoleTitle);
+      await _prefs!.remove(_kStaffPerms);
     } catch (_) {}
+  }
+
+  /// Saves who is signed in and what they may do.
+  Future<void> _storeRole(UserRole role, String? title, Set<StaffPermission>? perms) async {
+    roleCode = role.name;
+    roleTitle = title;
+    _staffPermissions = perms;
+    currentRole = roleDisplayName;
+    _prefs ??= await SharedPreferences.getInstance();
+    await _prefs!.setString(_kCurrentRole, currentRole);
+    await _prefs!.setString(_kRoleCode, role.name);
+    if (title != null && title.isNotEmpty) {
+      await _prefs!.setString(_kRoleTitle, title);
+    } else {
+      await _prefs!.remove(_kRoleTitle);
+    }
+    if (perms != null) {
+      await _prefs!.setString(_kStaffPerms, jsonEncode(permissionKeys(perms)));
+    } else {
+      await _prefs!.remove(_kStaffPerms);
+    }
+  }
+
+  /// The owner changed this staff member's role or permissions (on any phone).
+  Future<void> applyStaffAccess({required UserRole role, String? title, Set<StaffPermission>? permissions}) async {
+    await _storeRole(role, title, permissions);
+    notifyListeners();
+  }
+
+  Future<void> _clearRole() async {
+    roleCode = null;
+    roleTitle = null;
+    _staffPermissions = null;
+    _prefs ??= await SharedPreferences.getInstance();
+    await _prefs!.remove(_kRoleCode);
+    await _prefs!.remove(_kRoleTitle);
+    await _prefs!.remove(_kStaffPerms);
   }
 
   Future<void> savePhone(String value) async {
@@ -413,6 +511,7 @@ class Session extends ChangeNotifier {
     await _prefs!.remove(_kCurrentUser);
     await _prefs!.remove(_kCurrentRole);
     await _prefs!.remove(_kStaffId);
+    await _clearRole();
     await SubscriptionService.instance.reset();
     mobile = null;
     token = null;
@@ -430,16 +529,17 @@ class Session extends ChangeNotifier {
     required UserRole role,
     required String phone,
     int? staffId,
+    String? roleTitle,
+    Set<StaffPermission>? permissions,
   }) async {
     _prefs ??= await SharedPreferences.getInstance();
     this.businessId = businessId;
     currentUser = name;
-    currentRole = role.label;
     mobile = phone;
     staffMemberId = staffId;
+    await _storeRole(role, roleTitle, permissions);
     await _prefs!.setInt(_kBusinessId, businessId);
     await _prefs!.setString(_kCurrentUser, name);
-    await _prefs!.setString(_kCurrentRole, role.label);
     await _prefs!.setString(_kMobile, phone);
     if (staffId != null) {
       await _prefs!.setInt(_kStaffId, staffId);
@@ -454,6 +554,7 @@ class Session extends ChangeNotifier {
     currentUser = name ?? 'Owner';
     currentRole = 'Owner';
     staffMemberId = null;
+    await _clearRole();
     await _prefs!.setString(_kCurrentUser, currentUser);
     await _prefs!.setString(_kCurrentRole, 'Owner');
     await _prefs!.remove(_kStaffId);
@@ -477,6 +578,9 @@ class Session extends ChangeNotifier {
 
   void switchRole(String role) {
     currentRole = role;
+    roleCode = null;
+    roleTitle = null;
+    _staffPermissions = null;
     notifyListeners();
   }
 
@@ -612,6 +716,9 @@ class Session extends ChangeNotifier {
     currentUser = 'Owner';
     currentRole = 'Owner';
     staffMemberId = null;
+    roleCode = null;
+    roleTitle = null;
+    _staffPermissions = null;
     cloudUserId = null;
     cloudEmail = null;
     cloudName = null;

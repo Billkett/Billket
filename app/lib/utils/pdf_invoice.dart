@@ -27,10 +27,13 @@ enum InvoicePaperSize {
   final PdfPageFormat format;
 }
 
+/// A UPI ID looks like name@bank. Anything else would make a payment QR that
+/// every UPI app rejects, so no QR is drawn for it.
+final RegExp kUpiIdPattern = RegExp(r'^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9.]{1,63}$');
+
 String? getBusinessUpiId(Business business) {
-  if (business.upiId != null && business.upiId!.trim().isNotEmpty) {
-    return business.upiId!.trim();
-  }
+  final id = business.upiId?.trim().replaceAll(' ', '');
+  if (id != null && kUpiIdPattern.hasMatch(id)) return id;
   return null;
 }
 
@@ -56,6 +59,27 @@ String? generateUpiPaymentUri({
   final amount = (amountPaise / 100).toStringAsFixed(2);
   final note = Uri.encodeComponent('Invoice $invoiceNumber');
   return 'upi://pay?pa=$vpa&pn=$payeeName&am=$amount&cu=INR&tn=$note';
+}
+
+/// A QR code phones can read off paper: white quiet zone around it, and
+/// low error correction for long data (the government-signed e-invoice QR
+/// is ~1000 characters) so the squares stay large enough to scan.
+/// [size] is in PDF points (72 pt = 1 inch).
+pw.Widget scannableQr(String data, double size) {
+  final quiet = size * 0.08;
+  return pw.Container(
+    color: PdfColors.white,
+    padding: pw.EdgeInsets.all(quiet),
+    child: pw.BarcodeWidget(
+      barcode: pw.Barcode.qrCode(
+        errorCorrectLevel: data.length > 300 ? pw.BarcodeQRCorrectionLevel.low : pw.BarcodeQRCorrectionLevel.medium,
+      ),
+      data: data,
+      width: size - 2 * quiet,
+      height: size - 2 * quiet,
+      drawText: false,
+    ),
+  );
 }
 
 PdfColor _parseHexColor(String hexString, {PdfColor defaultColor = const PdfColor.fromInt(0xFF1E3A8A)}) {
@@ -671,6 +695,8 @@ Future<Uint8List> buildDocumentPdf({
       hsnBreakupList: hsnBreakupList,
       isInterState: isInterState,
       paymentMode: paymentMode,
+      upiUri: upiUri,
+      signedQr: signedQr,
     );
   }
 
@@ -884,12 +910,7 @@ Future<Uint8List> buildDocumentPdf({
                       border: pw.Border.all(color: borderGrey, width: 0.5),
                       borderRadius: const pw.BorderRadius.all(pw.Radius.circular(2)),
                     ),
-                    child: pw.BarcodeWidget(
-                      barcode: pw.Barcode.qrCode(),
-                      data: signedQr,
-                      width: 50,
-                      height: 50,
-                    ),
+                    child: scannableQr(signedQr, 150),
                   ),
                 ],
               ],
@@ -2236,12 +2257,7 @@ Future<Uint8List> buildDocumentPdf({
                     if (hasQr) ...[
                       pw.Column(
                         children: [
-                          pw.BarcodeWidget(
-                            barcode: pw.Barcode.qrCode(),
-                            data: upiUri,
-                            width: 50,
-                            height: 50,
-                          ),
+                          scannableQr(upiUri, 84),
                           pw.SizedBox(height: 2),
                           pw.Container(
                             padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 1),
@@ -2560,6 +2576,8 @@ Future<Uint8List> buildThermalReceiptPdf({
   String? notes,
   InvoicePaperSize paperSize = InvoicePaperSize.roll80mm,
   InvoiceCustomizationSettings? settings,
+  String? upiUri,
+  String? signedQr,
 }) async {
   final doc = pw.Document();
   final mono = pw.Font.courier();
@@ -2681,6 +2699,17 @@ Future<Uint8List> buildThermalReceiptPdf({
               pw.Text(money(total), style: pw.TextStyle(font: monoBold, fontSize: fontSize + 2)),
             ],
           ),
+          if (upiUri != null && upiUri.isNotEmpty) ...[
+            pw.SizedBox(height: 8),
+            pw.Center(child: scannableQr(upiUri, is58 ? 96 : 116)),
+            pw.Center(child: pw.Text('Scan to pay ${money(outstandingPaise)} by UPI',
+                style: pw.TextStyle(font: monoBold, fontSize: fontSize))),
+          ],
+          if (signedQr != null && signedQr.isNotEmpty) ...[
+            pw.SizedBox(height: 8),
+            pw.Center(child: scannableQr(signedQr, is58 ? 148 : 196)),
+            pw.Center(child: pw.Text('e-Invoice QR', style: pw.TextStyle(font: mono, fontSize: fontSize))),
+          ],
           pw.SizedBox(height: 6),
           pw.Center(
             child: pw.Text(
@@ -2740,6 +2769,15 @@ Future<Uint8List> buildInvoicePdf({
       outstandingPaise: invoice.outstanding.paise,
       notes: invoice.notes,
       paperSize: paperSize,
+      upiUri: (settings?.showUpiQr ?? true)
+          ? generateUpiPaymentUri(
+              business: business,
+              invoiceNumber: invoice.number,
+              amountPaise: invoice.outstanding.paise,
+              customSettings: settings,
+            )
+          : null,
+      signedQr: invoice.customFields['signed_qr_code']?.toString(),
     );
   }
 
@@ -3765,6 +3803,8 @@ Future<Uint8List> _buildA5LandscapeDocumentPdf({
   required String subBadgeLabel,
   pw.MemoryImage? logoImage,
   pw.MemoryImage? signatureImage,
+  String? upiUri,
+  String? signedQr,
   required String Function(int) money,
   required List<_GstBreakupItem> hsnBreakupList,
   required bool isInterState,
@@ -4298,6 +4338,26 @@ Future<Uint8List> _buildA5LandscapeDocumentPdf({
                       ] else if (termsText != null && termsText.isNotEmpty) ...[
                         pw.Text('Terms & Conditions:', style: pw.TextStyle(font: bold, fontSize: 7.5, color: PdfColors.black)),
                         pw.Text(termsText, style: pw.TextStyle(font: regular, fontSize: 7, color: PdfColors.black)),
+                      ],
+                      if ((upiUri != null && customSettings.showUpiQr) || (signedQr != null && signedQr.isNotEmpty)) ...[
+                        pw.SizedBox(height: 4),
+                        pw.Row(
+                          crossAxisAlignment: pw.CrossAxisAlignment.end,
+                          children: [
+                            if (upiUri != null && customSettings.showUpiQr) ...[
+                              pw.Column(children: [
+                                scannableQr(upiUri, 72),
+                                pw.Text('Scan to pay (UPI)', style: pw.TextStyle(font: bold, fontSize: 6.5, color: PdfColors.black)),
+                              ]),
+                              pw.SizedBox(width: 8),
+                            ],
+                            if (signedQr != null && signedQr.isNotEmpty)
+                              pw.Column(children: [
+                                scannableQr(signedQr, 150),
+                                pw.Text('e-Invoice QR', style: pw.TextStyle(font: bold, fontSize: 6.5, color: PdfColors.black)),
+                              ]),
+                          ],
+                        ),
                       ],
                     ],
                   ),
@@ -4855,6 +4915,10 @@ Future<Uint8List> _buildTallyDocumentPdf({
                 if (ackNo != null) ...[
                   pw.SizedBox(width: 8),
                   pw.Text('Ack No: $ackNo', style: pw.TextStyle(font: regular, fontSize: 6.5, color: PdfColors.black)),
+                ],
+                if (signedQr != null && signedQr.isNotEmpty) ...[
+                  pw.SizedBox(width: 6),
+                  scannableQr(signedQr, 150),
                 ],
               ],
             ),
@@ -5443,12 +5507,7 @@ Future<Uint8List> _buildTallyDocumentPdf({
                             if (upiUri != null && customSettings.showUpiQr) ...[
                               pw.Container(
                                 margin: const pw.EdgeInsets.only(right: 6, top: 2),
-                                child: pw.BarcodeWidget(
-                                  barcode: pw.Barcode.qrCode(),
-                                  data: upiUri,
-                                  width: 36,
-                                  height: 36,
-                                ),
+                                child: scannableQr(upiUri, 64),
                               ),
                             ],
                             pw.Expanded(
@@ -5462,6 +5521,16 @@ Future<Uint8List> _buildTallyDocumentPdf({
                                 ],
                               ),
                             ),
+                          ],
+                        ),
+                      ] else if (upiUri != null && customSettings.showUpiQr) ...[
+                        pw.SizedBox(height: 4),
+                        pw.Row(
+                          crossAxisAlignment: pw.CrossAxisAlignment.center,
+                          children: [
+                            scannableQr(upiUri, 72),
+                            pw.SizedBox(width: 6),
+                            pw.Text('Scan to pay by UPI', style: pw.TextStyle(font: bold, fontSize: 7.5, color: PdfColors.black)),
                           ],
                         ),
                       ],

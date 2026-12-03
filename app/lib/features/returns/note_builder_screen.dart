@@ -14,6 +14,7 @@ import '../inventory/multi_product_picker_sheet.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
 import '../suppliers/supplier_form.dart';
 import 'note_detail_screen.dart';
+import '../subscription/plan_gate.dart';
 
 class _NoteLine {
   _NoteLine({
@@ -59,7 +60,7 @@ class NoteBuilderScreen extends StatefulWidget {
   State<NoteBuilderScreen> createState() => _NoteBuilderScreenState();
 }
 
-class _NoteBuilderScreenState extends State<NoteBuilderScreen> {
+class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPlanChange {
   late String _partyType;
   final List<_NoteLine> _lines = [];
 
@@ -820,6 +821,14 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Plan check inside the screen itself: no shortcut can bypass it.
+    if (!SubscriptionService.instance.canAccessReturns) {
+      return const PlanLockedScreen(
+        featureName: 'Returns & Credit Notes',
+        description: 'Sales and purchase returns are available on the Starter plan and above.',
+        requiredTier: SubscriptionTier.starter,
+      );
+    }
     if (_loading) {
       return const Scaffold(
         body: Center(child: CircularProgressIndicator(strokeWidth: 2)),

@@ -191,10 +191,21 @@ test('Full Business Flow: Entities, Sync Push & Pull', async () => {
 });
 
 test('GET /api/v1/gst/lookup/:gstin resolves business profile and deterministic fallback', async () => {
+  // GST lookup needs a signed-in user (the Free plan counts lookups per business).
+  const anon = await app.inject({ method: 'GET', url: '/api/v1/gst/lookup/29AAAAA0000A1Z5' });
+  assert.equal(anon.statusCode, 401);
+  const reg = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/register',
+    payload: { name: 'GST User', email: `gst.user.${Date.now()}@example.com`, password: 'secret123' },
+  });
+  const gstHeaders = { authorization: `Bearer ${(reg.json() as any).token}` };
+
   // Test demo sandbox profile
   const demoRes = await app.inject({
     method: 'GET',
     url: '/api/v1/gst/lookup/29AAAAA0000A1Z5',
+    headers: gstHeaders,
   });
   assert.equal(demoRes.statusCode, 200);
   const demoBody = demoRes.json() as any;
@@ -209,6 +220,7 @@ test('GET /api/v1/gst/lookup/:gstin resolves business profile and deterministic 
   const balajiRes = await app.inject({
     method: 'GET',
     url: '/api/v1/gst/lookup/16GPZPD6335F1ZH',
+    headers: gstHeaders,
   });
   assert.equal(balajiRes.statusCode, 200);
   const balajiBody = balajiRes.json() as any;

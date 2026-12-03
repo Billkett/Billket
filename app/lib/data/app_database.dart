@@ -21,6 +21,13 @@ class AppDatabase {
     'cheques',
     'bank_accounts',
     'staff_members',
+    // Added 2026-12-03: returns and purchase orders now sync between phones.
+    'returns',
+    'purchase_orders',
+    // Added 2026-12-03 (release 1.0.18): estimates, sales orders, challans.
+    'quotations',
+    'sales_orders',
+    'delivery_challans',
   ];
 
   Database? _db;
@@ -260,13 +267,18 @@ class AppDatabase {
           role TEXT NOT NULL,
           pin TEXT,
           is_active INTEGER DEFAULT 1,
-          created_at TEXT NOT NULL
+          created_at TEXT NOT NULL,
+          permissions TEXT,
+          role_title TEXT
         );
       ''');
     } catch (_) {}
     try {
       await db.execute('ALTER TABLE products ADD COLUMN expiry_date TEXT;');
     } catch (_) {}
+    // Release 1.0.18: per-staff permissions and custom role names (additive).
+    await _addColumnIfNotExists(db, 'staff_members', 'permissions', 'TEXT');
+    await _addColumnIfNotExists(db, 'staff_members', 'role_title', 'TEXT');
     try {
       await db.execute('UPDATE businesses SET allow_negative_stock = 1 WHERE allow_negative_stock = 0 OR allow_negative_stock IS NULL;');
     } catch (_) {}
@@ -946,7 +958,9 @@ class AppDatabase {
         role TEXT NOT NULL,
         pin TEXT,
         is_active INTEGER DEFAULT 1,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        permissions TEXT,
+        role_title TEXT
       )
     ''');
 

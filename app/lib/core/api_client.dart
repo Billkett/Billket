@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_service.dart';
+import 'client_platform.dart';
 
 class ApiClient {
   static const String defaultBaseUrl = String.fromEnvironment(
@@ -111,6 +112,10 @@ class ApiClient {
   /// ApiClient instance (the sync engine uses its own instance).
   static void Function()? onAuthExpired;
 
+  /// Set when the server signed this phone out for a reason worth telling
+  /// the user; the sign-in screen shows it once and clears it.
+  static String? lastSignOutReason;
+
   Future<String?> refreshToken() async {
     if (_isRefreshing) return null;
     final currentToken = _token;
@@ -144,6 +149,14 @@ class ApiClient {
           return newToken;
         }
       } else if (res.statusCode == 401) {
+        // Why the server ended this session, shown on the sign-in screen
+        // (e.g. "You signed in on another phone ..." on Free / Starter).
+        try {
+          final body = jsonDecode(res.body);
+          if (body is Map && body['code'] == 'SIGNED_IN_ELSEWHERE' && body['error'] != null) {
+            lastSignOutReason = body['error'].toString();
+          }
+        } catch (_) {}
         ApiClient.onAuthExpired?.call();
       }
     } catch (_) {} finally {
@@ -156,6 +169,7 @@ class ApiClient {
     final headers = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json',
+      'X-Client-Platform': clientPlatform,
     };
     if (_token != null && _token!.isNotEmpty) {
       headers['Authorization'] = 'Bearer $_token';

@@ -12,8 +12,17 @@ import 'package:billket/features/customers/party_form.dart';
 import 'package:billket/features/inventory/multi_product_picker_sheet.dart';
 import 'package:billket/features/sales/quotation_builder_screen.dart';
 import 'package:billket/l10n/app_localizations.dart';
+import 'package:billket/core/subscription_service.dart';
 
 void main() {
+  // These screens and the barcode gun need a paid plan (checked inside them).
+  setUp(() async {
+    await SubscriptionService.instance.setSubscription(
+      tier: SubscriptionTier.silver,
+      expiresAt: DateTime(2099),
+    );
+  });
+
   final repo = Repository.instance;
   late Database db;
   late int businessId;

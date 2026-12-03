@@ -342,4 +342,78 @@ void main() {
       expect(pdfBytes.length, greaterThan(1000));
     });
   });
+
+  group('GST filing correctness (2026-12-03 fixes)', () {
+    Future<void> sell(String date, List<({int price, int rate, double qty})> items, {int? customerId, String name = 'Walk-in'}) async {
+      final quote = BillingEngine.calculateQuote(
+        lines: [for (final i in items) LineCalcInput(quantity: i.qty, price: i.price, gstRate: i.rate)],
+        invoiceDiscount: const InvoiceDiscountInput.none(),
+        businessState: 'Karnataka',
+        customerState: 'Karnataka',
+      );
+      await repo.finalizeSale(
+        businessId: businessId,
+        number: await repo.nextInvoiceNumber(businessId, 'INV'),
+        customerId: customerId,
+        customerName: name,
+        date: date,
+        gstType: 'intra',
+        quote: quote,
+        lines: [
+          for (var k = 0; k < items.length; k++)
+            InvoiceLine(
+              name: 'Item $k',
+              hsn: '1006',
+              gstRate: items[k].rate,
+              quantity: items[k].qty,
+              price: items[k].price,
+              taxable: quote.lines[k].taxable.paise,
+              tax: quote.lines[k].tax.paise,
+            ),
+        ],
+        paymentMode: 'Cash',
+        amountPaid: quote.total.paise,
+      );
+    }
+
+    test('a bill with 5% and 18% items is exported as two rate entries, never a blended rate', () async {
+      final cust = await repo.upsertCustomer(
+          Customer(name: 'Mixed Buyer', gstin: '29BBBBB0000B1Z2', state: 'Karnataka'),
+          businessIdOverride: businessId);
+      await sell('2026-09-10', [(price: 100000, rate: 5, qty: 1), (price: 100000, rate: 18, qty: 1)],
+          customerId: cust, name: 'Mixed Buyer');
+      await sell('2026-09-11', [(price: 50000, rate: 0, qty: 1)]); // nil-rated retail bill
+
+      final data = jsonDecode(await GstReportsService.instance.generateGstr1Json(
+          business: testBusiness, from: DateTime(2026, 9, 1), to: DateTime(2026, 9, 30))) as Map;
+      final itms = (data['b2b'] as List).single['inv'][0]['itms'] as List;
+      final rates = itms.map((i) => i['itm_det']['rt']).toList();
+      expect(rates, [5.0, 18.0]);
+      expect(itms[0]['itm_det']['txval'], 1000.0);
+      expect(itms[0]['itm_det']['camt'] + itms[0]['itm_det']['samt'], closeTo(50.0, 0.001));
+      expect(itms[1]['itm_det']['camt'] + itms[1]['itm_det']['samt'], closeTo(180.0, 0.001));
+
+      final allRates = <double>{
+        for (final b in data['b2cs'] as List) (b['rt'] as num).toDouble(),
+        ...rates.map((r) => (r as num).toDouble()),
+      };
+      expect(allRates.every(GstReportsService.validGstRates.contains), isTrue, reason: 'portal-valid rates only: $allRates');
+      expect((data['b2cs'] as List).any((b) => b['rt'] == 0.0), isTrue, reason: 'nil-rated stays 0%, not 18%');
+
+      final csv = await GstReportsService.instance.generateGstr1Csv(
+          business: testBusiness, from: DateTime(2026, 9, 1), to: DateTime(2026, 9, 30));
+      expect(RegExp(r',5\.0,1000\.00,').hasMatch(csv), isTrue);
+      expect(RegExp(r',18\.0,1000\.00,').hasMatch(csv), isTrue);
+    });
+
+    test('GSTR-3B export covers only the chosen month, not all-time sales', () async {
+      await sell('2026-08-15', [(price: 100000, rate: 18, qty: 1)]);
+      await sell('2026-09-15', [(price: 200000, rate: 18, qty: 1)]);
+      final data = jsonDecode(await GstReportsService.instance.generateGstr3bJson(
+          business: testBusiness, period: 'September', from: DateTime(2026, 9, 1), to: DateTime(2026, 9, 30))) as Map;
+      expect(data['ret_period'], '092026');
+      expect(data['sec_sum']['3.1']['osup_det']['txval'], 2000.0);
+    });
+  });
 }
+

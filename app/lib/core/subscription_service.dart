@@ -116,6 +116,9 @@ class PlanLimits {
   bool get isEWayUnlimited => eWayBillsPerMonth == -1;
 }
 
+/// GST lookups included in the Free plan.
+const int kFreeGstLookupLimit = 5;
+
 class SubscriptionService extends ChangeNotifier {
   SubscriptionService._();
   static final SubscriptionService instance = SubscriptionService._();
@@ -129,6 +132,20 @@ class SubscriptionService extends ChangeNotifier {
   DateTime? get expiresAt => _expiresAt;
   String get status => _status;
   bool get isInitialized => _initialized;
+
+  bool _forceQuotaChecks = false;
+
+  /// Plan quotas (bills, purchases, parties, items, staff) are enforced in the
+  /// data layer once the plan is known. Tests can switch the check on.
+  bool get enforcesQuotas => _initialized || _forceQuotaChecks;
+
+  @visibleForTesting
+  void debugForceQuotaChecks(bool on) => _forceQuotaChecks = on;
+
+  /// GST number lookups (fetching a customer's / supplier's details from the
+  /// GST portal): 5 different numbers on the Free plan, unlimited otherwise.
+  int get gstLookupLimit =>
+      (_currentTier == SubscriptionTier.free || isExpired) ? kFreeGstLookupLimit : -1;
 
   bool get isExpired {
     if (_currentTier == SubscriptionTier.free) return false;
@@ -305,9 +322,12 @@ class SubscriptionService extends ChangeNotifier {
   bool get canAccessCustomerLoyalty =>
       !isExpired && _currentTier == SubscriptionTier.businessPro;
 
+  /// Billket on a computer or in a browser: Silver and higher
+  /// (Free and Starter use the phone app).
   bool get canAccessDesktop =>
       !isExpired &&
-      (_currentTier == SubscriptionTier.gold ||
+      (_currentTier == SubscriptionTier.silver ||
+          _currentTier == SubscriptionTier.gold ||
           _currentTier == SubscriptionTier.businessPro);
 
   bool get canExportExcel =>
@@ -362,7 +382,9 @@ class SubscriptionService extends ChangeNotifier {
         final db = await AppDatabase.instance.database;
         final rows = await db.query(
           'businesses',
-          columns: ['subscription_tier', 'subscription_status', 'subscription_expires_at', 'phone', 'email'],
+          // Reads the whole row: naming a column that does not exist (it used to
+          // ask for 'phone'; the column is business_phone) made this query fail
+          // on every device, so paid plans fell back to Free after a restart.
           where: 'id = ?',
           whereArgs: [businessId],
         );
@@ -371,7 +393,7 @@ class SubscriptionService extends ChangeNotifier {
           final dbTier = r['subscription_tier'] as String?;
           final dbExpires = r['subscription_expires_at'] as String?;
           final dbStatus = r['subscription_status'] as String?;
-          final phone = r['phone'] as String?;
+          final phone = r['business_phone'] as String?;
           final email = r['email'] as String?;
 
           final isReviewer = phone == '9999999999' ||

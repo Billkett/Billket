@@ -17,6 +17,7 @@ import 'barcode_scanner_screen.dart';
 import 'hardware_scanner_dialog.dart';
 import '../../core/physical_barcode_scanner.dart';
 import 'quotation_detail_screen.dart';
+import '../subscription/plan_gate.dart';
 
 class QuotationBuilderScreen extends StatefulWidget {
   const QuotationBuilderScreen({super.key, this.businessId, this.customerId, this.existingQuotation});
@@ -51,7 +52,7 @@ class _LineEdit {
   int get totalPaise => taxablePaise + taxPaise;
 }
 
-class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> {
+class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with RebuildOnPlanChange {
   final List<_LineEdit> lines = [];
   Business? business;
   List<Customer>? customers;
@@ -768,6 +769,14 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Plan check inside the screen itself: no shortcut can bypass it.
+    if (!SubscriptionService.instance.canAccessEstimates) {
+      return const PlanLockedScreen(
+        featureName: 'Estimates & Quotations',
+        description: 'Create estimates and quotations for your customers on the Starter plan and above.',
+        requiredTier: SubscriptionTier.starter,
+      );
+    }
     final validCustomerId = (customers != null && customerId != null && customers!.any((c) => c.id == customerId))
         ? customerId
         : null;

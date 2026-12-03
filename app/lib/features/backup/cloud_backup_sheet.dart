@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import 'recycle_bin_screen.dart';
+
 import '../../core/api_client.dart';
 import '../../core/backup_service.dart';
 import '../../core/session.dart';
@@ -360,6 +362,24 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
               ),
             ),
           ],
+
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            key: const Key('open_recycle_bin'),
+            onPressed: () {
+              final bizId = session.businessId;
+              if (bizId == null) return;
+              Navigator.of(context).push(MaterialPageRoute(builder: (_) => RecycleBinScreen(businessId: bizId)));
+            },
+            icon: const Icon(Icons.restore_from_trash_rounded, size: 19),
+            label: const Text('Recently deleted (restore within 12 hours)'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: StitchColors.primary,
+              side: const BorderSide(color: StitchColors.primary),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
 
           if (isLinked) ...[
             const SizedBox(height: 20),

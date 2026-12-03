@@ -52,6 +52,7 @@ void main() {
         gstRate: 0,
         taxIncluded: false,
         unit: 'PCS',
+        stock: 100,
       ),
       businessIdOverride: businessId,
     );

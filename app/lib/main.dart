@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/api_client.dart';
+import 'core/app_navigator.dart';
+import 'core/reminder_notifications.dart';
 import 'core/business_service.dart';
 import 'core/inventory_service.dart';
 import 'core/models.dart';
@@ -23,6 +27,8 @@ void main() async {
   await Repository.instance.session.load();
   await SubscriptionService.instance.init(businessId: Repository.instance.session.businessId);
   runApp(const BillApp());
+  // Opened by tapping a reminder: show the alarm-style reminder page.
+  unawaited(ReminderNotifications.instance.handleLaunch());
 }
 
 class BillApp extends StatelessWidget {
@@ -38,6 +44,7 @@ class BillApp extends StatelessWidget {
       child: Consumer<Session>(
         builder: (context, session, _) => MaterialApp(
           title: 'Billket',
+          navigatorKey: appNavigatorKey,
           debugShowCheckedModeBanner: false,
           theme: buildStitchTheme(),
           locale: session.locale,
@@ -66,6 +73,25 @@ class _AppGateState extends State<AppGate> {
   String? _hydratedToken;
   bool _isHydrating = false;
   bool _hasCheckedPermissions = false;
+  String? _subscriptionCheckedToken;
+
+  /// Asks the server once per login which plan this business has, so a plan
+  /// bought on another phone (or restored after re-login) unlocks here too.
+  /// Same call the Plans screen already makes; runs in the background.
+  void _refreshSubscriptionFromServer(Session session) {
+    final token = session.token;
+    final cloudId = session.cloudBusinessId;
+    if (token == null || token.isEmpty || cloudId == null || cloudId.isEmpty) return;
+    if (session.businessId == null || _subscriptionCheckedToken == token) return;
+    _subscriptionCheckedToken = token;
+    unawaited(SubscriptionService.instance.syncWithServer(
+      cloudBusinessId: cloudId,
+      token: token,
+      localBusinessId: session.businessId,
+      phone: session.phone,
+      email: session.email,
+    ));
+  }
 
   @override
   void initState() {
@@ -145,6 +171,8 @@ class _AppGateState extends State<AppGate> {
               currency: dto.currency,
               subscriptionTier: effectiveTier,
               subscriptionStatus: dto.subscriptionStatus,
+              // Without the expiry, a paid plan is treated as Free on the next start.
+              subscriptionExpiresAt: dto.subscriptionExpiresAt,
             );
             await Repository.instance.updateBusiness(updated, businessIdOverride: existingBiz.id);
             if (session.businessId == null && existingBiz.id != null) {
@@ -170,6 +198,8 @@ class _AppGateState extends State<AppGate> {
               currency: dto.currency,
               subscriptionTier: effectiveTier,
               subscriptionStatus: dto.subscriptionStatus,
+              // Without the expiry, a paid plan is treated as Free on the next start.
+              subscriptionExpiresAt: dto.subscriptionExpiresAt,
             );
             final businessId = await Repository.instance.createBusiness(created);
             if (session.businessId == null) {
@@ -224,6 +254,7 @@ class _AppGateState extends State<AppGate> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _hydrateServerData(session);
+          _refreshSubscriptionFromServer(session);
         }
       });
     }

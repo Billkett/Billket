@@ -1,3 +1,5 @@
+import '../subscription/plan_gate.dart';
+import '../../core/staff_permissions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -398,14 +400,19 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     final inv = invoice;
     if (inv == null || inv.id == null) return;
     final session = context.read<Session>();
-    if (!session.canEditInvoice(inv.date)) {
-      showAppMessage(
-        context,
-        session.role == UserRole.cashier
-            ? 'Bill Locked: Past 15 minutes window. Requires Owner or Admin approval.'
-            : 'Access Denied: Your role (${session.role.label}) cannot edit invoices.',
-        error: true,
-      );
+    // The 15-minute window starts when the bill was made, not at midnight.
+    final madeAt = await Repository.instance.invoiceCreatedAt(inv.businessId ?? session.businessId ?? 0, inv.id!);
+    if (!mounted) return;
+    if (!session.canEditInvoice(madeAt ?? inv.date)) {
+      if (!session.has(StaffPermission.salesEdit)) {
+        await showNoPermission(context, StaffPermission.salesEdit);
+      } else {
+        showAppMessage(
+          context,
+          'Bill locked: it was made more than 15 minutes ago. Ask the owner to change it.',
+          error: true,
+        );
+      }
       return;
     }
     final updated = await Navigator.push<bool>(
@@ -424,8 +431,8 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     final biz = business;
     if (inv == null || biz == null || inv.id == null) return;
     final session = context.read<Session>();
-    if (session.role != UserRole.owner && session.role != UserRole.admin) {
-      showAppMessage(context, 'Only Owner or Admin can cancel invoices.', error: true);
+    if (!session.has(StaffPermission.salesDelete)) {
+      await showNoPermission(context, StaffPermission.salesDelete);
       return;
     }
 
@@ -508,8 +515,9 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     final isCancelled = inv?.status.toLowerCase() == 'cancelled';
     final outstanding = isCancelled ? 0 : (inv?.outstanding.paise ?? 0);
     final session = context.watch<Session>();
-    final canEdit = inv != null && !isCancelled && session.canEditInvoice(inv.date);
-    final canCancel = inv != null && !isCancelled && (session.role == UserRole.owner || session.role == UserRole.admin);
+    // Shown to anyone allowed to edit; the 15-minute rule is checked on tap.
+    final canEdit = inv != null && !isCancelled && session.has(StaffPermission.salesEdit);
+    final canCancel = inv != null && !isCancelled && session.has(StaffPermission.salesDelete);
 
     final billAddress = (inv?.billingAddress?.trim().isNotEmpty == true)
         ? inv!.billingAddress!.trim()
@@ -1129,6 +1137,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                             context,
                             business: biz,
                             invoice: inv,
+                            customer: customer,
                             onUpdated: _load,
                           );
                         },
@@ -1210,6 +1219,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                             context,
                             business: biz,
                             invoice: inv,
+                            customer: customer,
                             onUpdated: _load,
                           );
                         },

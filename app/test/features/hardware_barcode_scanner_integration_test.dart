@@ -6,8 +6,17 @@ import 'package:provider/provider.dart';
 import 'package:billket/core/session.dart';
 import 'package:billket/core/physical_barcode_scanner.dart';
 import 'package:billket/features/sales/hardware_scanner_dialog.dart';
+import 'package:billket/core/subscription_service.dart';
 
 void main() {
+  // These screens and the barcode gun need a paid plan (checked inside them).
+  setUp(() async {
+    await SubscriptionService.instance.setSubscription(
+      tier: SubscriptionTier.silver,
+      expiresAt: DateTime(2099),
+    );
+  });
+
   setUp(() {
     PhysicalBarcodeScanner.instance.stop();
   });

@@ -356,7 +356,7 @@ void main() {
           salePrice: 100000, // ₹1,000 selling price
           purchasePrice: 60000, // ₹600 purchase price
           costAverage: 60000,
-          stock: 0,
+          stock: 2,
         ),
         businessIdOverride: businessId,
       );
@@ -393,6 +393,9 @@ void main() {
         amountPaid: 200000,
       );
 
+      // Selling more than the stock is refused on the phone, but a sale made
+      // offline on another phone can still take stock below zero here.
+      await db.update('products', {'stock': -2}, where: 'id = ?', whereArgs: [zeroStockProdId]);
       var prod = (await repo.products(businessId)).firstWhere((p) => p.id == zeroStockProdId);
       expect(prod.stock, -2);
       expect(prod.costAverage, 60000); // Maintained valid cost

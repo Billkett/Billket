@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'subscription_service.dart';
 
 /// Represents the metadata and timing analysis of a physical barcode scan.
 class BarcodeScanResult {
@@ -57,13 +58,18 @@ class PhysicalBarcodeScanner {
   /// Barcode scanners typically emit keys every 5-50ms; Bluetooth BLE scanners may reach 70-90ms.
   static const double maxScannerBurstAverageMs = 120.0;
 
+  /// While the user is typing in a text box, only a real scanner burst counts:
+  /// some phone keyboards (e.g. Samsung) send number keys as key events, and
+  /// two quick taps such as "64" in a price box must never become a barcode.
+  static const double maxFocusedBurstAverageMs = 60.0;
+
   /// Inactivity debounce delay for scanners that do not emit an Enter/Tab terminator.
   static const Duration autoFlushDelay = Duration(milliseconds: 75);
 
   Timer? _inactivityTimer;
 
   /// Minimum characters required for a valid barcode.
-  static const int minBarcodeLength = 2;
+  static const int minBarcodeLength = 3;
 
   /// Starts listening to global hardware keyboard events.
   void start() {
@@ -234,7 +240,7 @@ class PhysicalBarcodeScanner {
     final isFocused = isEditableFocused();
 
     // If an editable input has focus, only intercept if it was a true scanner burst
-    if (isFocused && avgMs > maxScannerBurstAverageMs) {
+    if (isFocused && avgMs > maxFocusedBurstAverageMs) {
       // Manual typing by human into text field: do not intercept
       _buffer.clear();
       return false;
@@ -336,9 +342,13 @@ class _PhysicalBarcodeScannerListenerState
   }
 
   void _handleScan(BarcodeScanResult result) {
-    if (mounted && widget.enabled) {
-      widget.onBarcodeScanned(result.barcode);
-    }
+    if (!mounted || !widget.enabled) return;
+    // Barcode-gun scanning is a Silver feature. On lower plans the input is
+    // ignored quietly: fast typing can look like a scan, and an upgrade popup
+    // there (e.g. with barcode switched off) only gets in the way. The
+    // upgrade sheet appears when someone switches barcode on instead.
+    if (!SubscriptionService.instance.canAccessBarcode) return;
+    widget.onBarcodeScanned(result.barcode);
   }
 
   @override

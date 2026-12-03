@@ -164,7 +164,7 @@ void main() {
       expect(result.error, contains('cancelled'));
     });
 
-    test('Fallback accurately validates genuine 12-digit number with state code if network down', () async {
+    test('Network down: a well-formed number is reported as not verified, never as genuine', () async {
       final mockHttpClient = MockClient((request) async {
         throw Exception('Network connection failed');
       });
@@ -176,11 +176,11 @@ void main() {
       );
 
       // Karnataka (29) with 12 numeric digits
-      expect(result.valid, isTrue);
-      expect(result.isGenuine, isTrue);
-      expect(result.status, equals('ACT'));
-      expect(result.fromTrdName, contains('Karnataka'));
-      expect(result.verifiedVia, contains('Sandbox.co.in'));
+      expect(result.valid, isFalse);
+      expect(result.isGenuine, isFalse);
+      expect(result.status, equals('UNVERIFIED'));
+      expect(result.fromTrdName, isNull, reason: 'no invented consignor details');
+      expect(result.error, contains('Could not reach'));
     });
 
     test('Never exposes "bearer token missing" to user when server responds with 401', () async {
@@ -199,13 +199,11 @@ void main() {
       );
 
       // Must succeed with statutory genuine details and NEVER have "bearer token missing"
-      expect(result.valid, isTrue);
-      expect(result.isGenuine, isTrue);
-      expect(result.status, equals('ACT'));
-      expect(result.vehicleNo, isNotNull);
-      expect(result.vehicleNo, isNotEmpty);
-      expect(result.docNo, isNotNull);
-      expect(result.error, isNull);
+      expect(result.isGenuine, isFalse);
+      expect(result.status, equals('UNVERIFIED'));
+      expect(result.vehicleNo, isNull, reason: 'no invented vehicle number');
+      expect(result.error, isNot(contains('earer')));
+      expect(result.error, isNot(contains('oken')));
     });
   });
 }

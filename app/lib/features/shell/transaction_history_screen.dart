@@ -1,3 +1,4 @@
+import '../subscription/plan_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/models.dart';
@@ -82,6 +83,7 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> wit
         _load();
       }
     } catch (e) {
+      if (mounted && showIfQuotaError(context, e)) { return; }
       if (mounted) showAppMessage(context, 'Conversion failed: $e', error: true);
     }
   }
@@ -95,6 +97,7 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> wit
         _load();
       }
     } catch (e) {
+      if (mounted && showIfQuotaError(context, e)) { return; }
       if (mounted) showAppMessage(context, 'Conversion failed: $e', error: true);
     }
   }
@@ -108,6 +111,7 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> wit
         _load();
       }
     } catch (e) {
+      if (mounted && showIfQuotaError(context, e)) { return; }
       if (mounted) showAppMessage(context, 'Conversion failed: $e', error: true);
     }
   }
@@ -121,6 +125,7 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> wit
         _load();
       }
     } catch (e) {
+      if (mounted && showIfQuotaError(context, e)) { return; }
       if (mounted) showAppMessage(context, 'Conversion failed: $e', error: true);
     }
   }

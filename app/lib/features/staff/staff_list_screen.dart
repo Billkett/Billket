@@ -1,3 +1,4 @@
+import '../../sync/sync_engine.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -25,6 +26,14 @@ class _StaffListScreenState extends State<StaffListScreen> {
   void initState() {
     super.initState();
     _loadStaff();
+    // Staff added / removed on another phone show up here right away.
+    SyncEngine.instance.remoteDataVersion.addListener(_loadStaff);
+  }
+
+  @override
+  void dispose() {
+    SyncEngine.instance.remoteDataVersion.removeListener(_loadStaff);
+    super.dispose();
   }
 
   Future<void> _loadStaff() async {
@@ -78,6 +87,8 @@ class _StaffListScreenState extends State<StaffListScreen> {
         return const Color(0xFF16A34A); // Green
       case UserRole.accountant:
         return const Color(0xFF2563EB); // Blue
+      case UserRole.custom:
+        return const Color(0xFFDB2777); // Pink
     }
   }
 
@@ -124,7 +135,7 @@ class _StaffListScreenState extends State<StaffListScreen> {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
         children: [
           // Role Simulation / Quick Preview Bar
-          _buildRoleSimulationCard(session, currentRole),
+          if (session.staffMemberId == null) _buildRoleSimulationCard(session, currentRole),
           const SizedBox(height: 16),
 
           // Header for Staff Directory
@@ -291,7 +302,7 @@ class _StaffListScreenState extends State<StaffListScreen> {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        s.role.label,
+                        s.roleDisplayName,
                         style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: roleColor),
                       ),
                     ),

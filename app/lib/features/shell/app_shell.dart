@@ -1,3 +1,6 @@
+import '../../core/staff_permissions.dart';
+import '../../core/client_platform.dart';
+import '../subscription/plan_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -109,6 +112,8 @@ class _AppShellState extends State<AppShell> {
 
   void _launchAction(String action) {
     final session = context.read<Session>();
+    final needed = permissionForAction(action);
+    if (needed != null && !checkStaffPermission(context, needed)) return;
     if (action.startsWith('Expense:')) {
       final category = action.substring('Expense:'.length);
       showModalBottomSheet<void>(
@@ -318,6 +323,10 @@ class _AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     final session = context.watch<Session>();
+    // Free and Starter plans: phone app only, not on a computer or browser.
+    if (isDesktopOrWeb && !context.watch<SubscriptionService>().canAccessDesktop) {
+      return const DesktopPlanLockedScreen();
+    }
     final l10n = context.l10n;
     final titles = [
       l10n.text('home'),
@@ -547,6 +556,9 @@ class _AppShellState extends State<AppShell> {
       case UserRole.accountant:
         roleColor = const Color(0xFF2563EB);
         roleIcon = Icons.account_balance_rounded;
+      case UserRole.custom:
+        roleColor = const Color(0xFFDB2777);
+        roleIcon = Icons.tune_rounded;
     }
 
     showModalBottomSheet<void>(
@@ -670,6 +682,38 @@ class _AppShellState extends State<AppShell> {
   }
 }
 
+/// Which staff permission a quick action needs (null: anyone).
+StaffPermission? permissionForAction(String action) {
+  if (action.startsWith('Expense')) return StaffPermission.expenses;
+  switch (action) {
+    case 'New Sale':
+      return StaffPermission.salesCreate;
+    case 'Purchase':
+    case 'Payment Out':
+    case 'Purchase Order':
+    case 'Debit Note':
+    case 'Supplier':
+      return StaffPermission.purchases;
+    case 'Quotation':
+    case 'Estimate':
+    case 'Order':
+    case 'Orders':
+    case 'Sales Order':
+    case 'Challan':
+      return StaffPermission.estimates;
+    case 'Payment In':
+      return StaffPermission.paymentsIn;
+    case 'Credit Note':
+      return StaffPermission.returns;
+    case 'Party':
+    case 'Customer':
+      return StaffPermission.partiesManage;
+    case 'Product':
+      return StaffPermission.itemsManage;
+  }
+  return null;
+}
+
 class QuickActionSheet extends StatelessWidget {
   const QuickActionSheet({super.key, required this.onTap});
   final ValueChanged<String> onTap;
@@ -742,6 +786,15 @@ class QuickActionSheet extends StatelessWidget {
         'c': const Color(0xFF5E35B1),
       },
     ];
+    // Only what the signed-in person may do.
+    final session = context.watch<Session>();
+    bool allowed(Map<String, Object> a) {
+      final p = permissionForAction(a['action'] as String);
+      return p == null || session.has(p);
+    }
+    row1.retainWhere(allowed);
+    row2.retainWhere(allowed);
+    row3.retainWhere(allowed);
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -783,6 +836,7 @@ class QuickActionSheet extends StatelessWidget {
                   ))
               .toList(),
         ),
+        if (session.has(StaffPermission.expenses)) ...[
         const SizedBox(height: 16),
         const Divider(height: 1),
         const SizedBox(height: 12),
@@ -808,6 +862,7 @@ class QuickActionSheet extends StatelessWidget {
             _quickExpenseBtn(l10n.text('custom'), 'Expense:Custom', Icons.edit_note_rounded, const Color(0xFF8E24AA)),
           ],
         ),
+        ],
       ]),
     );
   }

@@ -1,3 +1,4 @@
+import '../../utils/pdf_invoice.dart' show getBusinessUpiId;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -74,7 +75,7 @@ class _ReceivablesScreenState extends State<ReceivablesScreen> {
     if (businessId == null) return;
     final business = await Repository.instance.getBusiness(businessId);
     final bizName = business?.name ?? 'Our Business';
-    final upiId = business?.upiId;
+    final upiId = business == null ? null : getBusinessUpiId(business);
 
     final buffer = StringBuffer();
     buffer.writeln('Dear ${item.customerName},');

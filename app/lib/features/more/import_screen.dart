@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+import 'dart:convert';
+import '../subscription/plan_gate.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:csv/csv.dart';
+import '../../utils/csv_import.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/models.dart';
@@ -77,15 +80,39 @@ class _ImportScreenState extends State<ImportScreen> {
             'TechCorp India Distributors,supplier,125000.00,Credit\n';
     }
 
-    Share.share(csvContent, subject: filename);
+    // A real .csv file (opens in Excel / Sheets); text share as a fallback.
+    _shareTemplate(csvContent, filename);
+  }
+
+  Future<void> _shareTemplate(String csvContent, String filename) async {
+    try {
+      await Share.shareXFiles(
+        [XFile.fromData(Uint8List.fromList(utf8.encode(csvContent)), name: filename, mimeType: 'text/csv')],
+        subject: filename,
+        fileNameOverrides: [filename],
+      );
+    } catch (_) {
+      await Share.share(csvContent, subject: filename);
+    }
   }
 
   Future<void> _pickCsvFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['csv'],
-    );
-    if (result == null || result.files.single.path == null) return;
+    // Any file type: many Android file pickers grey out .csv files because
+    // they don't know their type. The extension is checked below instead.
+    final result = await FilePicker.platform.pickFiles(type: FileType.any, withData: true);
+    if (result == null || result.files.isEmpty) return;
+    final picked = result.files.single;
+    final lowerName = picked.name.toLowerCase();
+    if (!(lowerName.endsWith('.csv') || lowerName.endsWith('.txt'))) {
+      if (!mounted) return;
+      showAppMessage(
+          context,
+          lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')
+              ? 'Please save the Excel sheet as CSV (File > Save As > CSV) and pick that file.'
+              : 'Please pick a .csv file.',
+          error: true);
+      return;
+    }
 
     setState(() {
       parsing = true;
@@ -96,16 +123,15 @@ class _ImportScreenState extends State<ImportScreen> {
     });
 
     try {
-      final file = File(result.files.single.path!);
-      final input = await file.readAsString();
-      final rows = const CsvToListConverter(shouldParseNumbers: false).convert(input);
+      final bytes = picked.bytes ?? await File(picked.path!).readAsBytes();
+      final rows = parseCsvBytes(bytes);
 
       if (rows.length < 2) {
         throw 'CSV file must contain a header row and at least one data row';
       }
 
-      final headers = rows[0].map((e) => e.toString().trim()).toList();
-      final dataRows = rows.sublist(1).where((r) => r.any((c) => c.toString().trim().isNotEmpty)).toList();
+      final headers = rows[0];
+      final dataRows = rows.sublist(1);
 
       final mapping = _autoMapColumns(headers, selectedEntity);
 
@@ -225,12 +251,14 @@ class _ImportScreenState extends State<ImportScreen> {
       return row[idx].toString().trim();
     }
 
-    int parsePaise(String val) {
-      final clean = val.replaceAll('₹', '').replaceAll(',', '').trim();
-      final d = double.tryParse(clean) ?? 0.0;
-      return (d * 100).round();
-    }
+    int parsePaise(String val) => csvPaise(val);
+    final bizIdForImport = Repository.instance.session.businessId;
+    final existingProducts = <String, Product>{
+      if (selectedEntity == ImportEntity.products && bizIdForImport != null)
+        for (final p in await Repository.instance.products(bizIdForImport)) p.name.trim().toLowerCase(): p,
+    };
 
+    PlanQuotaExceeded? quotaHit;
     for (var i = 0; i < parsedRows.length; i++) {
       final row = parsedRows[i];
       try {
@@ -244,13 +272,25 @@ class _ImportScreenState extends State<ImportScreen> {
           case ImportEntity.products:
             final salePrice = parsePaise(getVal(row, 'sale_price'));
             final purPrice = parsePaise(getVal(row, 'purchase_price'));
-            final stock = double.tryParse(getVal(row, 'stock'))?.toInt() ?? 0;
+            final stock = csvQuantity(getVal(row, 'stock')).toInt();
             final hsn = getVal(row, 'hsn');
-            final gstClean = getVal(row, 'gst_rate').replaceAll('%', '').trim();
-            final gstRate = int.tryParse(gstClean) ?? 0;
+            final gstRate = csvGstRate(getVal(row, 'gst_rate'));
             final unit = getVal(row, 'unit');
 
-            await Repository.instance.upsertProduct(Product(
+            // Importing the same sheet again updates the items instead of
+            // adding them twice (stock is left alone: it follows bills).
+            final already = existingProducts[name.trim().toLowerCase()];
+            if (already != null) {
+              if (salePrice > 0) already.salePrice = salePrice;
+              if (purPrice > 0) already.purchasePrice = purPrice;
+              if (hsn.isNotEmpty) already.hsn = hsn;
+              if (getVal(row, 'gst_rate').isNotEmpty) already.gstRate = gstRate;
+              if (unit.isNotEmpty) already.unit = unit;
+              await Repository.instance.upsertProduct(already);
+              break;
+            }
+
+            final newProduct = Product(
               name: name,
               salePrice: salePrice,
               purchasePrice: purPrice,
@@ -258,7 +298,9 @@ class _ImportScreenState extends State<ImportScreen> {
               hsn: hsn.isNotEmpty ? hsn : null,
               gstRate: gstRate,
               unit: unit.isNotEmpty ? unit : 'pc',
-            ));
+            );
+            await Repository.instance.upsertProduct(newProduct);
+            existingProducts[name.trim().toLowerCase()] = newProduct;
 
           case ImportEntity.customers:
             final phone = getVal(row, 'phone');
@@ -357,6 +399,9 @@ class _ImportScreenState extends State<ImportScreen> {
         }
 
         success++;
+      } on PlanQuotaExceeded catch (e) {
+        quotaHit = e; // plan limit reached: stop here, the rest is not imported
+        break;
       } catch (_) {
         errors++;
       }
@@ -377,9 +422,11 @@ class _ImportScreenState extends State<ImportScreen> {
       detectedHeaders = [];
       columnMapping = {};
       statusMessage = 'Completed: $success ${selectedEntity.label.toLowerCase()} imported successfully'
-          '${errors > 0 ? ', $errors skipped' : ''}.';
+          '${errors > 0 ? ', $errors skipped' : ''}.'
+          '${quotaHit != null ? ' Stopped: your plan limit for ${quotaHit.label} is reached.' : ''}';
     });
     showAppMessage(context, statusMessage!);
+    if (quotaHit != null) showIfQuotaError(context, quotaHit);
   }
 
   @override

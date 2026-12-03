@@ -1,7 +1,9 @@
+import '../core/staff_permissions.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' hide Batch;
 
@@ -10,8 +12,67 @@ import '../core/dates.dart';
 import '../core/models.dart';
 import '../core/money.dart';
 import '../core/session.dart';
+import '../core/subscription_service.dart';
 import '../sync/sync_engine.dart';
 import 'app_database.dart';
+
+
+/// Something deleted in the last 12 hours that can be put back.
+class RecycleBinEntry {
+  RecycleBinEntry({
+    required this.id,
+    required this.uid,
+    required this.entity,
+    required this.title,
+    required this.subtitle,
+    required this.amount,
+    required this.deletedAt,
+    required this.deletedBy,
+    this.restoredAt,
+    this.restoredAs,
+  });
+
+  final int id;
+  final String uid;
+
+  /// invoice, customer, supplier, staff, payment, purchase
+  final String entity;
+  final String title;
+  final String subtitle;
+  final int amount;
+  final DateTime deletedAt;
+  final String deletedBy;
+  final DateTime? restoredAt;
+  final String? restoredAs;
+
+  bool get restored => restoredAt != null;
+
+  Duration timeLeft(DateTime now) => deletedAt.add(Repository.recycleWindow).difference(now);
+
+  String get kindLabel =>
+      const {
+        'invoice': 'Invoice',
+        'customer': 'Customer',
+        'supplier': 'Supplier',
+        'staff': 'Staff',
+        'payment': 'Payment',
+        'purchase': 'Purchase',
+      }[entity] ??
+      entity;
+
+  static RecycleBinEntry fromRow(Map<String, Object?> r) => RecycleBinEntry(
+        id: r['id'] as int,
+        uid: (r['uid'] ?? '').toString(),
+        entity: (r['entity'] ?? '').toString(),
+        title: (r['title'] ?? '').toString(),
+        subtitle: (r['subtitle'] ?? '').toString(),
+        amount: (r['amount'] as num?)?.toInt() ?? 0,
+        deletedAt: DateTime.tryParse((r['deleted_at'] ?? '').toString())?.toLocal() ?? DateTime.now(),
+        deletedBy: (r['deleted_by'] ?? '').toString(),
+        restoredAt: DateTime.tryParse((r['restored_at'] ?? '').toString())?.toLocal(),
+        restoredAs: r['restored_as']?.toString(),
+      );
+}
 
 class Repository {
   Repository._();
@@ -39,6 +100,20 @@ class Repository {
       'after': after == null ? null : jsonEncode(after),
       'timestamp': timestampNow(),
     });
+  }
+
+  /// When a bill was made on this phone (bills only carry a date). Used for
+  /// the cashier's 15-minute edit window; null for bills from other phones.
+  Future<DateTime?> invoiceCreatedAt(int businessId, int invoiceId) async {
+    final db = await _database;
+    final rows = await db.query('audit_log',
+        columns: ['timestamp'],
+        where: "business_id = ? AND entity = 'invoice' AND action = 'create' AND entity_id = ?",
+        whereArgs: [businessId, invoiceId],
+        orderBy: 'id ASC',
+        limit: 1);
+    if (rows.isEmpty) return null;
+    return DateTime.tryParse(rows.first['timestamp']?.toString() ?? '');
   }
 
   static int? _safeInt(dynamic val) {
@@ -149,6 +224,16 @@ class Repository {
       case 'bank_account':
       case 'bank_accounts':
         return 'bank_accounts';
+      case 'txn_return':
+        return 'returns';
+      case 'txn_purchase_order':
+        return 'purchase_orders';
+      case 'txn_quotation':
+        return 'quotations';
+      case 'txn_sales_order':
+        return 'sales_orders';
+      case 'txn_challan':
+        return 'delivery_challans';
       case 'staff':
       case 'staff_member':
       case 'staff_members':
@@ -203,6 +288,16 @@ class Repository {
     final map = Map<String, dynamic>.from(rows.first);
     if (table == 'invoices') {
       final items = await db.query('invoice_items', where: 'invoice_id = ?', whereArgs: [id], orderBy: 'id ASC');
+      map['items'] = items.map((e) => Map<String, dynamic>.from(e)).toList();
+    } else if (table == 'returns') {
+      final items = await db.query('return_items', where: 'return_id = ?', whereArgs: [id], orderBy: 'id ASC');
+      map['items'] = items.map((e) => Map<String, dynamic>.from(e)).toList();
+    } else if (table == 'purchase_orders') {
+      final items = await db.query('purchase_order_items', where: 'order_id = ?', whereArgs: [id], orderBy: 'id ASC');
+      map['items'] = items.map((e) => Map<String, dynamic>.from(e)).toList();
+    } else if (_documentItems.containsKey(table)) {
+      final (itemsTable, fk) = _documentItems[table]!;
+      final items = await db.query(itemsTable, where: '$fk = ?', whereArgs: [id], orderBy: 'id ASC');
       map['items'] = items.map((e) => Map<String, dynamic>.from(e)).toList();
     } else if (table == 'expenses' && map['category'] == 'Purchase') {
       final items = await db.query('purchase_items', where: 'purchase_id = ?', whereArgs: [id], orderBy: 'id ASC');
@@ -374,6 +469,14 @@ class Repository {
     await db.update('businesses', business.toMap(), where: 'id = ?', whereArgs: [id]);
     await _audit(id, action: 'update', entity: 'business', entityId: id, after: business.toMap());
     await _enqueueSync(id, entity: 'business', entityId: id, op: 'update', payload: jsonEncode(business.toMap()));
+  }
+
+  /// Business profile received from the cloud (staff sign-in): saved on this
+  /// phone only, not sent back.
+  Future<void> updateBusinessFromCloud(Business business, int id) async {
+    final db = await _database;
+    final map = business.toMap()..remove('id');
+    await db.update('businesses', map, where: 'id = ?', whereArgs: [id]);
   }
 
   Future<int> _resolveHighestInvoiceSequence(DatabaseExecutor db, int businessId, String prefix) async {
@@ -812,11 +915,13 @@ class Repository {
   }
 
   Future<int> upsertCustomer(Customer customer, {int? businessIdOverride}) async {
+    _requirePermission(StaffPermission.partiesManage);
     final db = await _database;
     final businessId = businessIdOverride ?? session.businessId;
     if (businessId == null) throw StateError('no active business');
     final map = customer.toMap()..['business_id'] = businessId;
     if (customer.id == null) {
+      await _assertQuota(db, businessId, 'customer');
       final id = await db.insert('customers', map);
       await _audit(businessId,
           action: 'create', entity: 'customer', entityId: id, after: map);
@@ -864,17 +969,34 @@ class Repository {
   }
 
   Future<void> softDeleteCustomer(int businessId, int id) async {
+    _requirePermission(StaffPermission.partiesDelete);
     final db = await _database;
+    final before = (await db.query('customers', where: 'id = ?', whereArgs: [id], limit: 1)).firstOrNull;
     await db.update('customers', {'inactive': 1}, where: 'id = ?', whereArgs: [id]);
+    if (before != null && before['inactive'] != 1) {
+      await _putInRecycleBin(businessId,
+          entity: 'customer',
+          title: (before['name'] ?? 'Customer').toString(),
+          subtitle: (before['phone'] ?? '').toString(),
+          snapshot: {'id': id, 'uid': before['uid']});
+    }
     await _audit(businessId, action: 'delete', entity: 'customer', entityId: id);
+    // Other phones hide the customer too (kept, not erased: old bills still need it).
+    final rows = await db.query('customers', where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isNotEmpty) {
+      await _enqueueSync(businessId,
+          entity: 'customer', entityId: id, op: 'upsert', payload: jsonEncode(rows.first));
+    }
   }
 
   Future<int> upsertSupplier(Supplier supplier, {int? businessIdOverride}) async {
+    _requirePermission(StaffPermission.partiesManage);
     final db = await _database;
     final businessId = businessIdOverride ?? session.businessId;
     if (businessId == null) throw StateError('no active business');
     final map = supplier.toMap()..['business_id'] = businessId;
     if (supplier.id == null) {
+      await _assertQuota(db, businessId, 'supplier');
       final id = await db.insert('suppliers', map);
       await _audit(businessId,
           action: 'create', entity: 'supplier', entityId: id, after: map);
@@ -922,9 +1044,23 @@ class Repository {
   }
 
   Future<void> softDeleteSupplier(int businessId, int id) async {
+    _requirePermission(StaffPermission.partiesDelete);
     final db = await _database;
+    final before = (await db.query('suppliers', where: 'id = ?', whereArgs: [id], limit: 1)).firstOrNull;
     await db.update('suppliers', {'inactive': 1}, where: 'id = ?', whereArgs: [id]);
+    if (before != null && before['inactive'] != 1) {
+      await _putInRecycleBin(businessId,
+          entity: 'supplier',
+          title: (before['name'] ?? 'Supplier').toString(),
+          subtitle: (before['phone'] ?? '').toString(),
+          snapshot: {'id': id, 'uid': before['uid']});
+    }
     await _audit(businessId, action: 'delete', entity: 'supplier', entityId: id);
+    final rows = await db.query('suppliers', where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isNotEmpty) {
+      await _enqueueSync(businessId,
+          entity: 'supplier', entityId: id, op: 'upsert', payload: jsonEncode(rows.first));
+    }
   }
 
   Future<List<Invoice>> invoicesForParty(int businessId, String partyType, int? partyId) async {
@@ -948,6 +1084,7 @@ class Repository {
   }
 
   Future<int> upsertProduct(Product product, {int? businessIdOverride}) async {
+    _requirePermission(StaffPermission.itemsManage);
     final db = await _database;
     final businessId = businessIdOverride ?? session.businessId;
     if (businessId == null) throw StateError('no active business');
@@ -976,6 +1113,7 @@ class Repository {
           throw StateError('Product with same SKU/barcode exists');
         }
       }
+      await _assertQuota(db, businessId, 'item');
       final id = await db.insert('products', map);
       await _audit(businessId,
           action: 'create', entity: 'product', entityId: id, after: map);
@@ -993,7 +1131,8 @@ class Repository {
       return id;
     }
     final before = await db.query('products', where: 'id = ?', whereArgs: [product.id]);
-    final beforeStock = before.isNotEmpty ? ((before.first['stock'] as num?)?.toInt() ?? 0) : 0;
+    // toDouble, not toInt: loose items (2.5 kg) lost the fraction and sent a wrong change.
+    final beforeStock = before.isNotEmpty ? ((before.first['stock'] as num?)?.toDouble() ?? 0.0) : 0.0;
     await db.update('products', map, where: 'id = ?', whereArgs: [product.id]);
     if (product.stock != beforeStock) {
       await db.insert('stock_moves', {
@@ -1015,6 +1154,10 @@ class Repository {
     // has its own sales since then that an absolute value would erase.
     final productSyncPayload = Map<String, Object?>.from(map)
       ..['_stockDelta'] = (product.stock - beforeStock).toDouble();
+    // Typing a stock figure in the item form is a physical count: other phones
+    // take this exact number, which also repairs stock that drifted apart on
+    // older app versions.
+    if ((product.stock - beforeStock).abs() > 1e-9) productSyncPayload['_stockSet'] = product.stock.toDouble();
     await _enqueueSync(businessId,
         entity: 'product', entityId: product.id!, op: 'upsert', payload: jsonEncode(productSyncPayload));
     return product.id!;
@@ -1045,6 +1188,7 @@ class Repository {
       int? newPurchasePrice,
       int? newSalePrice,
       String? newExpiryDate}) async {
+    _requirePermission(StaffPermission.itemsManage);
     final db = await _database;
     final businessId = session.businessId;
     if (businessId == null) return;
@@ -1136,6 +1280,7 @@ class Repository {
     String? expiryDate,
     String? batchNumber,
   }) async {
+    _requirePermission(StaffPermission.itemsManage);
     final db = await _database;
     final updates = <String, Object?>{};
     if (salePrice != null && salePrice > 0) updates['sale_price'] = salePrice;
@@ -1196,7 +1341,9 @@ class Repository {
     String? customFieldsJson,
     List<InvoiceCharge> charges = const [],
   }) async {
+    _requirePermission(StaffPermission.salesCreate);
     final db = await _database;
+    await _assertQuota(db, businessId, 'invoice');
     String finalNumber = number;
     final invoiceId = await db.transaction<int>((txn) async {
       final total = quote.total.paise;
@@ -1321,11 +1468,11 @@ class Repository {
         });
       }
 
-      final bizRows = await txn.query('businesses',
-          columns: ['allow_negative_stock'], where: 'id = ?', whereArgs: [businessId], limit: 1);
-      // The other phone already made this sale; never reject it here for low stock.
-      final allowNegative = _isRemoteApply ||
-          (bizRows.isEmpty ? 1 : (bizRows.first['allow_negative_stock'] as int? ?? 1)) == 1;
+      // A sale can never take more than the stock on hand (5 in stock: 7 cannot
+      // be sold). Not a per-business switch: older app versions sync
+      // allow_negative_stock = 1 back and would silently turn the check off.
+      // A sale that another phone already made is always applied here.
+      final allowNegative = _isRemoteApply;
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
         if (line.productId == null) continue;
@@ -1342,7 +1489,7 @@ class Repository {
           final bRows = await txn.query('batches', where: 'batch_number = ? AND product_id = ?', whereArgs: [line.batchNumber, line.productId], limit: 1);
           if (bRows.isNotEmpty) {
             final expiry = bRows.first['expiry_date'] as String?;
-            if (expiry != null && DateTime.parse(expiry).isBefore(DateTime.now())) {
+            if (expiry != null && (DateTime.tryParse(expiry)?.isBefore(DateTime.now()) ?? false)) {
               throw StateError('Batch ${line.batchNumber} has expired');
             }
           }
@@ -1566,6 +1713,7 @@ class Repository {
     String? customFieldsJson,
     List<InvoiceCharge> charges = const [],
   }) async {
+    _requirePermission(StaffPermission.salesEdit);
     final db = await _database;
     Map<String, Object?>? beforeAudit;
     await db.transaction<void>((txn) async {
@@ -1668,16 +1816,8 @@ class Repository {
       }
 
       // 7. Apply new stock deductions, serials, batches and COGS
-      final bizRows = await txn.query('businesses',
-          columns: ['allow_negative_stock'],
-          where: 'id = ?',
-          whereArgs: [businessId],
-          limit: 1);
-      final allowNegative = _isRemoteApply ||
-          (bizRows.isEmpty
-                  ? 1
-                  : (bizRows.first['allow_negative_stock'] as int? ?? 1)) ==
-              1;
+      // Same rule as finalizeSale: never more than the stock on hand.
+      final allowNegative = _isRemoteApply;
 
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
@@ -1704,7 +1844,7 @@ class Repository {
               limit: 1);
           if (bRows.isNotEmpty) {
             final expiry = bRows.first['expiry_date'] as String?;
-            if (expiry != null && DateTime.parse(expiry).isBefore(DateTime.now())) {
+            if (expiry != null && (DateTime.tryParse(expiry)?.isBefore(DateTime.now()) ?? false)) {
               throw StateError('Batch ${line.batchNumber} has expired');
             }
           }
@@ -2023,9 +2163,11 @@ class Repository {
     int invoiceId, {
     String? reason,
   }) async {
+    _requirePermission(StaffPermission.salesDelete);
     final db = await _database;
     String invoiceNumber = '';
     Map<String, Object?>? beforeAudit;
+    final binSnapshot = await _invoiceSnapshot(db, businessId, invoiceId);
 
     await db.transaction<void>((txn) async {
       // 1. Verify existence of invoice
@@ -2120,6 +2262,15 @@ class Repository {
       }, where: 'id = ?', whereArgs: [invoiceId]);
     });
 
+    if (binSnapshot.isNotEmpty) {
+      await _putInRecycleBin(businessId,
+          entity: 'invoice',
+          title: 'Invoice $invoiceNumber',
+          subtitle: (binSnapshot['customer_name'] ?? '').toString(),
+          amount: _safeInt(binSnapshot['total']) ?? 0,
+          snapshot: binSnapshot);
+    }
+
     // 7. Write immutable MCA Audit Trail entry
     await _audit(
       businessId,
@@ -2165,7 +2316,9 @@ class Repository {
     String? purchaseNumber,
     bool isConvertedFromPO = false,
   }) async {
+    _requirePermission(StaffPermission.purchases);
     final db = await _database;
+    await _assertQuota(db, businessId, 'purchase');
     var resolvedTotal = 0;
     String resolvedNumber = '';
     final purchaseId = await db.transaction<int>((txn) async {
@@ -2521,6 +2674,7 @@ class Repository {
     String? notes,
     required String purchaseNumber,
   }) async {
+    _requirePermission(StaffPermission.purchases);
     final db = await _database;
     var resolvedTotal = 0;
     await db.transaction((txn) async {
@@ -2659,8 +2813,25 @@ class Repository {
   }
 
   Future<void> deletePurchase(int businessId, int purchaseId) async {
+    _requirePermission(StaffPermission.purchases);
     final db = await _database;
     final syncInfo = await _deleteSyncInfo(db, 'expenses', purchaseId);
+    final purRow = (await db.query('expenses', where: 'id = ? AND business_id = ?', whereArgs: [purchaseId, businessId], limit: 1)).firstOrNull;
+    if (purRow != null) {
+      final purItems = await db.rawQuery(
+          'SELECT pi.*, p.uid AS product_uid FROM purchase_items pi LEFT JOIN products p ON p.id = pi.product_id WHERE pi.purchase_id = ?',
+          [purchaseId]);
+      final vendor = (purRow['vendor'] ?? '').toString();
+      final sup = (await db.query('suppliers', columns: ['uid'],
+              where: 'business_id = ? AND LOWER(TRIM(name)) = ?', whereArgs: [businessId, vendor.trim().toLowerCase()], limit: 1))
+          .firstOrNull;
+      await _putInRecycleBin(businessId,
+          entity: 'purchase',
+          title: 'Purchase $vendor'.trim(),
+          subtitle: (purRow['date'] ?? '').toString(),
+          amount: _safeInt(purRow['amount']) ?? 0,
+          snapshot: {...purRow, 'items': purItems, 'supplier_uid': sup?['uid']});
+    }
     await db.transaction((txn) async {
       final prevMoves = await txn.query(
         'stock_moves',
@@ -2696,6 +2867,7 @@ class Repository {
     String? description,
     String? vendor,
   }) async {
+    _requirePermission(StaffPermission.expenses);
     final db = await _database;
     final id = await db.insert('expenses', {
       'business_id': businessId,
@@ -2763,6 +2935,7 @@ class Repository {
     int? partyId,
     String? partyName,
   }) async {
+    _requirePermission(partyType == 'supplier' ? StaffPermission.purchases : StaffPermission.paymentsIn);
     final db = await _database;
     final allocations = <Map<String, Object?>>[];
     final id = await db.transaction<int>((txn) async {
@@ -2883,8 +3056,25 @@ class Repository {
   }
 
   Future<void> deletePayment(int businessId, int paymentId) async {
+    _requirePermission(StaffPermission.salesDelete);
     final db = await _database;
     final syncInfo = await _deleteSyncInfo(db, 'payments', paymentId);
+    final payRow = (await db.query('payments', where: 'id = ? AND business_id = ?', whereArgs: [paymentId, businessId], limit: 1)).firstOrNull;
+    if (payRow != null) {
+      final amount = _safeInt(payRow['amount']) ?? 0;
+      await _putInRecycleBin(businessId,
+          entity: 'payment',
+          title: 'Payment ${formatPaise(amount)}',
+          subtitle: [payRow['party_name'], payRow['invoice_number'], payRow['date']]
+              .where((v) => v != null && v.toString().isNotEmpty)
+              .join(' · '),
+          amount: amount,
+          snapshot: {
+            ...payRow,
+            'invoice_uid': await _uidOf(db, 'invoices', payRow['invoice_id']),
+            'party_uid': await _uidOf(db, payRow['party_type'] == 'supplier' ? 'suppliers' : 'customers', payRow['party_id']),
+          });
+    }
     await db.transaction((txn) async {
       final rows = await txn.query('payments', where: 'id = ? AND business_id = ?', whereArgs: [paymentId, businessId], limit: 1);
       if (rows.isNotEmpty) {
@@ -2917,6 +3107,103 @@ class Repository {
         where: 'business_id = ?', whereArgs: [businessId],
         orderBy: 'date DESC, id DESC');
     return rows.map(Invoice.fromMap).toList();
+  }
+
+  /// Refuses a new bill / purchase / party / item / staff user when the
+  /// plan's limit is used up, whichever screen or shortcut it comes from.
+  /// Changes arriving from other phones of the business are always applied.
+  /// Stops the signed-in staff member from doing what their role does not
+  /// allow, whichever screen or shortcut the call comes from. Changes that
+  /// arrive from the cloud were already allowed on the phone that made them.
+  void _requirePermission(StaffPermission permission) {
+    if (_isRemoteApply) return;
+    if (!session.has(permission)) throw StaffPermissionDenied(permission);
+  }
+
+  /// Staff management is the owner's (or a permitted manager's). A staff
+  /// member may only update their own name / PIN, never their access.
+  Future<void> _requireStaffEditAllowed(DatabaseExecutor db, StaffMember staff) async {
+    if (_isRemoteApply || session.has(StaffPermission.staffManage)) return;
+    if (staff.id != null && staff.id == session.staffMemberId) {
+      final rows = await db.query('staff_members', where: 'id = ?', whereArgs: [staff.id], limit: 1);
+      if (rows.isNotEmpty) {
+        final current = StaffMember.fromMap(rows.first);
+        final same = current.role == staff.role &&
+            current.roleTitle == staff.roleTitle &&
+            current.isActive == staff.isActive &&
+            _sameKeys(current.permissions, staff.permissions);
+        if (same) return;
+      }
+    }
+    throw StaffPermissionDenied(StaffPermission.staffManage);
+  }
+
+  static bool _sameKeys(List<String>? a, List<String>? b) {
+    if (a == null || b == null) return a == b;
+    return a.toSet().length == b.toSet().length && a.toSet().containsAll(b);
+  }
+
+  Future<void> _assertQuota(DatabaseExecutor db, int businessId, String kind) async {
+    final plan = SubscriptionService.instance;
+    if (_isRemoteApply || !plan.enforcesQuotas) return;
+    final biz = await db.query('businesses', columns: ['business_phone', 'name'], where: 'id = ?', whereArgs: [businessId], limit: 1);
+    final phone = (biz.isEmpty ? '' : (biz.first['business_phone'] ?? '')).toString().replaceAll(RegExp(r'\D'), '');
+    // Never restricted: the owner's superuser account, the Google Play
+    // reviewer, and the built-in demo store (seeded with sample data).
+    if (phone == '999999999' || phone.endsWith('9999999999')) return;
+    if (biz.isNotEmpty && biz.first['name'] == 'Billket Superstore') return;
+    final yearStart = '${DateTime.now().year}-01-01';
+    Future<int> count(String sql, List<Object?> args) async =>
+        ((await db.rawQuery(sql, args)).first['c'] as num?)?.toInt() ?? 0;
+    final int used;
+    final bool ok;
+    final int limit;
+    switch (kind) {
+      case 'invoice':
+        used = await count('SELECT COUNT(*) AS c FROM invoices WHERE business_id = ? AND date >= ?', [businessId, yearStart]);
+        ok = plan.canCreateSalesInvoice(used);
+        limit = plan.isExpired ? 10 : plan.limits.salesInvoices;
+      case 'purchase':
+        used = await count("SELECT COUNT(*) AS c FROM expenses WHERE business_id = ? AND category = 'Purchase' AND date >= ?", [businessId, yearStart]);
+        ok = plan.canCreatePurchase(used);
+        limit = plan.isExpired ? 10 : plan.limits.purchases;
+      case 'customer':
+        used = await count('SELECT COUNT(*) AS c FROM customers WHERE business_id = ?', [businessId]);
+        ok = plan.canAddCustomer(used);
+        limit = plan.isExpired ? 50 : plan.limits.customers;
+      case 'supplier':
+        used = await count('SELECT COUNT(*) AS c FROM suppliers WHERE business_id = ?', [businessId]);
+        ok = plan.canAddSupplier(used);
+        limit = plan.isExpired ? 50 : plan.limits.suppliers;
+      case 'item':
+        used = await count('SELECT COUNT(*) AS c FROM products WHERE business_id = ?', [businessId]);
+        ok = plan.canAddItem(used);
+        limit = plan.isExpired ? 100 : plan.limits.items;
+      case 'staff':
+        used = await count('SELECT COUNT(*) AS c FROM staff_members WHERE business_id = ?', [businessId]);
+        ok = plan.canAddStaffUser(used);
+        limit = plan.limits.staffUsers;
+      default:
+        return;
+    }
+    if (!ok) throw PlanQuotaExceeded(kind: kind, limit: limit, used: used);
+  }
+
+  /// Sales bills made this calendar year (the Free plan's yearly quota).
+  Future<int> getInvoicesCountThisYear(int businessId) async {
+    final db = await _database;
+    final res = await db.rawQuery('SELECT COUNT(*) AS c FROM invoices WHERE business_id = ? AND date >= ?',
+        [businessId, '${DateTime.now().year}-01-01']);
+    return (res.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Purchase bills entered this calendar year.
+  Future<int> getPurchasesCountThisYear(int businessId) async {
+    final db = await _database;
+    final res = await db.rawQuery(
+        "SELECT COUNT(*) AS c FROM expenses WHERE business_id = ? AND category = 'Purchase' AND date >= ?",
+        [businessId, '${DateTime.now().year}-01-01']);
+    return (res.first['c'] as num?)?.toInt() ?? 0;
   }
 
   Future<int> getInvoicesCount(int businessId) async {
@@ -2977,6 +3264,7 @@ class Repository {
   }
 
   Future<int> finalizeQuotation(Quotation quote) async {
+    _requirePermission(StaffPermission.estimates);
     final db = await _database;
     final bizId = quote.businessId ?? session.businessId!;
     final id = await db.transaction<int>((txn) async {
@@ -3045,10 +3333,12 @@ class Repository {
       return qId;
     });
     await _audit(bizId, action: 'create', entity: 'quotation', entityId: id);
+    await _enqueueSync(bizId, entity: 'txn_quotation', entityId: id, op: 'upsert');
     return id;
   }
 
   Future<void> updateQuotation(Quotation quote) async {
+    _requirePermission(StaffPermission.estimates);
     final db = await _database;
     final bizId = quote.businessId ?? session.businessId!;
     await db.transaction((txn) async {
@@ -3104,6 +3394,7 @@ class Repository {
       }
     });
     await _audit(bizId, action: 'update', entity: 'quotation', entityId: quote.id);
+    if (quote.id != null) await _enqueueSync(bizId, entity: 'txn_quotation', entityId: quote.id!, op: 'upsert');
   }
 
   Future<List<Quotation>> quotations(int businessId) async {
@@ -3146,15 +3437,25 @@ class Repository {
   }
 
   Future<void> deleteQuotation(int businessId, int quotationId) async {
+    _requirePermission(StaffPermission.estimates);
     final db = await _database;
+    String? syncedUid;
+    try {
+      await AppDatabase.ensureSyncSchema(db);
+      syncedUid = await _existingUid(db, 'quotations', quotationId);
+    } catch (_) {}
     await db.transaction((txn) async {
       await txn.delete('quotation_items', where: 'quotation_id = ?', whereArgs: [quotationId]);
       await txn.delete('quotations', where: 'business_id = ? AND id = ?', whereArgs: [businessId, quotationId]);
     });
     await _audit(businessId, action: 'delete', entity: 'quotation', entityId: quotationId);
+    if (syncedUid != null) {
+      await _enqueueSync(businessId, entity: 'txn_quotation', entityId: quotationId, op: 'delete', uid: syncedUid);
+    }
   }
 
   Future<int> finalizeReturn(TransactionReturn ret) async {
+    _requirePermission(ret.partyType == 'supplier' ? StaffPermission.purchases : StaffPermission.returns);
     final db = await _database;
     final id = await db.transaction<int>((txn) async {
       final bizId = ret.businessId ?? session.businessId!;
@@ -3185,6 +3486,26 @@ class Repository {
             await txn.update('products', {'stock': next},
                 where: 'id = ?', whereArgs: [line.productId]);
 
+            if (ret.partyType == 'customer') {
+              // Goods back on the shelf: their cost leaves COGS again, otherwise
+              // profit is understated by the cost of every returned item.
+              final costAvg = (product.first['cost_average'] as num?)?.toInt() ?? 0;
+              final purchasePrice = (product.first['purchase_price'] as num?)?.toInt() ?? 0;
+              final cost = costAvg > 0 ? costAvg : (purchasePrice > 0 ? purchasePrice : 0);
+              final cogsBack = Money(cost).multiply(line.quantity).paise;
+              if (cogsBack > 0) {
+                await txn.insert('ledger', {
+                  'business_id': bizId,
+                  'date': ret.date,
+                  'account': 'cogs',
+                  'debit': 0,
+                  'credit': cogsBack,
+                  'ref_type': 'return',
+                  'ref_id': retId,
+                  'note': 'COGS reversal ${line.name} x${_qty(line.quantity)}',
+                });
+              }
+            }
             await txn.insert('stock_moves', {
               'business_id': bizId,
               'product_id': line.productId,
@@ -3265,6 +3586,8 @@ class Repository {
     });
     await _audit(ret.businessId ?? session.businessId!,
         action: 'create', entity: 'return', entityId: id);
+    // Returns change stock and the party's balance, so every phone needs them.
+    await _enqueueSync(ret.businessId ?? session.businessId!, entity: 'txn_return', entityId: id, op: 'create');
     return id;
   }
 
@@ -3294,9 +3617,11 @@ class Repository {
       'status': 'Converted',
       'notes': 'Converted to Invoice ID: $invoiceId'
     }, where: 'business_id = ? AND id = ?', whereArgs: [businessId, id]);
+    await _enqueueSync(businessId, entity: 'txn_quotation', entityId: id, op: 'upsert');
   }
 
   Future<int> finalizeSalesOrder(SalesOrder order) async {
+    _requirePermission(StaffPermission.estimates);
     final db = await _database;
     final id = await db.transaction<int>((txn) async {
       final orderId = await txn.insert('sales_orders', order.toMap()..['business_id'] = order.businessId ?? session.businessId);
@@ -3320,10 +3645,12 @@ class Repository {
       return orderId;
     });
     await _audit(order.businessId ?? session.businessId!, action: 'create', entity: 'sales_order', entityId: id);
+    await _enqueueSync(order.businessId ?? session.businessId!, entity: 'txn_sales_order', entityId: id, op: 'upsert');
     return id;
   }
 
   Future<int> finalizePurchaseOrder(PurchaseOrder order) async {
+    _requirePermission(StaffPermission.purchases);
     final db = await _database;
     final bizId = order.businessId ?? session.businessId!;
     final id = await db.transaction<int>((txn) async {
@@ -3383,10 +3710,13 @@ class Repository {
       return orderId;
     });
     await _audit(bizId, action: 'create', entity: 'purchase_order', entityId: id);
+    // Receiving a PO adds stock and sets the purchase price on every phone.
+    await _enqueueSync(bizId, entity: 'txn_purchase_order', entityId: id, op: 'create');
     return id;
   }
 
   Future<int> finalizeDeliveryChallan(DeliveryChallan challan) async {
+    _requirePermission(StaffPermission.estimates);
     final db = await _database;
     final id = await db.transaction<int>((txn) async {
       final challanId = await txn.insert('delivery_challans', challan.toMap()..['business_id'] = challan.businessId ?? session.businessId);
@@ -3403,10 +3733,12 @@ class Repository {
       return challanId;
     });
     await _audit(challan.businessId ?? session.businessId!, action: 'create', entity: 'delivery_challan', entityId: id);
+    await _enqueueSync(challan.businessId ?? session.businessId!, entity: 'txn_challan', entityId: id, op: 'upsert');
     return id;
   }
 
   Future<void> updateDeliveryChallan(DeliveryChallan challan) async {
+    _requirePermission(StaffPermission.estimates);
     final db = await _database;
     final bizId = challan.businessId ?? session.businessId!;
     await db.transaction((txn) async {
@@ -3429,9 +3761,11 @@ class Repository {
       }
     });
     await _audit(bizId, action: 'update', entity: 'delivery_challan', entityId: challan.id);
+    if (challan.id != null) await _enqueueSync(bizId, entity: 'txn_challan', entityId: challan.id!, op: 'upsert');
   }
 
   Future<void> updateSalesOrder(SalesOrder order) async {
+    _requirePermission(StaffPermission.estimates);
     final db = await _database;
     final bizId = order.businessId ?? session.businessId!;
     await db.transaction((txn) async {
@@ -3461,9 +3795,11 @@ class Repository {
       }
     });
     await _audit(bizId, action: 'update', entity: 'sales_order', entityId: order.id!);
+    await _enqueueSync(bizId, entity: 'txn_sales_order', entityId: order.id!, op: 'upsert');
   }
 
   Future<void> updatePurchaseOrder(PurchaseOrder order) async {
+    _requirePermission(StaffPermission.purchases);
     final db = await _database;
     final bizId = order.businessId ?? session.businessId!;
     await db.transaction((txn) async {
@@ -3548,19 +3884,61 @@ class Repository {
       }
     });
     await _audit(bizId, action: 'update', entity: 'purchase_order', entityId: order.id!);
+    await _enqueueSync(bizId, entity: 'txn_purchase_order', entityId: order.id!, op: 'update');
   }
 
   Future<int> upsertBankAccount(BankAccount account) async {
+    _requirePermission(StaffPermission.banking);
     final db = await _database;
     final bizId = session.businessId!;
     final map = account.toMap()..['business_id'] = bizId;
     if (account.id == null) {
       final id = await db.insert('bank_accounts', map);
       await _syncOpeningBalance(db, bizId, account: 'bank:$id', amount: account.openingBalance, name: account.bankName);
+      await _enqueueSync(bizId, entity: 'bank_account', entityId: id, op: 'upsert');
       return id;
     }
     await db.update('bank_accounts', map, where: 'id = ?', whereArgs: [account.id]);
+    await _enqueueSync(bizId, entity: 'bank_account', entityId: account.id!, op: 'upsert');
     return account.id!;
+  }
+
+  /// Sends a cash/bank transfer to the other phones. Bank accounts travel by
+  /// their global uid, because `bank:3` on this phone is another account there.
+  Future<void> _enqueueTransfer(int bizId, {
+    required String from,
+    required String to,
+    required int amount,
+    required String date,
+    String? note,
+    required String kind,
+  }) async {
+    if (_isRemoteApply) return;
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    Future<String?> bankUid(String account) async {
+      final m = RegExp(r'^bank:(\d+)$').firstMatch(account);
+      if (m == null) return null;
+      final id = int.parse(m.group(1)!);
+      final had = await _existingUid(db, 'bank_accounts', id);
+      if (had != null) return had;
+      // A bank account created before sync covered banks: send it first.
+      await _enqueueSync(bizId, entity: 'bank_account', entityId: id, op: 'upsert');
+      return _existingUid(db, 'bank_accounts', id);
+    }
+    final payload = <String, dynamic>{
+      'uid': newSyncUid(),
+      'kind': kind,
+      'from_account': from,
+      'to_account': to,
+      'from_bank_uid': await bankUid(from),
+      'to_bank_uid': await bankUid(to),
+      'amount': amount,
+      'date': date,
+      'note': note,
+    };
+    await _enqueueSync(bizId, entity: 'txn_transfer', entityId: 0, op: 'create',
+        payload: jsonEncode(payload), uid: payload['uid'] as String);
   }
 
   Future<void> recordBankTransfer({
@@ -3570,8 +3948,10 @@ class Repository {
     required String date,
     String? note,
   }) async {
+    _requirePermission(StaffPermission.banking);
     final db = await _database;
     final bizId = session.businessId!;
+    await _enqueueTransfer(bizId, from: 'bank:$fromAccountId', to: 'bank:$toAccountId', amount: amount, date: date, note: note, kind: 'bank');
     await db.transaction((txn) async {
       await txn.insert('ledger', {
         'business_id': bizId,
@@ -3599,8 +3979,10 @@ class Repository {
     required String date,
     String? note,
   }) async {
+    _requirePermission(StaffPermission.banking);
     final db = await _database;
     final bizId = session.businessId!;
+    await _enqueueTransfer(bizId, from: fromAccount, to: toAccount, amount: amount, date: date, note: note, kind: 'generic');
     await db.transaction((txn) async {
       await txn.insert('ledger', {
         'business_id': bizId,
@@ -3635,8 +4017,11 @@ class Repository {
   }
 
   Future<void> deleteBankAccount(int id) async {
+    _requirePermission(StaffPermission.banking);
     final db = await _database;
     await db.update('bank_accounts', {'inactive': 1}, where: 'id = ?', whereArgs: [id]);
+    final bizId = session.businessId;
+    if (bizId != null) await _enqueueSync(bizId, entity: 'bank_account', entityId: id, op: 'upsert');
   }
 
   Future<CashBankSummary> getCashAndBankSummary(int businessId) async {
@@ -3718,6 +4103,7 @@ class Repository {
   }
 
   Future<int> upsertCheque(Cheque cheque) async {
+    _requirePermission(StaffPermission.banking);
     final db = await _database;
     final bizId = session.businessId!;
     final map = cheque.toMap()..['business_id'] = bizId;
@@ -3727,14 +4113,18 @@ class Repository {
         await _recordChequeLedger(db, bizId, cheque, id, isClear: true);
       }
       await _audit(bizId, action: 'create', entity: 'cheque', entityId: id, after: {'number': cheque.chequeNumber, 'amount': cheque.amount});
+      await _enqueueSync(bizId, entity: 'cheque', entityId: id, op: 'upsert',
+          payload: jsonEncode({if (cheque.status == 'Cleared') '_ledger': 'clear'}));
       return id;
     }
     await db.update('cheques', map, where: 'id = ?', whereArgs: [cheque.id]);
     await _audit(bizId, action: 'update', entity: 'cheque', entityId: cheque.id!, after: {'status': cheque.status, 'amount': cheque.amount});
+    await _enqueueSync(bizId, entity: 'cheque', entityId: cheque.id!, op: 'upsert');
     return cheque.id!;
   }
 
   Future<void> updateChequeStatus(int chequeId, String newStatus, {String? bounceReason, String? clearingDate}) async {
+    _requirePermission(StaffPermission.banking);
     final db = await _database;
     final bizId = session.businessId!;
     final rows = await db.query('cheques', where: 'id = ?', whereArgs: [chequeId]);
@@ -3763,6 +4153,13 @@ class Repository {
     });
 
     await _audit(bizId, action: 'update_status', entity: 'cheque', entityId: chequeId, after: {'status': newStatus, 'bounce_reason': bounceReason});
+    // Tell other phones which ledger effect this status change had, so they post
+    // exactly the same entries (clearing credits the party; bouncing reverses it).
+    final ledgerEffect = (oldStatus == 'Pending' && newStatus == 'Cleared')
+        ? 'clear'
+        : (oldStatus == 'Cleared' && newStatus == 'Bounced') ? 'bounce' : null;
+    await _enqueueSync(bizId, entity: 'cheque', entityId: chequeId, op: 'upsert',
+        payload: jsonEncode({if (ledgerEffect != null) '_ledger': ledgerEffect}));
   }
 
   Future<void> _recordChequeLedger(
@@ -3953,12 +4350,21 @@ class Repository {
   }
 
   Future<void> deleteSalesOrder(int businessId, int orderId) async {
+    _requirePermission(StaffPermission.estimates);
     final db = await _database;
+    String? syncedUid;
+    try {
+      await AppDatabase.ensureSyncSchema(db);
+      syncedUid = await _existingUid(db, 'sales_orders', orderId);
+    } catch (_) {}
     await db.transaction((txn) async {
       await txn.delete('sales_order_items', where: 'order_id = ?', whereArgs: [orderId]);
       await txn.delete('sales_orders', where: 'business_id = ? AND id = ?', whereArgs: [businessId, orderId]);
     });
     await _audit(businessId, action: 'delete', entity: 'sales_order', entityId: orderId);
+    if (syncedUid != null) {
+      await _enqueueSync(businessId, entity: 'txn_sales_order', entityId: orderId, op: 'delete', uid: syncedUid);
+    }
   }
 
   Future<List<PurchaseOrder>> purchaseOrders(int businessId) async {
@@ -3979,7 +4385,13 @@ class Repository {
   }
 
   Future<void> deletePurchaseOrder(int businessId, int orderId) async {
+    _requirePermission(StaffPermission.purchases);
     final db = await _database;
+    String? syncedUid;
+    try {
+      await AppDatabase.ensureSyncSchema(db);
+      syncedUid = await _existingUid(db, 'purchase_orders', orderId);
+    } catch (_) {}
     await db.transaction((txn) async {
       // Revert stock moves for this PO
       final prevMoves = await txn.query('stock_moves',
@@ -4004,6 +4416,10 @@ class Repository {
       await txn.delete('purchase_orders', where: 'business_id = ? AND id = ?', whereArgs: [businessId, orderId]);
     });
     await _audit(businessId, action: 'delete', entity: 'purchase_order', entityId: orderId);
+    // Only a PO other phones received can be removed there.
+    if (syncedUid != null) {
+      await _enqueueSync(businessId, entity: 'txn_purchase_order', entityId: orderId, op: 'delete', uid: syncedUid);
+    }
   }
 
   Future<DeliveryChallan?> deliveryChallan(int businessId, int id) async {
@@ -4069,12 +4485,21 @@ class Repository {
   }
 
   Future<void> deleteDeliveryChallan(int businessId, int id) async {
+    _requirePermission(StaffPermission.estimates);
     final db = await _database;
+    String? syncedUid;
+    try {
+      await AppDatabase.ensureSyncSchema(db);
+      syncedUid = await _existingUid(db, 'delivery_challans', id);
+    } catch (_) {}
     await db.transaction((txn) async {
       await txn.delete('delivery_challan_items', where: 'challan_id = ?', whereArgs: [id]);
       await txn.delete('delivery_challans', where: 'business_id = ? AND id = ?', whereArgs: [businessId, id]);
     });
     await _audit(businessId, action: 'delete', entity: 'delivery_challan', entityId: id);
+    if (syncedUid != null) {
+      await _enqueueSync(businessId, entity: 'txn_challan', entityId: id, op: 'delete', uid: syncedUid);
+    }
   }
 
   Future<List<SalesOrder>> allSalesOrders(int businessId) async {
@@ -4268,6 +4693,7 @@ class Repository {
       'status': 'Converted',
       'notes': 'Converted to Invoice ID: $invoiceId'
     }, where: 'business_id = ? AND id = ?', whereArgs: [bizId, orderId]);
+    await _enqueueSync(bizId, entity: 'txn_sales_order', entityId: orderId, op: 'upsert');
 
     return invoiceId;
   }
@@ -4369,6 +4795,7 @@ class Repository {
     await db.update('delivery_challans', {
       'status': 'Converted',
     }, where: 'business_id = ? AND id = ?', whereArgs: [bizId, challanId]);
+    await _enqueueSync(bizId, entity: 'txn_challan', entityId: challanId, op: 'upsert');
 
     return invoiceId;
   }
@@ -4406,6 +4833,7 @@ class Repository {
       'status': 'Converted',
       'notes': 'Converted to Purchase ID: $purchaseId'
     }, where: 'business_id = ? AND id = ?', whereArgs: [bizId, orderId]);
+    await _enqueueSync(bizId, entity: 'txn_purchase_order', entityId: orderId, op: 'update');
 
     return purchaseId;
   }
@@ -4417,6 +4845,7 @@ class Repository {
     required String toLocation,
     required String date,
   }) async {
+    _requirePermission(StaffPermission.itemsManage);
     final db = await _database;
     final bizId = session.businessId!;
     await db.transaction((txn) async {
@@ -4508,9 +4937,13 @@ class Repository {
 
     // Assets
     final cash = await db.rawQuery("SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account = 'cash'", [businessId]);
-    final bank = await db.rawQuery("SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account = 'bank'", [businessId]);
+    // Named bank accounts post to bank:<id>; include them with the generic bank.
+    final bank = await db.rawQuery("SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND (account = 'bank' OR account LIKE 'bank:%')", [businessId]);
     final receivables = await db.rawQuery("SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account LIKE 'customer:%'", [businessId]);
-    final stock = await db.rawQuery("SELECT COALESCE(SUM(stock * cost_average), 0) AS s FROM products WHERE business_id = ?", [businessId]);
+    final stock = await db.rawQuery(
+        "SELECT COALESCE(SUM(MAX(stock, 0) * CASE WHEN cost_average > 0 THEN cost_average ELSE purchase_price END), 0) AS s "
+        "FROM products WHERE business_id = ? AND COALESCE(inactive, 0) = 0",
+        [businessId]);
 
     sheet['cash'] = (cash.first['s'] as num).toInt();
     sheet['bank'] = (bank.first['s'] as num).toInt();
@@ -4715,10 +5148,15 @@ class Repository {
     return rows.isEmpty ? 0 : rows.first['c'] as int;
   }
 
-  Future<List<SyncRecord>> syncQueue() async {
+  /// Changes still to send. With [businessId], only that business's: the
+  /// cloud session belongs to one business, and another business's changes
+  /// (e.g. the demo store's sample data) must never be sent into it.
+  Future<List<SyncRecord>> syncQueue({int? businessId}) async {
     final db = await _database;
-    final rows = await db.query('sync_queue',
-        orderBy: 'id ASC', where: 'status != ?', whereArgs: ['synced']);
+    final rows = businessId == null
+        ? await db.query('sync_queue', orderBy: 'id ASC', where: 'status != ?', whereArgs: ['synced'])
+        : await db.query('sync_queue',
+            orderBy: 'id ASC', where: 'status != ? AND business_id = ?', whereArgs: ['synced', businessId]);
     return rows.map(SyncRecord.fromMap).toList();
   }
 
@@ -4891,7 +5329,10 @@ class Repository {
     data.forEach((key, value) {
       final col = cols.contains(key) ? key : _snakeCase(key);
       if (!cols.contains(col)) return;
-      if (col == 'id' || col == 'business_id' || col == 'uid' || col.endsWith('_id') || skip.contains(col)) return;
+      // *_id columns are this phone's own row links (customer_id, product_id...)
+      // and are mapped separately. upi_id is ordinary data (the shop's UPI ID).
+      final isLocalLink = col.endsWith('_id') && col != 'upi_id';
+      if (col == 'id' || col == 'business_id' || col == 'uid' || isLocalLink || skip.contains(col)) return;
       if (value is Map || value is List) return;
       if (out.containsKey(col) && key != col) return; // the snake_case field wins over its camelCase twin
       out[col] = value is bool ? (value ? 1 : 0) : value;
@@ -5031,6 +5472,31 @@ class Repository {
         case 'cheques':
           await _applyRemoteCheque(db, bizId, uid, aliasOf, op, data);
           break;
+        case 'txn_return':
+          await _applyRemoteReturn(db, bizId, uid, op, data);
+          break;
+        case 'txn_invoice_settings':
+          await _applyRemoteInvoiceSettings(db, bizId, data);
+          break;
+        case 'txn_recycle_bin':
+          await _applyRemoteRecycleBin(db, bizId, data);
+          break;
+        case 'txn_app_lock':
+          if (session.businessId == bizId) {
+            await session.applySyncedPinHash(data['pin_hash']?.toString());
+          }
+          break;
+        case 'txn_quotation':
+        case 'txn_sales_order':
+        case 'txn_challan':
+          await _applyRemoteDocument(db, bizId, uid, op, data, syncTableFor(entity)!);
+          break;
+        case 'txn_purchase_order':
+          await _applyRemotePurchaseOrder(db, bizId, uid, op, data);
+          break;
+        case 'txn_transfer':
+          await _applyRemoteTransfer(db, bizId, uid, data);
+          break;
         default:
           // Stock moves are not applied: each phone derives stock from the bills,
           // purchases and stock adjustments it receives. Other entities are not
@@ -5047,8 +5513,14 @@ class Repository {
     final name = (data['name'] ?? '').toString().trim();
     final phone = (data['phone'] ?? '').toString().trim();
     var row = await _rowByUid(db, table, bizId, uid, aliasOf);
-    if (row == null && phone.isNotEmpty) {
-      final rows = await db.query(table, where: 'business_id = ? AND phone = ?', whereArgs: [bizId, phone], limit: 1);
+    // Same phone AND same name only: two different parties can share a
+    // number (family shops, one owner's two firms); merging them made one
+    // phone show fewer parties than the other.
+    if (row == null && phone.isNotEmpty && name.isNotEmpty) {
+      final rows = await db.query(table,
+          where: 'business_id = ? AND phone = ? AND LOWER(TRIM(name)) = ?',
+          whereArgs: [bizId, phone, name.toLowerCase()],
+          limit: 1);
       if (rows.isNotEmpty) row = rows.first;
     }
     if (row == null && name.isNotEmpty) {
@@ -5114,7 +5586,18 @@ class Repository {
       if (values.isNotEmpty) await db.update('products', values, where: 'id = ?', whereArgs: [id]);
       final current = (row['stock'] as num?)?.toDouble() ?? 0.0;
       double? next;
-      if (delta != null) {
+      final stockSet = _safeDouble(data['_stockSet']);
+      Future<bool> hasOwnUnsentStockChanges() async {
+        final pending = await db.rawQuery(
+          "SELECT COUNT(*) AS c FROM sync_queue WHERE business_id = ? AND status != 'synced' AND ((entity = 'product' AND entity_id = ?) OR entity IN ('invoice', 'purchase', 'stock_move', 'txn_return', 'txn_purchase_order'))",
+          [bizId, id],
+        );
+        return ((pending.first['c'] as int?) ?? 0) > 0;
+      }
+      if (stockSet != null && !await hasOwnUnsentStockChanges()) {
+        // A stock count from the other phone: take the exact figure.
+        if ((stockSet - current).abs() > 1e-9) next = stockSet;
+      } else if (delta != null) {
         if (delta.abs() > 1e-9) next = current + delta;
       } else if (data['originDevice'] == null) {
         // Change from an older app version, which only sends absolute stock: keep
@@ -5612,13 +6095,17 @@ class Repository {
       if (rows.isNotEmpty) row = rows.first;
     }
     if (op == 'delete') {
-      if (row != null) await deleteStaffMember(bizId, row['id'] as int);
+      if (row != null) {
+        await deleteStaffMember(bizId, row['id'] as int);
+        await _refreshSignedInStaff(db, row['id'] as int);
+      }
       return;
     }
     final values = await _remoteColumns(db, 'staff_members', data);
     if (row != null) {
       await _adoptUid(db, 'staff_members', row, uid);
       if (values.isNotEmpty) await db.update('staff_members', values, where: 'id = ?', whereArgs: [row['id']]);
+      await _refreshSignedInStaff(db, row['id'] as int);
     } else {
       final name = (data['name'] ?? '').toString().trim();
       if (name.isEmpty || phone.isEmpty) return;
@@ -5632,6 +6119,66 @@ class Repository {
         'uid': uid,
       });
     }
+  }
+
+  /// The owner changed (or removed) the staff member signed in on this phone:
+  /// their new access applies right away; removed staff are signed out.
+  Future<void> _refreshSignedInStaff(Database db, int staffId) async {
+    if (!session.isStaff || session.staffMemberId != staffId) return;
+    final rows = await db.query('staff_members', where: 'id = ?', whereArgs: [staffId], limit: 1);
+    if (rows.isEmpty) return;
+    final staff = StaffMember.fromMap(rows.first);
+    if (!staff.isActive) {
+      await session.logout();
+      return;
+    }
+    await session.applyStaffAccess(
+      role: staff.role,
+      title: staff.roleTitle,
+      permissions: staff.permissions == null ? null : staff.effectivePermissions,
+    );
+  }
+
+  /// Staff added before release 1.0.18 were never stored by the server, so
+  /// they could not sign in on their own phone. Sends them once from the
+  /// owner's phone.
+  Future<void> shareStaffWithCloudOnce(int businessId) async {
+    if (session.isStaff) return;
+    final prefs = await SharedPreferences.getInstance();
+    // v2 (app 1.0.20): every owner phone sends its staff once more, so staff
+    // who were added before staff sign-in existed can sign in. Runs after a
+    // download, so a person removed on another phone is sent as removed.
+    final key = 'staff_cloud_shared_v2.$businessId';
+    if (prefs.getBool(key) == true) return;
+    final db = await _database;
+    final rows = await db.query('staff_members', where: 'business_id = ?', whereArgs: [businessId]);
+    for (final r in rows) {
+      final staff = StaffMember.fromMap(r);
+      await _enqueueSync(businessId,
+          entity: 'staff',
+          entityId: staff.id!,
+          op: staff.isActive ? 'upsert' : 'delete',
+          payload: jsonEncode(staff.toMap()));
+    }
+    await prefs.setBool(key, true);
+  }
+
+  /// Keeps a copy of the staff member who just signed in on this phone (from
+  /// the cloud), so the session has a local id. Not synced back: it is the
+  /// owner's record. Matching later updates find it by phone.
+  Future<int> cacheSignedInStaff(StaffMember staff, {String? uid}) async {
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    final rows = await db.query('staff_members',
+        where: 'business_id = ? AND phone = ?', whereArgs: [staff.businessId, staff.phone], limit: 1);
+    final map = staff.toMap()..remove('id');
+    if (uid != null && uid.isNotEmpty) map['uid'] = uid;
+    if (rows.isNotEmpty) {
+      final id = rows.first['id'] as int;
+      await db.update('staff_members', map, where: 'id = ?', whereArgs: [id]);
+      return id;
+    }
+    return db.insert('staff_members', map);
   }
 
   Future<void> _applyRemoteBankAccount(
@@ -5676,12 +6223,15 @@ class Repository {
           data['party_uid'] ?? data['partyUid'], data['party_name'] ?? data['partyName']);
     }
     values.removeWhere((k, v) => (k == 'bank_account_id' || k == 'party_id') && v == null);
+    final oldStatus = row?['status']?.toString();
+    int chequeId;
     if (row != null) {
       await _adoptUid(db, 'cheques', row, uid);
       if (values.isNotEmpty) await db.update('cheques', values, where: 'id = ?', whereArgs: [row['id']]);
+      chequeId = row['id'] as int;
     } else {
       if (chqNum.isEmpty) return;
-      await db.insert('cheques', {
+      chequeId = await db.insert('cheques', {
         'type': 'in',
         'date': todayIso(),
         ...values,
@@ -5690,6 +6240,233 @@ class Repository {
         'uid': uid,
       });
     }
+
+    // Post the same ledger entries the other phone posted when it cleared or
+    // bounced the cheque (this is what moves To Collect / To Pay and the bank).
+    final effect = data['_ledger']?.toString();
+    if (effect == null) return;
+    final saved = await db.query('cheques', where: 'id = ?', whereArgs: [chequeId], limit: 1);
+    if (saved.isEmpty) return;
+    final chq = Cheque.fromMap(saved.first);
+    final already = await db.query('ledger',
+        columns: ['id'],
+        where: 'business_id = ? AND ref_id = ? AND ref_type = ?',
+        whereArgs: [bizId, chequeId, effect == 'clear' ? 'cheque_clear' : 'cheque_bounce'],
+        limit: 1);
+    if (already.isNotEmpty) return; // delivered twice: post once
+    if (effect == 'clear' && oldStatus != 'Cleared') {
+      await _recordChequeLedger(db, bizId, chq, chequeId, isClear: true);
+    } else if (effect == 'bounce') {
+      await _recordChequeLedger(db, bizId, chq, chequeId, isClear: false, isBounce: true, reason: chq.bounceReason);
+    }
+  }
+
+  /// Lines of a return / purchase order as this phone's own records. A line
+  /// whose product has not reached this phone yet stops the apply, so the
+  /// change is parked and retried instead of moving the wrong stock.
+  Future<List<InvoiceLine>> _remoteLines(Database db, int bizId, Map<String, dynamic> data) async {
+    final lines = <InvoiceLine>[];
+    final raw = data['items'];
+    if (raw is! List) return lines;
+    for (final r in raw) {
+      if (r is! Map) continue;
+      final it = Map<String, dynamic>.from(r);
+      final name = (it['name'] ?? 'Item').toString();
+      final productUid = it['product_uid'] ?? it['productUid'];
+      int? productId = await _localIdForUid(db, 'products', bizId, productUid);
+      if (productId == null && it['product_id'] != null) {
+        productId = await _localIdByName(db, 'products', bizId, name);
+        if (productId == null && productUid != null) {
+          throw StateError('product $productUid not on this phone yet');
+        }
+      }
+      lines.add(InvoiceLine(
+        productId: productId,
+        name: name,
+        hsn: it['hsn']?.toString(),
+        gstRate: _safeInt(it['gst_rate'] ?? it['gstRate']) ?? 0,
+        quantity: _safeDouble(it['quantity']) ?? 0,
+        price: _safeInt(it['price']) ?? 0,
+        discount: _safeInt(it['discount']) ?? 0,
+        taxable: _safeInt(it['taxable']) ?? 0,
+        tax: _safeInt(it['tax']) ?? 0,
+        unit: it['unit']?.toString(),
+      ));
+    }
+    return lines;
+  }
+
+  Future<void> _applyRemoteReturn(
+    Database db, int bizId, String? uid, String op, Map<String, dynamic> data,
+  ) async {
+    if (op == 'delete' || uid == null) return; // returns are never edited or deleted in the app
+    if (await _rowByUid(db, 'returns', bizId, uid, null) != null) return; // already applied
+    final partyType = (data['party_type'] ?? data['partyType'] ?? 'customer').toString();
+    final partyName = data['party_name'] ?? data['partyName'];
+    final partyUid = data['party_uid'] ?? data['partyUid'];
+    final partyId = await _localParty(db, partyType == 'supplier' ? 'suppliers' : 'customers', bizId, partyUid, partyName);
+    if (partyId == null && partyUid != null) throw StateError('party $partyUid not on this phone yet');
+    final ret = TransactionReturn(
+      businessId: bizId,
+      number: (data['number'] ?? '').toString(),
+      invoiceId: await _localIdForUid(db, 'invoices', bizId, data['invoice_uid'] ?? data['invoiceUid']),
+      partyId: partyId,
+      partyName: partyName?.toString(),
+      partyType: partyType,
+      date: (data['date'] ?? todayIso()).toString(),
+      subtotal: _safeInt(data['subtotal']) ?? 0,
+      taxable: _safeInt(data['taxable']) ?? 0,
+      tax: _safeInt(data['tax']) ?? 0,
+      total: _safeInt(data['total']) ?? 0,
+      reason: data['reason']?.toString(),
+      status: (data['status'] ?? 'Finalized').toString(),
+      lines: await _remoteLines(db, bizId, data),
+    );
+    final id = await finalizeReturn(ret);
+    await db.update('returns', {'uid': uid}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// Documents that are copied as they are between phones (no stock or
+  /// account effect of their own): header table → (items table, link column).
+  static const Map<String, (String, String)> _documentItems = {
+    'quotations': ('quotation_items', 'quotation_id'),
+    'sales_orders': ('sales_order_items', 'order_id'),
+    'delivery_challans': ('delivery_challan_items', 'challan_id'),
+  };
+
+  /// Keeps this phone's copy of an estimate / sales order / delivery challan
+  /// identical to the phone that changed it. A product or customer that has not
+  /// arrived yet parks the change for a retry (nothing half-applied).
+  Future<void> _applyRemoteDocument(
+    Database db, int bizId, String? uid, String op, Map<String, dynamic> data, String table,
+  ) async {
+    if (uid == null) return;
+    final (itemsTable, fk) = _documentItems[table]!;
+    final row = await _rowByUid(db, table, bizId, uid, null);
+    if (op == 'delete') {
+      if (row != null) {
+        await db.transaction((txn) async {
+          await txn.delete(itemsTable, where: '$fk = ?', whereArgs: [row['id']]);
+          await txn.delete(table, where: 'id = ?', whereArgs: [row['id']]);
+        });
+      }
+      return;
+    }
+
+    final header = await _remoteColumns(db, table, data);
+    final customerUid = data['customer_uid'] ?? data['customerUid'];
+    final customerName = data['customer_name'] ?? data['customerName'];
+    final customerId = await _localParty(db, 'customers', bizId, customerUid, customerName);
+    if (customerId == null && customerUid != null) throw StateError('customer $customerUid not on this phone yet');
+    header['customer_id'] = customerId;
+    if (table == 'delivery_challans') {
+      header['invoice_id'] = await _localIdForUid(db, 'invoices', bizId, data['invoice_uid']);
+    }
+
+    // Resolve every item first, so a missing product changes nothing.
+    final items = <Map<String, Object?>>[];
+    final rawItems = data['items'];
+    if (rawItems is List) {
+      for (final raw in rawItems) {
+        if (raw is! Map) continue;
+        final m = Map<String, dynamic>.from(raw);
+        final values = await _remoteColumns(db, itemsTable, m);
+        final productUid = m['product_uid'] ?? m['productUid'];
+        final productId = await _localIdForUid(db, 'products', bizId, productUid) ??
+            await _localIdByName(db, 'products', bizId, m['name']);
+        if (productId == null && productUid != null) throw StateError('product $productUid not on this phone yet');
+        values['product_id'] = productId;
+        items.add(values);
+      }
+    }
+
+    await db.transaction((txn) async {
+      int id;
+      if (row != null) {
+        id = row['id'] as int;
+        await txn.update(table, header, where: 'id = ?', whereArgs: [id]);
+      } else {
+        id = await txn.insert(table, {...header, 'business_id': bizId, 'uid': uid});
+      }
+      if (rawItems is List) {
+        await txn.delete(itemsTable, where: '$fk = ?', whereArgs: [id]);
+        for (final it in items) {
+          await txn.insert(itemsTable, {...it, fk: id});
+        }
+      }
+      // Estimate numbers continue after the highest one seen on any phone.
+      if (table == 'quotations') {
+        final seq = InvoiceNumbering.extractSequence((header['number'] ?? '').toString());
+        if (seq != null) {
+          await txn.rawUpdate(
+              'UPDATE businesses SET quotation_sequence = ? WHERE id = ? AND COALESCE(quotation_sequence, 0) < ?',
+              [seq, bizId, seq]);
+        }
+      }
+    });
+  }
+
+  Future<void> _applyRemotePurchaseOrder(
+    Database db, int bizId, String? uid, String op, Map<String, dynamic> data,
+  ) async {
+    if (uid == null) return;
+    final row = await _rowByUid(db, 'purchase_orders', bizId, uid, null);
+    if (op == 'delete') {
+      if (row != null) await deletePurchaseOrder(bizId, row['id'] as int);
+      return;
+    }
+    final supplierName = data['supplier_name'] ?? data['supplierName'];
+    final supplierUid = data['supplier_uid'] ?? data['supplierUid'];
+    final supplierId = await _localParty(db, 'suppliers', bizId, supplierUid, supplierName);
+    if (supplierId == null && supplierUid != null) throw StateError('supplier $supplierUid not on this phone yet');
+    final order = PurchaseOrder(
+      id: row?['id'] as int?,
+      businessId: bizId,
+      number: (data['number'] ?? '').toString(),
+      supplierId: supplierId,
+      supplierName: supplierName?.toString(),
+      date: (data['date'] ?? todayIso()).toString(),
+      expectedDate: (data['expected_date'] ?? data['expectedDate'])?.toString(),
+      status: (data['status'] ?? 'Draft').toString(),
+      total: _safeInt(data['total']) ?? 0,
+      notes: data['notes']?.toString(),
+      lines: await _remoteLines(db, bizId, data),
+    );
+    if (row != null) {
+      await updatePurchaseOrder(order);
+    } else {
+      final id = await finalizePurchaseOrder(order);
+      await db.update('purchase_orders', {'uid': uid}, where: 'id = ?', whereArgs: [id]);
+    }
+  }
+
+  Future<void> _applyRemoteTransfer(Database db, int bizId, String? uid, Map<String, dynamic> data) async {
+    if (uid == null) return;
+    final key = 'applied.txn_transfer.$uid';
+    final done = await db.query('sync_meta', where: 'key = ?', whereArgs: [key], limit: 1);
+    if (done.isNotEmpty) return; // delivered twice: apply once
+    Future<String> local(String? account, Object? bankUid) async {
+      final a = (account ?? '').trim();
+      if (!a.startsWith('bank:')) return a.isEmpty ? 'cash' : a;
+      final id = await _localIdForUid(db, 'bank_accounts', bizId, bankUid);
+      if (id == null) throw StateError('bank account $bankUid not on this phone yet');
+      return 'bank:$id';
+    }
+    final from = await local(data['from_account']?.toString(), data['from_bank_uid']);
+    final to = await local(data['to_account']?.toString(), data['to_bank_uid']);
+    final amount = _safeInt(data['amount']) ?? 0;
+    final date = (data['date'] ?? todayIso()).toString();
+    final note = data['note']?.toString();
+    if ((data['kind'] ?? '') == 'bank') {
+      await recordBankTransfer(
+        fromAccountId: int.parse(from.substring(5)),
+        toAccountId: int.parse(to.substring(5)),
+        amount: amount, date: date, note: note,
+      );
+    } else {
+      await recordTransfer(fromAccount: from, toAccount: to, amount: amount, date: date, note: note);
+    }
+    await db.insert('sync_meta', {'key': key, 'value': timestampNow()}, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   /// Keeps a remote change that could not be applied so it is retried later
@@ -5764,12 +6541,12 @@ class Repository {
       dateArgs = [date];
     }
 
-    final salesToday = await sumOf('invoices', 'total', 'business_id = ? AND $dateFilter', [businessId, ...dateArgs]);
-    final taxableToday = await sumOf('invoices', 'CASE WHEN taxable > 0 THEN taxable ELSE total END', 'business_id = ? AND $dateFilter', [businessId, ...dateArgs]);
+    final salesToday = await sumOf('invoices', 'total', "business_id = ? AND $dateFilter AND status != 'Cancelled'", [businessId, ...dateArgs]);
+    final taxableToday = await sumOf('invoices', 'CASE WHEN taxable > 0 THEN taxable ELSE total END', "business_id = ? AND $dateFilter AND status != 'Cancelled'", [businessId, ...dateArgs]);
     final returnsToday = await sumOf('returns', 'taxable', "business_id = ? AND $dateFilter AND party_type = 'customer'", [businessId, ...dateArgs]);
     final purchasesToday = await sumOf('expenses', 'amount', "business_id = ? AND $dateFilter AND category = 'Purchase'", [businessId, ...dateArgs]);
     final expensesToday = await sumOf('expenses', 'amount', "business_id = ? AND $dateFilter AND category != 'Purchase'", [businessId, ...dateArgs]);
-    final cogsToday = await sumOf('ledger', 'debit', "business_id = ? AND $dateFilter AND account = 'cogs'", [businessId, ...dateArgs]);
+    final cogsToday = await sumOf('ledger', 'debit - credit', "business_id = ? AND $dateFilter AND account = 'cogs'", [businessId, ...dateArgs]);
     final receivables = await db.rawQuery(
         "SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account LIKE 'customer:%'",
         [businessId]);
@@ -5779,9 +6556,10 @@ class Repository {
     final cash = await db.rawQuery(
         "SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account = 'cash'", [businessId]);
     final bank = await db.rawQuery(
-        "SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account = 'bank'", [businessId]);
+        "SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND (account = 'bank' OR account LIKE 'bank:%')", [businessId]);
     final stockValue = await db.rawQuery(
-        'SELECT COALESCE(SUM(stock * cost_average), 0) AS s FROM products WHERE business_id = ?', [businessId]);
+        'SELECT COALESCE(SUM(MAX(stock, 0) * CASE WHEN cost_average > 0 THEN cost_average ELSE purchase_price END), 0) AS s '
+        'FROM products WHERE business_id = ? AND COALESCE(inactive, 0) = 0', [businessId]);
 
     final receivablePaise = receivables.isEmpty ? 0 : (receivables.first['s'] as num).toInt();
     return {
@@ -5849,6 +6627,16 @@ class Repository {
       comparisonLabel = 'vs yesterday';
     }
 
+    // Compare like with like: "This Month" on the 3rd is compared with the
+    // first 3 days of last month, not the whole of last month (which made
+    // every period-to-date figure look like a big drop).
+    if (timeframe == 'This Week' || timeframe == 'This Month' || timeframe == 'This Year') {
+      final today = DateTime(now.year, now.month, now.day);
+      final elapsedDays = today.difference(curStart).inDays;
+      final sameSpanEnd = DateTime(prevStart.year, prevStart.month, prevStart.day + elapsedDays);
+      if (sameSpanEnd.isBefore(prevEnd)) prevEnd = sameSpanEnd;
+    }
+
     final curFrom = isoDate(curStart);
     final curTo = isoDate(curEnd);
     final prevFrom = isoDate(prevStart);
@@ -5867,12 +6655,12 @@ class Repository {
       return rows.isEmpty ? 0 : (rows.first['s'] as num).toInt();
     }
 
-    final prevSales = await sumOf('invoices', 'total', 'business_id = ? AND date >= ? AND date <= ?', [businessId, prevFrom, prevTo]);
-    final prevTaxable = await sumOf('invoices', 'CASE WHEN taxable > 0 THEN taxable ELSE total END', 'business_id = ? AND date >= ? AND date <= ?', [businessId, prevFrom, prevTo]);
+    final prevSales = await sumOf('invoices', 'total', "business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled'", [businessId, prevFrom, prevTo]);
+    final prevTaxable = await sumOf('invoices', 'CASE WHEN taxable > 0 THEN taxable ELSE total END', "business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled'", [businessId, prevFrom, prevTo]);
     final prevReturns = await sumOf('returns', 'taxable', "business_id = ? AND date >= ? AND date <= ? AND party_type = 'customer'", [businessId, prevFrom, prevTo]);
     final prevPurchases = await sumOf('expenses', 'amount', "business_id = ? AND date >= ? AND date <= ? AND category = 'Purchase'", [businessId, prevFrom, prevTo]);
     final prevExpenses = await sumOf('expenses', 'amount', "business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase'", [businessId, prevFrom, prevTo]);
-    final prevCogs = await sumOf('ledger', 'debit', "business_id = ? AND date >= ? AND date <= ? AND account = 'cogs'", [businessId, prevFrom, prevTo]);
+    final prevCogs = await sumOf('ledger', 'debit - credit', "business_id = ? AND date >= ? AND date <= ? AND account = 'cogs'", [businessId, prevFrom, prevTo]);
 
     final curSales = baseTotals['salesToday'] ?? 0;
     final curTaxable = baseTotals['taxableToday'] ?? 0;
@@ -5898,11 +6686,11 @@ class Repository {
     if (timeframe == 'This Year') {
       final curYearStr = curStart.year.toString();
       final salesByMonth = await db.rawQuery(
-        "SELECT substr(date, 6, 2) AS m, COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? GROUP BY m",
+        "SELECT substr(date, 6, 2) AS m, COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled' GROUP BY m",
         [businessId, '$curYearStr-01-01', '$curYearStr-12-31'],
       );
       final taxByMonth = await db.rawQuery(
-        "SELECT substr(date, 6, 2) AS m, COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? GROUP BY m",
+        "SELECT substr(date, 6, 2) AS m, COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled' GROUP BY m",
         [businessId, '$curYearStr-01-01', '$curYearStr-12-31'],
       );
       final retByMonth = await db.rawQuery(
@@ -5910,7 +6698,7 @@ class Repository {
         [businessId, '$curYearStr-01-01', '$curYearStr-12-31'],
       );
       final cogsByMonth = await db.rawQuery(
-        "SELECT substr(date, 6, 2) AS m, COALESCE(SUM(debit), 0) AS s FROM ledger WHERE business_id = ? AND date >= ? AND date <= ? AND account = 'cogs' GROUP BY m",
+        "SELECT substr(date, 6, 2) AS m, COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND date >= ? AND date <= ? AND account = 'cogs' GROUP BY m",
         [businessId, '$curYearStr-01-01', '$curYearStr-12-31'],
       );
       final expByMonth = await db.rawQuery(
@@ -5934,11 +6722,11 @@ class Repository {
     } else if (timeframe == 'This Month') {
       final lastDay = curEnd.day;
       final salesByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? GROUP BY date",
+        "SELECT date, COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled' GROUP BY date",
         [businessId, curFrom, curTo],
       );
       final taxByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? GROUP BY date",
+        "SELECT date, COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled' GROUP BY date",
         [businessId, curFrom, curTo],
       );
       final retByDay = await db.rawQuery(
@@ -5946,7 +6734,7 @@ class Repository {
         [businessId, curFrom, curTo],
       );
       final cogsByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(debit), 0) AS s FROM ledger WHERE business_id = ? AND date >= ? AND date <= ? AND account = 'cogs' GROUP BY date",
+        "SELECT date, COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND date >= ? AND date <= ? AND account = 'cogs' GROUP BY date",
         [businessId, curFrom, curTo],
       );
       final expByDay = await db.rawQuery(
@@ -5969,11 +6757,11 @@ class Repository {
       }
     } else if (timeframe == 'This Week') {
       final salesByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? GROUP BY date",
+        "SELECT date, COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled' GROUP BY date",
         [businessId, curFrom, curTo],
       );
       final taxByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? GROUP BY date",
+        "SELECT date, COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled' GROUP BY date",
         [businessId, curFrom, curTo],
       );
       final retByDay = await db.rawQuery(
@@ -5981,7 +6769,7 @@ class Repository {
         [businessId, curFrom, curTo],
       );
       final cogsByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(debit), 0) AS s FROM ledger WHERE business_id = ? AND date >= ? AND date <= ? AND account = 'cogs' GROUP BY date",
+        "SELECT date, COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND date >= ? AND date <= ? AND account = 'cogs' GROUP BY date",
         [businessId, curFrom, curTo],
       );
       final expByDay = await db.rawQuery(
@@ -6005,11 +6793,11 @@ class Repository {
     } else if (timeframe == 'Custom Range' || (customStart != null && customEnd != null)) {
       final days = curEnd.difference(curStart).inDays + 1;
       final salesByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? GROUP BY date",
+        "SELECT date, COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled' GROUP BY date",
         [businessId, curFrom, curTo],
       );
       final taxByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? GROUP BY date",
+        "SELECT date, COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled' GROUP BY date",
         [businessId, curFrom, curTo],
       );
       final retByDay = await db.rawQuery(
@@ -6017,7 +6805,7 @@ class Repository {
         [businessId, curFrom, curTo],
       );
       final cogsByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(debit), 0) AS s FROM ledger WHERE business_id = ? AND date >= ? AND date <= ? AND account = 'cogs' GROUP BY date",
+        "SELECT date, COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND date >= ? AND date <= ? AND account = 'cogs' GROUP BY date",
         [businessId, curFrom, curTo],
       );
       final expByDay = await db.rawQuery(
@@ -6065,18 +6853,18 @@ class Repository {
       final d = isoDate(now.subtract(Duration(days: i)));
       if (metric == 'sales') {
         final rows = await db.rawQuery(
-            'SELECT COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date = ?',
+            'SELECT COALESCE(SUM(total), 0) AS s FROM invoices WHERE business_id = ? AND date = ? AND status != \'Cancelled\'',
             [businessId, d]);
         data.add((rows.first['s'] as num).toDouble() / 100);
       } else if (metric == 'profit') {
         final rev = await db.rawQuery(
-            'SELECT COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date = ?',
+            'SELECT COALESCE(SUM(CASE WHEN taxable > 0 THEN taxable ELSE total END), 0) AS s FROM invoices WHERE business_id = ? AND date = ? AND status != \'Cancelled\'',
             [businessId, d]);
         final ret = await db.rawQuery(
             "SELECT COALESCE(SUM(taxable), 0) AS s FROM returns WHERE business_id = ? AND date = ? AND party_type = 'customer'",
             [businessId, d]);
         final cogs = await db.rawQuery(
-            "SELECT COALESCE(SUM(debit), 0) AS s FROM ledger WHERE business_id = ? AND date = ? AND account = 'cogs'",
+            "SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND date = ? AND account = 'cogs'",
             [businessId, d]);
         final exp = await db.rawQuery(
             "SELECT COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND date = ? AND category != 'Purchase'",
@@ -6131,7 +6919,7 @@ class Repository {
     final now = DateTime.now();
     final thresholdDate = isoDate(now.add(Duration(days: daysThreshold)));
     final rows = await db.rawQuery(
-      'SELECT COUNT(*) AS c FROM products WHERE business_id = ? AND inactive = 0 AND expiry_date IS NOT NULL AND expiry_date != "" AND expiry_date <= ?',
+      'SELECT COUNT(*) AS c FROM products WHERE business_id = ? AND inactive = 0 AND expiry_date IS NOT NULL AND expiry_date != \'\' AND expiry_date <= ?',
       [businessId, thresholdDate],
     );
     return rows.isEmpty ? 0 : (rows.first['c'] as num).toInt();
@@ -6143,7 +6931,7 @@ class Repository {
     final thresholdDate = isoDate(now.add(Duration(days: daysThreshold)));
     final rows = await db.query(
       'products',
-      where: 'business_id = ? AND inactive = 0 AND expiry_date IS NOT NULL AND expiry_date != "" AND expiry_date <= ?',
+      where: 'business_id = ? AND inactive = 0 AND expiry_date IS NOT NULL AND expiry_date != \'\' AND expiry_date <= ?',
       whereArgs: [businessId, thresholdDate],
       orderBy: 'expiry_date ASC',
     );
@@ -6160,6 +6948,21 @@ class Repository {
     );
     if (rows.isEmpty) return (0, 0);
     return ((rows.first['c'] as num).toInt(), (rows.first['s'] as num).toInt());
+  }
+
+  /// Unpaid customer bills whose payment due date is within [days] days or
+  /// already past. Cancelled and fully paid bills are left out.
+  Future<List<Invoice>> invoicesDueSoon(int businessId, {int days = 5}) async {
+    final db = await _database;
+    final limit = isoDate(DateTime.now().add(Duration(days: days)));
+    final rows = await db.query(
+      'invoices',
+      where: "business_id = ? AND status != 'Paid' AND status != 'Cancelled' "
+          "AND due_date IS NOT NULL AND due_date != '' AND due_date <= ? AND total > amount_paid",
+      whereArgs: [businessId, limit],
+      orderBy: 'due_date ASC',
+    );
+    return rows.map(Invoice.fromMap).toList();
   }
 
   Future<List<Invoice>> overdueInvoices(int businessId) async {
@@ -6672,6 +7475,40 @@ class Repository {
       whereArgs: retArgs,
     );
 
+    // Each document's lines per GST rate: the portal needs one entry per rate
+    // (a bill with 5% and 18% items is two entries, never one "11%" entry).
+    Future<List<Map<String, dynamic>>> withRates(
+        List<Map<String, dynamic>> list, String itemTable, String fk) async {
+      if (list.isEmpty) return list;
+      final ids = list.map((r) => r['id']).whereType<int>().toList();
+      final byDoc = <int, List<Map<String, dynamic>>>{};
+      for (var i = 0; i < ids.length; i += 400) {
+        final chunk = ids.sublist(i, min(i + 400, ids.length));
+        final rateRows = await db.rawQuery(
+          'SELECT $fk AS doc, gst_rate AS rt, SUM(taxable) AS txval, SUM(tax) AS tax '
+          'FROM $itemTable WHERE $fk IN (${List.filled(chunk.length, '?').join(',')}) '
+          'GROUP BY $fk, gst_rate ORDER BY gst_rate',
+          chunk,
+        );
+        for (final rr in rateRows) {
+          byDoc.putIfAbsent(rr['doc'] as int, () => []).add({
+            'rt': (rr['rt'] as num?)?.toDouble() ?? 0,
+            'txval': (rr['txval'] as num?)?.toInt() ?? 0,
+            'tax': (rr['tax'] as num?)?.toInt() ?? 0,
+          });
+        }
+      }
+      return [
+        for (final r in list) {...r, 'rate_lines': byDoc[r['id']] ?? const <Map<String, dynamic>>[]},
+      ];
+    }
+
+    final b2bR = await withRates(b2b, 'invoice_items', 'invoice_id');
+    final b2clR = await withRates(b2cl, 'invoice_items', 'invoice_id');
+    final b2csR = await withRates(b2cs, 'invoice_items', 'invoice_id');
+    final expR = await withRates(exp, 'invoice_items', 'invoice_id');
+    final retR = await withRates(retRows.map((r) => Map<String, dynamic>.from(r)).toList(), 'return_items', 'return_id');
+
     Gstr1Section buildSection(String code, String title, String subtitle, List<Map<String, dynamic>> list) {
       int taxable = 0;
       int cgst = 0;
@@ -6701,11 +7538,11 @@ class Repository {
     }
 
     return [
-      buildSection('B2B', '4A, 4B, 6B, 6C - B2B Invoices', 'Registered business clients with GSTIN', b2b),
-      buildSection('B2CL', '5A, 5B - B2C Large Invoices', 'Inter-state unregistered supplies > ₹1 Lakh', b2cl),
-      buildSection('EXP', '6A, 6B - Export Invoices', 'Exports under LUT/bond or with tax payment & SEZ supplies', exp),
-      buildSection('B2CS', '7 - B2C Small Invoices', 'Intra-state & small inter-state retail supplies', b2cs),
-      buildSection('CDNR', '9B - Credit / Debit Notes', 'Registered & unregistered sales returns/refunds', retRows),
+      buildSection('B2B', '4A, 4B, 6B, 6C - B2B Invoices', 'Registered business clients with GSTIN', b2bR),
+      buildSection('B2CL', '5A, 5B - B2C Large Invoices', 'Inter-state unregistered supplies > ₹1 Lakh', b2clR),
+      buildSection('EXP', '6A, 6B - Export Invoices', 'Exports under LUT/bond or with tax payment & SEZ supplies', expR),
+      buildSection('B2CS', '7 - B2C Small Invoices', 'Intra-state & small inter-state retail supplies', b2csR),
+      buildSection('CDNR', '9B - Credit / Debit Notes', 'Registered & unregistered sales returns/refunds', retR),
       buildSection('CANC', '13 - Cancelled Documents', 'Cancelled invoices under MCA compliance', cancelled),
     ];
   }
@@ -7136,7 +7973,7 @@ class Repository {
     String? toDate,
   }) async {
     final db = await _database;
-    final where = <String>['business_id = ?'];
+    final where = <String>['business_id = ?', "status != 'Cancelled'"];
     final args = <Object?>[businessId];
     if (fromDate != null && fromDate.isNotEmpty) {
       where.add('date >= ?');
@@ -7252,7 +8089,7 @@ class Repository {
     String? toDate,
   }) async {
     final db = await _database;
-    final where = <String>['business_id = ?'];
+    final where = <String>['business_id = ?', "status != 'Cancelled'"];
     final args = <Object?>[businessId];
     if (fromDate != null && fromDate.isNotEmpty) {
       where.add('date >= ?');
@@ -7321,8 +8158,10 @@ class Repository {
 
   Future<int> upsertStaffMember(StaffMember staff) async {
     final db = await _database;
+    await _requireStaffEditAllowed(db, staff);
     final map = staff.toMap();
     if (staff.id == null) {
+      await _assertQuota(db, staff.businessId, 'staff');
       final id = await db.insert('staff_members', map);
       await _audit(staff.businessId, action: 'create', entity: 'staff', entityId: id, after: map);
       await _enqueueSync(staff.businessId, entity: 'staff', entityId: id, op: 'create', payload: jsonEncode(map));
@@ -7334,10 +8173,259 @@ class Repository {
     return staff.id!;
   }
 
+  // ===================== Recycle bin (12 hours) =====================
+
+  static const Duration recycleWindow = Duration(hours: 12);
+
+  Future<void> _ensureRecycleBin(DatabaseExecutor db) => db.execute('''
+    CREATE TABLE IF NOT EXISTS recycle_bin (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      business_id INTEGER NOT NULL,
+      uid TEXT,
+      entity TEXT NOT NULL,
+      title TEXT,
+      subtitle TEXT,
+      amount INTEGER DEFAULT 0,
+      snapshot TEXT,
+      deleted_at TEXT NOT NULL,
+      deleted_by TEXT,
+      restored_at TEXT,
+      restored_as TEXT
+    )''');
+
+  Map<String, Object?> _binPayload(Map<String, Object?> row) => {
+        for (final k in const ['uid', 'entity', 'title', 'subtitle', 'amount', 'snapshot', 'deleted_at', 'deleted_by', 'restored_at', 'restored_as'])
+          k: row[k],
+      };
+
+  Future<String?> _uidOf(DatabaseExecutor db, String table, Object? id) async {
+    if (id == null) return null;
+    final rows = await db.query(table, columns: ['uid'], where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isEmpty ? null : rows.first['uid'] as String?;
+  }
+
+  /// Keeps what was deleted for 12 hours (on every phone of the business).
+  Future<void> _putInRecycleBin(
+    int businessId, {
+    required String entity,
+    required String title,
+    String subtitle = '',
+    int amount = 0,
+    required Map<String, Object?> snapshot,
+  }) async {
+    if (_isRemoteApply) return; // the deleting phone sends its own entry
+    try {
+      final db = await _database;
+      await _ensureRecycleBin(db);
+      final row = <String, Object?>{
+        'business_id': businessId,
+        'uid': Repository.newSyncUid(),
+        'entity': entity,
+        'title': title,
+        'subtitle': subtitle,
+        'amount': amount,
+        'snapshot': jsonEncode(snapshot),
+        'deleted_at': DateTime.now().toUtc().toIso8601String(),
+        'deleted_by': session.currentUser,
+      };
+      final id = await db.insert('recycle_bin', row);
+      await _enqueueSync(businessId,
+          entity: 'txn_recycle_bin', entityId: id, op: 'upsert', payload: jsonEncode(_binPayload(row)));
+    } catch (e) {
+      // Never block the delete itself.
+      debugPrint('[RecycleBin] not saved: $e');
+    }
+  }
+
+  Future<void> _applyRemoteRecycleBin(Database db, int bizId, Map<String, dynamic> data) async {
+    final uid = data['uid']?.toString();
+    if (uid == null || uid.isEmpty) return;
+    await _ensureRecycleBin(db);
+    final values = <String, Object?>{
+      for (final k in const ['entity', 'title', 'subtitle', 'amount', 'snapshot', 'deleted_at', 'deleted_by', 'restored_at', 'restored_as'])
+        if (data.containsKey(k)) k: data[k],
+    };
+    final existing =
+        await db.query('recycle_bin', where: 'business_id = ? AND uid = ?', whereArgs: [bizId, uid], limit: 1);
+    if (existing.isEmpty) {
+      await db.insert('recycle_bin', {...values, 'business_id': bizId, 'uid': uid});
+    } else if (existing.first['restored_at'] == null || values['restored_at'] != null) {
+      await db.update('recycle_bin', values, where: 'id = ?', whereArgs: [existing.first['id']]);
+    }
+  }
+
+  /// What was deleted in the last 12 hours, newest first (restored ones too,
+  /// marked, so nobody restores the same thing twice).
+  Future<List<RecycleBinEntry>> recycleBin(int businessId, {DateTime? now}) async {
+    final db = await _database;
+    await _ensureRecycleBin(db);
+    final since = (now ?? DateTime.now()).toUtc().subtract(recycleWindow).toIso8601String();
+    final rows = await db.query('recycle_bin',
+        where: 'business_id = ? AND deleted_at >= ?', whereArgs: [businessId, since], orderBy: 'deleted_at DESC');
+    return rows.map(RecycleBinEntry.fromRow).toList();
+  }
+
+  Future<Map<String, Object?>> _invoiceSnapshot(DatabaseExecutor db, int businessId, int invoiceId) async {
+    final inv = (await db.query('invoices',
+            where: 'business_id = ? AND id = ?', whereArgs: [businessId, invoiceId], limit: 1))
+        .firstOrNull;
+    if (inv == null) return {};
+    final items = await db.rawQuery(
+        'SELECT ii.*, p.uid AS product_uid FROM invoice_items ii LEFT JOIN products p ON p.id = ii.product_id WHERE ii.invoice_id = ?',
+        [invoiceId]);
+    return {...inv, 'customer_uid': await _uidOf(db, 'customers', inv['customer_id']), 'items': items};
+  }
+
+  /// Puts a deleted record back. Returns a short description of the result
+  /// (e.g. "Restored as INV-0012"). Throws [StateError] when it can't be.
+  Future<String> restoreFromRecycleBin(int businessId, RecycleBinEntry entry) async {
+    final db = await _database;
+    await _ensureRecycleBin(db);
+    final fresh = (await db.query('recycle_bin', where: 'id = ?', whereArgs: [entry.id], limit: 1)).firstOrNull;
+    if (fresh == null) throw StateError('This item is no longer in the recycle bin.');
+    if (fresh['restored_at'] != null) throw StateError('Already restored.');
+    if (entry.timeLeft(DateTime.now()).isNegative) {
+      throw StateError('More than 12 hours have passed; this can no longer be restored.');
+    }
+    final snap = Map<String, dynamic>.from(jsonDecode((fresh['snapshot'] ?? '{}').toString()) as Map);
+    String? s(String k) => snap[k]?.toString();
+    String result;
+    switch (entry.entity) {
+      case 'invoice':
+        final customerId =
+            await _localParty(db, 'customers', businessId, snap['customer_uid'], (snap['customer_name'] ?? '').toString());
+        final newId = await finalizeSale(
+          businessId: businessId,
+          number: (snap['number'] ?? '').toString(),
+          customerId: customerId,
+          customerName: (snap['customer_name'] ?? 'Walk-in Customer').toString(),
+          billingAddress: s('billing_address'),
+          customerPhone: s('customer_phone'),
+          customerGstin: s('customer_gstin'),
+          date: (snap['date'] ?? todayIso()).toString(),
+          dueDate: s('due_date'),
+          gstType: s('gst_type') ?? 'gst',
+          quote: _quoteFromRemote(snap),
+          lines: await _linesFromRemote(db, businessId, (snap['items'] as List?) ?? const []),
+          paymentMode: s('payment_mode'),
+          notes: s('notes'),
+          amountPaid: _safeInt(snap['amount_paid']) ?? 0,
+          shipToName: s('ship_to_name'),
+          shipToAddress: s('ship_to_address'),
+          shipToState: s('ship_to_state'),
+          shipToPincode: s('ship_to_pincode'),
+          placeOfSupply: s('place_of_supply'),
+          poNumber: s('po_number'),
+          poDate: s('po_date'),
+          vehicleNumber: s('vehicle_number'),
+          lrRrNumber: s('lr_rr_number'),
+          reverseCharge: (_safeInt(snap['reverse_charge']) ?? 0) == 1,
+        );
+        final number = (await db.query('invoices', columns: ['number'], where: 'id = ?', whereArgs: [newId])).first['number'];
+        result = 'Restored as $number';
+      case 'customer':
+      case 'supplier':
+        final table = entry.entity == 'customer' ? 'customers' : 'suppliers';
+        final id = await _localIdForUid(db, table, businessId, snap['uid']) ?? _safeInt(snap['id']);
+        final row = id == null
+            ? null
+            : (await db.query(table, where: 'business_id = ? AND id = ?', whereArgs: [businessId, id], limit: 1)).firstOrNull;
+        if (row == null) {
+          throw StateError('The ${entry.kindLabel.toLowerCase()} is not on this phone yet. Sync and try again.');
+        }
+        if (entry.entity == 'customer') {
+          await upsertCustomer(Customer.fromMap(row)..inactive = false, businessIdOverride: businessId);
+        } else {
+          await upsertSupplier(Supplier.fromMap(row)..inactive = false, businessIdOverride: businessId);
+        }
+        result = 'Restored ${row['name']}';
+      case 'staff':
+        final id = await _localIdForUid(db, 'staff_members', businessId, snap['uid']) ?? _safeInt(snap['id']);
+        final row = id == null
+            ? null
+            : (await db.query('staff_members', where: 'business_id = ? AND id = ?', whereArgs: [businessId, id], limit: 1))
+                .firstOrNull;
+        if (row == null) throw StateError('This staff member is not on this phone yet. Sync and try again.');
+        final staff = StaffMember.fromMap(row);
+        if ((await findStaffByPhone(staff.phone, businessId: businessId)) != null) {
+          throw StateError('Another active staff member already uses ${staff.phone}.');
+        }
+        await upsertStaffMember(staff.copyWith(isActive: true));
+        result = 'Restored ${staff.name}';
+      case 'payment':
+        int? invId = await _localIdForUid(db, 'invoices', businessId, snap['invoice_uid']);
+        if (invId == null && snap['invoice_number'] != null) {
+          invId = (await db.query('invoices',
+                  columns: ['id'], where: 'business_id = ? AND number = ?', whereArgs: [businessId, snap['invoice_number']], limit: 1))
+              .firstOrNull?['id'] as int?;
+        }
+        final partyType = (snap['party_type'] ?? 'customer').toString();
+        final partyId =
+            await _localIdForUid(db, partyType == 'supplier' ? 'suppliers' : 'customers', businessId, snap['party_uid']);
+        await recordPayment(
+          businessId: businessId,
+          partyType: partyType,
+          amount: _safeInt(snap['amount']) ?? 0,
+          date: (snap['date'] ?? todayIso()).toString(),
+          mode: s('mode'),
+          invoiceIds: invId == null ? null : [invId],
+          partyId: partyId,
+          partyName: s('party_name'),
+        );
+        result = 'Payment restored';
+      case 'purchase':
+        final supplierId =
+            await _localParty(db, 'suppliers', businessId, snap['supplier_uid'], (snap['vendor'] ?? '').toString());
+        final items = <(int?, String, double, int, int)>[];
+        for (final raw in (snap['items'] as List? ?? const [])) {
+          final it = Map<String, dynamic>.from(raw as Map);
+          final name = (it['name'] ?? 'Item').toString();
+          final qty = _safeDouble(it['quantity']) ?? 1.0;
+          final price = _safeInt(it['price']) ?? 0;
+          final tax = _safeInt(it['tax']) ?? 0;
+          final base = price * qty;
+          final rate = base > 0 ? (tax * 100 / base).round() : 0;
+          final productId = await _localIdForUid(db, 'products', businessId, it['product_uid']) ??
+              await _localIdByName(db, 'products', businessId, name);
+          items.add((productId, name, qty, price, rate));
+        }
+        await createPurchase(
+          businessId: businessId,
+          supplierId: supplierId,
+          supplierName: (snap['vendor'] ?? 'Supplier').toString(),
+          date: (snap['date'] ?? todayIso()).toString(),
+          items: items,
+          amountPaid: _safeInt(snap['amount_paid']) ?? 0,
+          paymentMode: s('payment_mode'),
+          notes: s('notes'),
+        );
+        result = 'Purchase restored';
+      default:
+        throw StateError('This item cannot be restored.');
+    }
+    final done = <String, Object?>{
+      'restored_at': DateTime.now().toUtc().toIso8601String(),
+      'restored_as': result,
+    };
+    await db.update('recycle_bin', done, where: 'id = ?', whereArgs: [entry.id]);
+    await _enqueueSync(businessId,
+        entity: 'txn_recycle_bin', entityId: entry.id, op: 'upsert', payload: jsonEncode(_binPayload({...fresh, ...done})));
+    return result;
+  }
+
   Future<void> deleteStaffMember(int businessId, int id) async {
+    _requirePermission(StaffPermission.staffManage);
     final db = await _database;
     final syncInfo = await _deleteSyncInfo(db, 'staff_members', id);
+    final staffRow = (await db.query('staff_members', where: 'id = ? AND business_id = ?', whereArgs: [id, businessId], limit: 1)).firstOrNull;
     await db.update('staff_members', {'is_active': 0}, where: 'id = ? AND business_id = ?', whereArgs: [id, businessId]);
+    if (staffRow != null && staffRow['is_active'] != 0) {
+      await _putInRecycleBin(businessId,
+          entity: 'staff',
+          title: (staffRow['name'] ?? 'Staff').toString(),
+          subtitle: '${staffRow['role_title'] ?? staffRow['role'] ?? ''} · ${staffRow['phone'] ?? ''}',
+          snapshot: {'id': id, 'uid': staffRow['uid']});
+    }
     await _audit(businessId, action: 'delete', entity: 'staff', entityId: id);
     await _enqueueSync(businessId, entity: 'staff', entityId: id, op: 'delete', uid: syncInfo.$1, payload: syncInfo.$2);
   }
@@ -7398,6 +8486,7 @@ class Repository {
   }
 
   Future<void> saveInvoiceCustomizationSettings(InvoiceCustomizationSettings settings) async {
+    _requirePermission(StaffPermission.settings);
     final db = await _database;
     final map = settings.toMap();
     await db.insert(
@@ -7412,6 +8501,34 @@ class Repository {
       entityId: 0,
       after: map,
     );
+    // Bills look the same from every phone of the business.
+    await _enqueueSync(settings.businessId,
+        entity: 'txn_invoice_settings', entityId: settings.businessId, op: 'upsert', payload: jsonEncode(map));
+  }
+
+  /// The owner set, changed or removed the app-lock PIN: the owner's other
+  /// phones of this business follow (see Session.applySyncedPinHash).
+  Future<void> shareAppLock(int businessId, String? pinHash) => _enqueueSync(businessId,
+      entity: 'txn_app_lock',
+      entityId: businessId,
+      op: 'upsert',
+      payload: jsonEncode({'pin_hash': pinHash ?? '', 'changed_at': timestampNow()}));
+
+  Future<void> _applyRemoteInvoiceSettings(Database db, int bizId, Map<String, dynamic> data) async {
+    final values = await _remoteColumns(db, 'invoice_customization_settings', data);
+    // Pictures (logo, signature) are files on the phone that made them.
+    values.remove('logo');
+    values.remove('signature');
+    final existing = await db.query('invoice_customization_settings',
+        where: 'business_id = ?', whereArgs: [bizId], limit: 1);
+    if (existing.isNotEmpty) {
+      await db.update('invoice_customization_settings', values,
+          where: 'business_id = ?', whereArgs: [bizId]);
+    } else {
+      await db.insert('invoice_customization_settings',
+          {...values, 'id': 'biz_$bizId', 'business_id': bizId},
+          conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
   }
 
   Future<CashflowReportData> getCashflowReport(
@@ -7573,4 +8690,27 @@ class Repository {
 
 extension on List<Map<String, Object?>> {
   Map<String, Object?>? get firstOrNull => isEmpty ? null : first;
+}
+
+/// A plan limit (bills per year, customers, items ...) is used up.
+class PlanQuotaExceeded implements Exception {
+  const PlanQuotaExceeded({required this.kind, required this.limit, required this.used});
+
+  /// invoice, purchase, customer, supplier, item or staff.
+  final String kind;
+  final int limit;
+  final int used;
+
+  String get label => const {
+        'invoice': 'sales bills this year',
+        'purchase': 'purchase bills this year',
+        'customer': 'customers',
+        'supplier': 'suppliers',
+        'item': 'items',
+        'staff': 'staff users',
+      }[kind] ?? kind;
+
+  @override
+  String toString() =>
+      'Your plan includes $limit $label and all $used are used. Upgrade your plan to add more.';
 }

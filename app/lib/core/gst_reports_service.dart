@@ -112,6 +112,77 @@ class GstReportsService {
   }
 
   /// Audits GSTR-1 dataset and returns list of compliance issues.
+  /// GST rates the portal accepts.
+  static const List<double> validGstRates = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
+
+  static double snapGstRate(double r) =>
+      validGstRates.reduce((a, b) => (a - r).abs() <= (b - r).abs() ? a : b);
+
+  /// One document (invoice / credit note) split per GST rate, in paise:
+  /// [{rt, txval, iamt, camt, samt}]. Uses the item lines when present;
+  /// whatever rounding/discount difference remains goes to the last rate so
+  /// the totals always equal the document's own taxable and tax amounts.
+  static List<Map<String, dynamic>> rateBreakup(Map<String, dynamic> doc) {
+    final taxable = (doc['taxable'] as num?)?.toInt() ?? 0;
+    final cgst = (doc['cgst'] as num?)?.toInt() ?? 0;
+    final sgst = (doc['sgst'] as num?)?.toInt() ?? 0;
+    final igst = (doc['igst'] as num?)?.toInt() ?? 0;
+    final inter = igst > 0 || (doc['gst_type']?.toString() == 'inter' && cgst == 0 && sgst == 0);
+    final raw = (doc['rate_lines'] as List?)?.cast<Map>() ?? const <Map>[];
+    final lines = <Map<String, dynamic>>[];
+    for (final l in raw) {
+      final tx = (l['txval'] as num?)?.toInt() ?? 0;
+      final tax = (l['tax'] as num?)?.toInt() ?? 0;
+      if (tx == 0 && tax == 0) continue;
+      lines.add({'rt': snapGstRate((l['rt'] as num?)?.toDouble() ?? 0), 'txval': tx, 'tax': tax});
+    }
+    if (lines.isEmpty) {
+      final r = taxable > 0 ? (cgst + sgst + igst) * 100.0 / taxable : 0.0;
+      lines.add({'rt': snapGstRate(r), 'txval': taxable, 'tax': cgst + sgst + igst});
+    }
+    // Merge equal rates, then make the totals match the document.
+    final merged = <double, Map<String, dynamic>>{};
+    for (final l in lines) {
+      final m = merged.putIfAbsent(l['rt'] as double, () => {'rt': l['rt'], 'txval': 0, 'tax': 0});
+      m['txval'] = (m['txval'] as int) + (l['txval'] as int);
+      m['tax'] = (m['tax'] as int) + (l['tax'] as int);
+    }
+    final out = merged.values.toList();
+    final last = out.last;
+    last['txval'] = (last['txval'] as int) + taxable - out.fold<int>(0, (a, l) => a + (l['txval'] as int));
+    final totalTax = cgst + sgst + igst;
+    last['tax'] = (last['tax'] as int) + totalTax - out.fold<int>(0, (a, l) => a + (l['tax'] as int));
+    var cLeft = cgst;
+    return [
+      for (var i = 0; i < out.length; i++)
+        () {
+          final tax = out[i]['tax'] as int;
+          if (inter) return {'rt': out[i]['rt'], 'txval': out[i]['txval'], 'iamt': tax, 'camt': 0, 'samt': 0};
+          final c = i == out.length - 1 ? cLeft : tax ~/ 2;
+          cLeft -= c;
+          return {'rt': out[i]['rt'], 'txval': out[i]['txval'], 'iamt': 0, 'camt': c, 'samt': tax - c};
+        }(),
+    ];
+  }
+
+  static List<Map<String, dynamic>> _itms(Map<String, dynamic> doc, {bool withIntra = true}) {
+    final parts = rateBreakup(doc);
+    return [
+      for (var i = 0; i < parts.length; i++)
+        {
+          'num': i + 1,
+          'itm_det': {
+            'rt': parts[i]['rt'],
+            'txval': toRupees(parts[i]['txval'] as int),
+            'iamt': toRupees(parts[i]['iamt'] as int),
+            if (withIntra) 'camt': toRupees(parts[i]['camt'] as int),
+            if (withIntra) 'samt': toRupees(parts[i]['samt'] as int),
+            'csamt': 0.0,
+          }
+        }
+    ];
+  }
+
   Future<List<GstAuditIssue>> auditGstr1Data({
     required Business business,
     DateTime? from,
@@ -320,13 +391,8 @@ class GstReportsService {
 
       for (final itm in entry.value) {
         final total = (itm['total'] as num?)?.toInt() ?? 0;
-        final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-        final cgst = (itm['cgst'] as num?)?.toInt() ?? 0;
-        final sgst = (itm['sgst'] as num?)?.toInt() ?? 0;
-        final igst = (itm['igst'] as num?)?.toInt() ?? 0;
         final posState = (itm['place_of_supply'] as String?) ?? (itm['customer_state'] as String?);
         final pos = resolveStateCode(gstin: ctin, stateName: posState, defaultCode: '29');
-        final rate = taxable > 0 ? ((cgst + sgst + igst) * 100.0 / taxable).roundToDouble() : 18.0;
         final rchrg = (itm['reverse_charge'] == 1 || itm['reverse_charge'] == true) ? 'Y' : 'N';
 
         invoices.add({
@@ -336,19 +402,7 @@ class GstReportsService {
           'pos': pos,
           'rchrg': rchrg,
           'inv_typ': 'R',
-          'itms': [
-            {
-              'num': 1,
-              'itm_det': {
-                'rt': rate,
-                'txval': toRupees(taxable),
-                'iamt': toRupees(igst),
-                'camt': toRupees(cgst),
-                'samt': toRupees(sgst),
-                'csamt': 0.0,
-              }
-            }
-          ],
+          'itms': _itms(itm),
         });
       }
 
@@ -374,24 +428,11 @@ class GstReportsService {
       final invs = <Map<String, dynamic>>[];
       for (final itm in entry.value) {
         final total = (itm['total'] as num?)?.toInt() ?? 0;
-        final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-        final igst = (itm['igst'] as num?)?.toInt() ?? 0;
-        final rate = taxable > 0 ? (igst * 100.0 / taxable).roundToDouble() : 18.0;
         invs.add({
           'inum': itm['number'] ?? 'INV-0001',
           'idt': formatGstDate(itm['date'] ?? isoDate(DateTime.now())),
           'val': toRupees(total),
-          'itms': [
-            {
-              'num': 1,
-              'itm_det': {
-                'rt': rate,
-                'txval': toRupees(taxable),
-                'iamt': toRupees(igst),
-                'csamt': 0.0,
-              }
-            }
-          ],
+          'itms': _itms(itm, withIntra: false),
         });
       }
       b2clList.add({
@@ -403,15 +444,16 @@ class GstReportsService {
     // B2CS: Retail & unregistered supplies grouped by (sply_ty, pos, rt) using integer paise to prevent double drift
     final b2csSection = sections.firstWhere((s) => s.code == 'B2CS', orElse: () => Gstr1Section(code: 'B2CS', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
     final b2csGroups = <String, Map<String, dynamic>>{};
-    for (final itm in b2csSection.items) {
-      final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-      final cgst = (itm['cgst'] as num?)?.toInt() ?? 0;
-      final sgst = (itm['sgst'] as num?)?.toInt() ?? 0;
-      final igst = (itm['igst'] as num?)?.toInt() ?? 0;
-      final posState = (itm['place_of_supply'] as String?) ?? (itm['customer_state'] as String?);
+    for (final doc in b2csSection.items) {
+      final posState = (doc['place_of_supply'] as String?) ?? (doc['customer_state'] as String?);
       final pos = resolveStateCode(stateName: posState, defaultCode: resolveStateCode(gstin: gstin));
-      final isInter = igst > 0;
-      final rate = taxable > 0 ? ((cgst + sgst + igst) * 100.0 / taxable).roundToDouble() : 18.0;
+      final isInter = ((doc['igst'] as num?)?.toInt() ?? 0) > 0;
+      for (final part in rateBreakup(doc)) {
+      final taxable = part['txval'] as int;
+      final cgst = part['camt'] as int;
+      final sgst = part['samt'] as int;
+      final igst = part['iamt'] as int;
+      final rate = part['rt'] as double;
       final groupKey = '${isInter ? "INTER" : "INTRA"}_${pos}_$rate';
 
       final grp = b2csGroups.putIfAbsent(groupKey, () => {
@@ -430,6 +472,7 @@ class GstReportsService {
       grp['iamt_paise'] = (grp['iamt_paise'] as int) + igst;
       grp['camt_paise'] = (grp['camt_paise'] as int) + cgst;
       grp['samt_paise'] = (grp['samt_paise'] as int) + sgst;
+      }
     }
 
     final b2csList = b2csGroups.values.map((g) => {
@@ -459,11 +502,6 @@ class GstReportsService {
       final nt = <Map<String, dynamic>>[];
       for (final itm in entry.value) {
         final total = (itm['total'] as num?)?.toInt() ?? 0;
-        final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-        final cgst = (itm['cgst'] as num?)?.toInt() ?? 0;
-        final sgst = (itm['sgst'] as num?)?.toInt() ?? 0;
-        final igst = (itm['igst'] as num?)?.toInt() ?? 0;
-        final rate = taxable > 0 ? ((cgst + sgst + igst) * 100.0 / taxable).roundToDouble() : 18.0;
         final pos = resolveStateCode(gstin: ctin, defaultCode: resolveStateCode(gstin: gstin));
         nt.add({
           'nt_num': itm['return_number'] ?? itm['number'] ?? 'CN-001',
@@ -472,19 +510,7 @@ class GstReportsService {
           'ntty': 'C',
           'pos': pos,
           'rchrg': 'N',
-          'itms': [
-            {
-              'num': 1,
-              'itm_det': {
-                'rt': rate,
-                'txval': toRupees(taxable),
-                'iamt': toRupees(igst),
-                'camt': toRupees(cgst),
-                'samt': toRupees(sgst),
-                'csamt': 0.0,
-              }
-            }
-          ],
+          'itms': _itms(itm),
         });
       }
       cdnrList.add({
@@ -621,14 +647,12 @@ class GstReportsService {
         final inum = itm['number'] ?? 'INV-0001';
         final idt = formatGstDate(itm['date'] ?? isoDate(DateTime.now()));
         final total = (itm['total'] as num?)?.toInt() ?? 0;
-        final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-        final cgst = (itm['cgst'] as num?)?.toInt() ?? 0;
-        final sgst = (itm['sgst'] as num?)?.toInt() ?? 0;
-        final igst = (itm['igst'] as num?)?.toInt() ?? 0;
         final pos = resolveStateCode(gstin: ctin, stateName: itm['customer_state'] as String?, defaultCode: '29');
-        final rate = taxable > 0 ? ((cgst + sgst + igst) * 100.0 / taxable).roundToDouble() : 18.0;
-
-        sb.writeln('${escapeCsv(ctin)},${escapeCsv(receiverName)},${escapeCsv(inum)},${escapeCsv(idt)},${toRupees(total).toStringAsFixed(2)},${escapeCsv(pos)},N,,Regular,,${rate.toStringAsFixed(1)},${toRupees(taxable).toStringAsFixed(2)},0.00');
+        final rchrg = (itm['reverse_charge'] == 1 || itm['reverse_charge'] == true) ? 'Y' : 'N';
+        for (final part in rateBreakup(itm)) {
+          final rate = part['rt'] as double;
+          sb.writeln('${escapeCsv(ctin)},${escapeCsv(receiverName)},${escapeCsv(inum)},${escapeCsv(idt)},${toRupees(total).toStringAsFixed(2)},${escapeCsv(pos)},$rchrg,,Regular,,${rate.toStringAsFixed(rate == rate.roundToDouble() ? 1 : 2)},${toRupees(part['txval'] as int).toStringAsFixed(2)},0.00');
+        }
       }
       if (table == 'all') sb.writeln();
     }
@@ -639,21 +663,19 @@ class GstReportsService {
       sb.writeln('Type,Place Of Supply,Applicable % of Tax Rate,Rate,Taxable Value,Cess Amount,E-Commerce GSTIN');
       final b2csGroups = <String, Map<String, dynamic>>{};
       for (final itm in b2csSection.items) {
-        final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-        final cgst = (itm['cgst'] as num?)?.toInt() ?? 0;
-        final sgst = (itm['sgst'] as num?)?.toInt() ?? 0;
-        final igst = (itm['igst'] as num?)?.toInt() ?? 0;
-        final pos = resolveStateCode(stateName: itm['customer_state'] as String?, defaultCode: resolveStateCode(gstin: gstin));
-        final rate = taxable > 0 ? ((cgst + sgst + igst) * 100.0 / taxable).roundToDouble() : 18.0;
-        final key = '${pos}_$rate';
-
-        final grp = b2csGroups.putIfAbsent(key, () => {'pos': pos, 'rt': rate, 'txval': 0.0});
-        grp['txval'] = (grp['txval'] as double) + toRupees(taxable);
+        final posState = (itm['place_of_supply'] as String?) ?? (itm['customer_state'] as String?);
+        final pos = resolveStateCode(stateName: posState, defaultCode: resolveStateCode(gstin: gstin));
+        for (final part in rateBreakup(itm)) {
+          final rate = part['rt'] as double;
+          final key = '${pos}_$rate';
+          final grp = b2csGroups.putIfAbsent(key, () => {'pos': pos, 'rt': rate, 'txval_paise': 0});
+          grp['txval_paise'] = (grp['txval_paise'] as int) + (part['txval'] as int);
+        }
       }
       for (final g in b2csGroups.values) {
         final pos = g['pos'];
         final rt = (g['rt'] as double).toStringAsFixed(1);
-        final txval = (g['txval'] as double).toStringAsFixed(2);
+        final txval = toRupees(g['txval_paise'] as int).toStringAsFixed(2);
         sb.writeln('OE,${escapeCsv(pos)},,$rt,$txval,0.00,');
       }
       if (table == 'all') sb.writeln();
@@ -712,11 +734,9 @@ class GstReportsService {
 
     final b2bSection = sections.firstWhere((s) => s.code == 'B2B', orElse: () => Gstr1Section(code: 'B2B', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
     for (final itm in b2bSection.items) {
-      final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-      final cgst = (itm['cgst'] as num?)?.toInt() ?? 0;
-      final sgst = (itm['sgst'] as num?)?.toInt() ?? 0;
-      final igst = (itm['igst'] as num?)?.toInt() ?? 0;
-      final rate = taxable > 0 ? ((cgst + sgst + igst) * 100.0 / taxable).roundToDouble() : 18.0;
+      for (final part in rateBreakup(itm)) {
+      final taxable = part['txval'] as int;
+      final rate = part['rt'] as double;
       final ctin = (itm['customer_gstin'] as String?)?.trim() ?? '';
       final posState = (itm['place_of_supply'] as String?) ?? (itm['customer_state'] as String?);
       final pos = resolveStateCode(gstin: ctin, stateName: posState, defaultCode: myState);
@@ -737,6 +757,7 @@ class GstReportsService {
         toRupees(taxable),
         0.0,
       ]);
+      }
     }
 
     // 2. Sheet: b2cl (Inter-state unregistered supplies > 2.5 Lakh)
@@ -755,9 +776,9 @@ class GstReportsService {
 
     final b2clSection = sections.firstWhere((s) => s.code == 'B2CL', orElse: () => Gstr1Section(code: 'B2CL', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
     for (final itm in b2clSection.items) {
-      final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-      final igst = (itm['igst'] as num?)?.toInt() ?? 0;
-      final rate = taxable > 0 ? (igst * 100.0 / taxable).roundToDouble() : 18.0;
+      for (final part in rateBreakup(itm)) {
+      final taxable = part['txval'] as int;
+      final rate = part['rt'] as double;
       final posState = (itm['place_of_supply'] as String?) ?? (itm['customer_state'] as String?);
       final pos = resolveStateCode(stateName: posState, defaultCode: myState);
 
@@ -772,6 +793,7 @@ class GstReportsService {
         0.0,
         '',
       ]);
+      }
     }
 
     // 3. Sheet: b2cs (Small B2C supplies)
@@ -788,11 +810,9 @@ class GstReportsService {
 
     final b2csSection = sections.firstWhere((s) => s.code == 'B2CS', orElse: () => Gstr1Section(code: 'B2CS', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
     for (final itm in b2csSection.items) {
-      final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-      final cgst = (itm['cgst'] as num?)?.toInt() ?? 0;
-      final sgst = (itm['sgst'] as num?)?.toInt() ?? 0;
-      final igst = (itm['igst'] as num?)?.toInt() ?? 0;
-      final rate = taxable > 0 ? ((cgst + sgst + igst) * 100.0 / taxable).roundToDouble() : 18.0;
+      for (final part in rateBreakup(itm)) {
+      final taxable = part['txval'] as int;
+      final rate = part['rt'] as double;
       final posState = (itm['place_of_supply'] as String?) ?? (itm['customer_state'] as String?);
       final pos = resolveStateCode(stateName: posState, defaultCode: myState);
 
@@ -805,6 +825,7 @@ class GstReportsService {
         0.0,
         '',
       ]);
+      }
     }
 
     // 4. Sheet: cdnr (Credit / Debit Notes)
@@ -827,13 +848,11 @@ class GstReportsService {
     final cdnrSection = sections.firstWhere((s) => s.code == 'CDNR', orElse: () => Gstr1Section(code: 'CDNR', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
     for (final itm in cdnrSection.items) {
       final total = (itm['total'] as num?)?.toInt() ?? 0;
-      final taxable = (itm['taxable'] as num?)?.toInt() ?? 0;
-      final cgst = (itm['cgst'] as num?)?.toInt() ?? 0;
-      final sgst = (itm['sgst'] as num?)?.toInt() ?? 0;
-      final igst = (itm['igst'] as num?)?.toInt() ?? 0;
-      final rate = taxable > 0 ? ((cgst + sgst + igst) * 100.0 / taxable).roundToDouble() : 18.0;
       final ctin = (itm['party_gstin'] as String?)?.trim() ?? '';
       final pos = resolveStateCode(gstin: ctin, defaultCode: myState);
+      for (final part in rateBreakup(itm)) {
+      final taxable = part['txval'] as int;
+      final rate = part['rt'] as double;
 
       cdnrSheet.appendRow([
         ctin,
@@ -849,6 +868,7 @@ class GstReportsService {
         0.0,
         'N',
       ]);
+      }
     }
 
     // 5. Sheet: hsn
@@ -1104,7 +1124,7 @@ class GstReportsService {
             {
               'num': 1,
               'itm_det': {
-                'rt': 18.0,
+                'rt': e.taxableValue > 0 ? snapGstRate((e.igst + e.cgst + e.sgst) * 100.0 / e.taxableValue) : 0.0,
                 'txval': toRupees(e.taxableValue),
                 'iamt': toRupees(e.igst),
                 'camt': toRupees(e.cgst),
@@ -1134,7 +1154,7 @@ class GstReportsService {
             {
               'num': 1,
               'itm_det': {
-                'rt': 18.0,
+                'rt': e.taxableValue > 0 ? snapGstRate((e.igst + e.cgst + e.sgst) * 100.0 / e.taxableValue) : 0.0,
                 'txval': toRupees(e.taxableValue),
                 'iamt': toRupees(e.igst),
                 'camt': toRupees(e.cgst),
@@ -1414,7 +1434,7 @@ class GstReportsService {
     DateTime? to,
   }) async {
     final bizId = business.id!;
-    final summary = await Repository.instance.getGstr3bData(bizId, period: period);
+    final summary = await Repository.instance.getGstr3bData(bizId, period: period, from: from, to: to);
     final fp = formatFp(from ?? to ?? DateTime.now());
     final gstin = business.gstin?.trim().toUpperCase() ?? '29ABCDE1234F1Z5';
 
@@ -1479,7 +1499,7 @@ class GstReportsService {
     DateTime? to,
   }) async {
     final bizId = business.id!;
-    final summary = await Repository.instance.getGstr3bData(bizId, period: period);
+    final summary = await Repository.instance.getGstr3bData(bizId, period: period, from: from, to: to);
 
     final excel = xl.Excel.createExcel();
 
@@ -1603,7 +1623,7 @@ class GstReportsService {
     DateTime? to,
   }) async {
     final bizId = business.id!;
-    final summary = await Repository.instance.getGstr3bData(bizId, period: period);
+    final summary = await Repository.instance.getGstr3bData(bizId, period: period, from: from, to: to);
 
     final doc = pw.Document();
     final mono = pw.Font.helvetica();

@@ -10,10 +10,11 @@ import {
   registerLimiter,
   userLoginLimiter,
   adminLoginLimiter,
+  accountLoginLimiter,
 } from '../src/lib/rate_limiter.js';
 
 function resetLimiters() {
-  for (const l of [otpSendLimiter, otpVerifyLimiter, registerLimiter, userLoginLimiter, adminLoginLimiter]) {
+  for (const l of [otpSendLimiter, otpVerifyLimiter, registerLimiter, userLoginLimiter, adminLoginLimiter, accountLoginLimiter]) {
     l.reset();
   }
 }
@@ -34,12 +35,14 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
 
   await t.test('password login locks an IP after 20 failures; a forged X-Forwarded-For does not bypass it', async () => {
     resetLimiters();
+    // Different accounts each time, so the 3-try account lock does not
+    // trigger first: this checks the per-IP limit.
     for (let i = 0; i < 19; i++) {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/login',
         headers: { 'x-real-ip': '10.0.0.2', 'x-forwarded-for': `203.0.113.${i}` },
-        payload: { email, password: 'wrong-password' },
+        payload: { email: i === 0 ? email : `nobody-${i}-${email}`, password: 'wrong-password' },
       });
       assert.equal(res.statusCode, 401);
     }
@@ -69,6 +72,29 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
       payload: { email, password: 'correct-password-1' },
     });
     assert.equal(other.statusCode, 200);
+  });
+
+  await t.test('3 wrong passwords lock that account for 30 minutes, from any IP', async () => {
+    resetLimiters();
+    for (let i = 0; i < 2; i++) {
+      const res = await app.inject({
+        method: 'POST', url: '/api/v1/auth/login', headers: { 'x-real-ip': `10.1.0.${i}` },
+        payload: { email, password: 'wrong-password' },
+      });
+      assert.equal(res.statusCode, 401);
+    }
+    const third = await app.inject({
+      method: 'POST', url: '/api/v1/auth/login', headers: { 'x-real-ip': '10.1.0.9' },
+      payload: { email, password: 'wrong-password' },
+    });
+    assert.equal(third.statusCode, 429);
+    const right = await app.inject({
+      method: 'POST', url: '/api/v1/auth/login', headers: { 'x-real-ip': '10.1.0.10' },
+      payload: { email, password: 'correct-password-1' },
+    });
+    assert.equal(right.statusCode, 429);
+    assert.match((right.json() as any).error, /30 minute/);
+    resetLimiters();
   });
 
   await t.test('OTP sends are capped per IP (protects SMS credit)', async () => {

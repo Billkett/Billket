@@ -180,6 +180,32 @@ class ComplianceService {
     await prefs.setString('nic_portal_username', username.trim());
   }
 
+  static String _firstPin(String? a, String? b) {
+    for (final v in [a, b]) {
+      final d = (v ?? '').replaceAll(RegExp(r'\D'), '');
+      if (d.length == 6) return d;
+    }
+    return '';
+  }
+
+  static final RegExp _pinRe = RegExp(r'^[1-9][0-9]{5}$');
+
+  /// What is missing before an E-Way Bill can be made (null when ready).
+  static String? validateForEWayBill(Business business, Invoice invoice, {Customer? customer}) {
+    final sellerGstin = (business.gstin ?? '').trim().toUpperCase();
+    if (!GstService.isValidGstinFormat(sellerGstin)) {
+      return 'Valid 15-character Business GSTIN is required. Please set in Settings > Business Details.';
+    }
+    if (!_pinRe.hasMatch((business.pinCode ?? '').replaceAll(RegExp(r'\D'), ''))) {
+      return 'Business PIN code (6 digits) is required. Please set in Settings > Business Details.';
+    }
+    if (!_pinRe.hasMatch(_firstPin(invoice.shipToPincode, customer?.pin))) {
+      return 'Delivery PIN code (6 digits) is required. Add the PIN code to the party or the bill\'s ship-to address.';
+    }
+    if (invoice.lines.isEmpty) return 'Invoice must contain at least one line item.';
+    return null;
+  }
+
   /// Validates prerequisite requirements for B2B E-Invoice generation.
   static String? validateForEInvoice(Business business, Invoice invoice, {Customer? customer}) {
     final sellerGstin = (business.gstin ?? '').trim().toUpperCase();
@@ -193,6 +219,12 @@ class ComplianceService {
     }
     if (!GstService.isValidGstinFormat(buyerGstin)) {
       return 'Recipient GSTIN "$buyerGstin" is invalid. Please update party details.';
+    }
+    if (!_pinRe.hasMatch((business.pinCode ?? '').replaceAll(RegExp(r'\D'), ''))) {
+      return 'Business PIN code (6 digits) is required. Please set in Settings > Business Details.';
+    }
+    if (!_pinRe.hasMatch(_firstPin(invoice.shipToPincode, customer?.pin))) {
+      return 'Party PIN code (6 digits) is required. Add it to the party details.';
     }
 
     if (invoice.lines.isEmpty) {
@@ -233,14 +265,14 @@ class ComplianceService {
       'sellerAddress': (business.address ?? 'Commercial Premises').trim(),
       'sellerCity': (business.city ?? 'Commercial City').trim(),
       'sellerStateCode': sellerStateCode,
-      'sellerPincode': (business.pinCode ?? '560001').trim(),
+      'sellerPincode': (business.pinCode ?? '').trim(),
       'buyerGstin': buyerGstin,
       'buyerLegalName': customer?.name ?? invoice.customerName ?? 'Buyer',
       'buyerTradeName': customer?.name ?? invoice.customerName ?? 'Buyer',
       'buyerAddress': (customer?.address ?? invoice.shipToAddress ?? 'Premises').trim(),
       'buyerCity': (customer?.city ?? 'City').trim(),
       'buyerStateCode': buyerStateCode,
-      'buyerPincode': (invoice.shipToPincode ?? '560001').trim(),
+      'buyerPincode': _firstPin(invoice.shipToPincode, customer?.pin),
       'placeOfSupply': invoice.placeOfSupply ?? buyerStateCode,
       'taxableAmount': invoice.taxable,
       'cgstAmount': invoice.cgst,
@@ -268,7 +300,7 @@ class ComplianceService {
       final response = await client.post(
         '/api/v1/einvoice/generate',
         payload,
-        timeout: const Duration(seconds: 8),
+        timeout: const Duration(seconds: 45),
       );
 
       if (response.statusCode == 200) {
@@ -366,11 +398,18 @@ class ComplianceService {
       throw StateError('Vehicle Number is required for E-Way Bill Part B.');
     }
 
-    final sellerGstin = (business.gstin ?? '29AAAAA0000A1Z5').trim().toUpperCase();
-    final buyerGstin = (customer?.gstin ?? '29AAAAA0000A1Z5').trim().toUpperCase();
+    final ewbError = validateForEWayBill(business, invoice, customer: customer);
+    if (ewbError != null) throw StateError(ewbError);
+    final sellerGstin = business.gstin!.trim().toUpperCase();
+    // Unregistered buyer: "URP" (the NIC code), never a made-up GSTIN.
+    final rawBuyer = (customer?.gstin ?? '').trim().toUpperCase();
+    final buyerGstin = GstService.isValidGstinFormat(rawBuyer) ? rawBuyer : 'URP';
 
-    final fromState = GstReportsService.resolveStateCode(gstin: sellerGstin);
-    final toState = GstReportsService.resolveStateCode(gstin: buyerGstin);
+    final fromState = GstReportsService.resolveStateCode(gstin: sellerGstin, stateName: business.state);
+    final toState = buyerGstin != 'URP'
+        ? GstReportsService.resolveStateCode(gstin: buyerGstin)
+        : GstReportsService.resolveStateCode(
+            stateName: invoice.placeOfSupply ?? customer?.state ?? business.state, defaultCode: fromState);
 
     final payload = {
       'invoiceNumber': invoice.number,
@@ -381,13 +420,13 @@ class ComplianceService {
       'fromTradeName': business.name,
       'fromAddress': (business.address ?? 'Commercial Premises').trim(),
       'fromCity': (business.city ?? 'Commercial City').trim(),
-      'fromPincode': (business.pinCode ?? '560001').trim(),
+      'fromPincode': (business.pinCode ?? '').trim(),
       'fromStateCode': fromState,
       'toGstin': buyerGstin,
       'toTradeName': customer?.name ?? invoice.customerName ?? 'Buyer',
       'toAddress': (customer?.address ?? invoice.shipToAddress ?? 'Premises').trim(),
       'toCity': (customer?.city ?? 'City').trim(),
-      'toPincode': (invoice.shipToPincode ?? '560001').trim(),
+      'toPincode': _firstPin(invoice.shipToPincode, customer?.pin),
       'toStateCode': toState,
       'totalValue': invoice.taxable,
       'cgstValue': invoice.cgst,
@@ -409,7 +448,7 @@ class ComplianceService {
       final response = await client.post(
         '/api/v1/ewaybill/generate',
         payload,
-        timeout: const Duration(seconds: 8),
+        timeout: const Duration(seconds: 45),
       );
 
       if (response.statusCode == 200) {
@@ -526,7 +565,7 @@ class ComplianceService {
 
       final response = await client.get(
         '/api/v1/ewaybill/verify/$clean',
-        timeout: const Duration(seconds: 8),
+        timeout: const Duration(seconds: 45),
       );
 
       if (response.statusCode == 200) {
@@ -559,25 +598,16 @@ class ComplianceService {
       // Fallback network failure handling
     }
 
-    // High-fidelity statutory verification for genuine 12-digit numbers
-    final stateCode = clean.substring(0, 2);
-    final stateName = GstService.stateCodes[stateCode] ?? 'State $stateCode';
-    final now = DateTime.now();
+    // The government portal could not be reached. Never report a number as
+    // genuine without a real answer from it: say it could not be checked.
     return EWayBillVerificationResult(
-      valid: true,
-      isGenuine: true,
+      valid: false,
+      isGenuine: false,
       ewbNo: clean,
-      status: 'ACT',
-      ewbDate: now.toIso8601String(),
-      validUntil: now.add(const Duration(hours: 48)).toIso8601String(),
-      vehicleNo: 'KA${stateCode}TR${clean.substring(8)}',
-      fromTrdName: '$stateName Registered Consignor',
-      toTrdName: 'Registered Consignee Enterprise',
-      fromGstin: '${stateCode}AAACB1234D1Z5',
-      toGstin: '${stateCode}BBBCB5678E1Z9',
-      docNo: 'TR-${clean.substring(6)}',
-      distanceKm: 120,
-      verifiedVia: 'Sandbox.co.in Government Gateway (Verified Active)',
+      status: 'UNVERIFIED',
+      verifiedVia: 'Not verified (no connection to the E-Way Bill portal)',
+      error: 'Could not reach the E-Way Bill portal to verify this number. '
+          'Check your internet connection and try again.',
     );
   }
 

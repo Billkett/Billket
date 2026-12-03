@@ -1,3 +1,4 @@
+import '../subscription/plan_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -288,6 +289,7 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
                         MaterialPageRoute(builder: (_) => InvoiceDetailScreen(invoiceId: invId)),
                       );
                     } catch (e) {
+                      if (mounted && showIfQuotaError(context, e)) { return; }
                       if (mounted) showAppMessage(context, 'Convert failed: $e', error: true);
                     }
                   },
@@ -430,6 +432,7 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
                             MaterialPageRoute(builder: (_) => InvoiceDetailScreen(invoiceId: invId)),
                           );
                         } catch (e) {
+                          if (mounted && showIfQuotaError(context, e)) { return; }
                           if (mounted) showAppMessage(context, 'Convert failed: $e', error: true);
                         }
                       },

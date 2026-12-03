@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/login_guard.dart';
 import '../../core/security_service.dart';
 import '../../core/session.dart';
 import '../../l10n/app_localizations.dart';
@@ -49,12 +50,21 @@ class _PinLockScreenState extends State<PinLockScreen> {
       Future.delayed(const Duration(milliseconds: 150), () async {
         if (!mounted) return;
         final session = context.read<Session>();
+        final locked = await LoginGuard.lockedFor('app_pin');
+        if (!mounted) return;
+        if (locked != null) {
+          setState(() => pin = '');
+          showAppMessage(context, LoginGuard.lockedMessage(locked), error: true);
+          return;
+        }
         if (session.verifyPin(pin)) {
+          await LoginGuard.recordSuccess('app_pin');
           session.unlock();
         } else {
+          final left = await LoginGuard.recordFailure('app_pin');
           if (mounted) {
             setState(() => pin = '');
-            showAppMessage(context, 'Wrong PIN', error: true);
+            showAppMessage(context, LoginGuard.wrongMessage('PIN', left), error: true);
           }
         }
       });

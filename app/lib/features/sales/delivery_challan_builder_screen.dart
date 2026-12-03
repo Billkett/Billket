@@ -12,6 +12,7 @@ import '../subscription/upgrade_paywall_sheet.dart';
 import '../customers/customer_form.dart';
 import '../inventory/multi_product_picker_sheet.dart';
 import 'delivery_challan_detail_screen.dart';
+import '../subscription/plan_gate.dart';
 
 class DeliveryChallanBuilderScreen extends StatefulWidget {
   const DeliveryChallanBuilderScreen({super.key, this.fromInvoice, this.customerId, this.existingChallan});
@@ -42,7 +43,7 @@ class _ChallanLineItem {
   bool included;
 }
 
-class _DeliveryChallanBuilderScreenState extends State<DeliveryChallanBuilderScreen> {
+class _DeliveryChallanBuilderScreenState extends State<DeliveryChallanBuilderScreen> with RebuildOnPlanChange {
   final List<_ChallanLineItem> lines = [];
   List<Customer>? customers;
   List<Product>? products;
@@ -356,6 +357,14 @@ class _DeliveryChallanBuilderScreenState extends State<DeliveryChallanBuilderScr
 
   @override
   Widget build(BuildContext context) {
+    // Plan check inside the screen itself: no shortcut can bypass it.
+    if (!SubscriptionService.instance.canAccessDeliveryChallans) {
+      return const PlanLockedScreen(
+        featureName: 'Delivery Challans',
+        description: 'Delivery challans are available on the Silver plan and above.',
+        requiredTier: SubscriptionTier.silver,
+      );
+    }
     if (loading) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.existingChallan != null ? 'Edit Delivery Challan' : 'Create Delivery Challan')),

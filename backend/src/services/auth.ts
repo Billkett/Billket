@@ -5,6 +5,50 @@ import { signAccessToken } from '../lib/jwt.js';
 import { prisma } from './db.js';
 import { config, ALLOWED_GOOGLE_CLIENT_IDS } from '../config.js';
 import { TwoFactorService, PLAYSTORE_TEST_PHONES } from './twoFactorService.js';
+import { getBusinessSubscriptionStatus } from './subscriptionService.js';
+
+/** Plans that allow one signed-in phone at a time. */
+const SINGLE_DEVICE_TIERS = new Set(['free', 'starter']);
+
+/**
+ * May this account stay signed in on several phones at once? Silver and above:
+ * yes. Free / Starter: one phone (a new sign-in signs the older phone out).
+ * Never restricted: the superuser 999999999, the Play Store test / demo store
+ * (9999999999, "Billket Superstore") and admins.
+ */
+export async function allowsManyPhones(
+  user: { email?: string | null; role?: string | null },
+  business: { id: string; name?: string | null; phone?: string | null; email?: string | null },
+): Promise<boolean> {
+  if (user.role === 'admin' || user.role === 'superadmin') return true;
+  const digits = (v: unknown) => String(v ?? '').replace(/\D/g, '');
+  const userDigits = digits(String(user.email ?? '').split('@')[0]);
+  if (userDigits === '999999999' || userDigits.endsWith('9999999999')) return true;
+  if (digits(business.phone).endsWith('9999999999') || digits(business.phone) === '999999999') return true;
+  if ((business.name ?? '').trim().toLowerCase() === 'billket superstore') return true;
+  if (business.email === 'playstore.test@billapp.in' || user.email === 'playstore.test@billapp.in') return true;
+  try {
+    const status = await getBusinessSubscriptionStatus(business.id);
+    return !SINGLE_DEVICE_TIERS.has(String(status.tier));
+  } catch {
+    return true; // never lock anyone out because of a lookup problem
+  }
+}
+
+/** The token version for a new sign-in: on one-phone plans it is raised, which
+ *  ends the session on any other phone. */
+async function tokenVersionForNewSignIn(
+  user: { id: string; email?: string | null; role?: string | null; tokenVersion: number },
+  business: { id: string; name?: string | null; phone?: string | null; email?: string | null },
+): Promise<number> {
+  if (await allowsManyPhones(user, business)) return user.tokenVersion;
+  const updated = await prisma.user.update({
+    where: { id: user.id },
+    data: { tokenVersion: { increment: 1 } },
+    select: { tokenVersion: true },
+  });
+  return updated.tokenVersion;
+}
 
 export async function registerUser(input: {
   name: string;
@@ -99,7 +143,7 @@ export async function loginUser(input: { email: string; password: string }) {
     email: user.email,
     role: user.role,
     businessId: business.id,
-    tokenVersion: user.tokenVersion,
+    tokenVersion: await tokenVersionForNewSignIn(user, business),
   });
 
   return {
@@ -258,7 +302,7 @@ export async function googleAuth(input: {
     email: user.email,
     role: user.role,
     businessId: business.id,
-    tokenVersion: user.tokenVersion,
+    tokenVersion: await tokenVersionForNewSignIn(user, business),
   });
 
   return {
@@ -388,7 +432,7 @@ export async function phoneAuth(input: {
     email: user.email,
     role: user.role,
     businessId: business.id,
-    tokenVersion: user.tokenVersion,
+    tokenVersion: await tokenVersionForNewSignIn(user, business),
   });
 
   return {

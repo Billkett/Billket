@@ -6,6 +6,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:billket/core/billing_engine.dart';
 import 'package:billket/core/models.dart';
+import 'package:billket/core/dates.dart';
+import 'package:billket/core/session.dart';
+import 'package:billket/core/staff_permissions.dart';
 import 'package:billket/data/app_database.dart';
 import 'package:billket/data/repositories.dart';
 
@@ -384,4 +387,494 @@ void main() {
     await deliver(phoneB, await phoneA.takeOutgoing());
     expect(await stockOf(phoneB, 'Rice 5kg'), 57.0, reason: '50 - 3 sold on B + 10 restocked on A');
   });
+
+  // ---------------------------------------------------------------------------
+  // 2026-12-03: returns, purchase orders, cheques, bank accounts and transfers
+  // used to stay on the phone that made them, so To Collect / To Pay, stock and
+  // prices differed between phones.
+
+  Future<int> balanceOf(Phone p, String table, String name) async {
+    final id = (await p.db.query(table, where: 'name = ?', whereArgs: [name])).single['id'];
+    final acct = table == 'customers' ? 'customer:$id' : 'supplier:$id';
+    final sign = table == 'customers' ? 'debit - credit' : 'credit - debit';
+    final r = await p.db.rawQuery('SELECT COALESCE(SUM($sign), 0) AS s FROM ledger WHERE account = ?', [acct]);
+    return (r.single['s'] as num).toInt();
+  }
+
+  test('a sales return on phone A reaches phone B: same To Collect and stock, applied once', () async {
+    final s = await seedPhones();
+    await sell(phoneA, number: 'INV-0001', customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 5);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+
+    phoneA.activate();
+    await repo.finalizeReturn(TransactionReturn(
+      businessId: phoneA.businessId, number: 'CN-1', partyId: s.beta, partyName: 'Beta Stores',
+      partyType: 'customer', date: '2026-12-02', taxable: 20000, total: 20000,
+      lines: [InvoiceLine(productId: s.rice, name: 'Rice 5kg', quantity: 2, price: 10000, taxable: 20000)],
+    ));
+    final changes = await phoneA.takeOutgoing();
+    expect(changes.map((c) => c['entity']), contains('txn_return'));
+    await deliver(phoneB, changes);
+    await deliver(phoneB, changes); // repeated delivery must not double it
+
+    for (final p in [phoneA, phoneB]) {
+      expect(await balanceOf(p, 'customers', 'Beta Stores'), 30000, reason: p.name);
+      expect(await stockOf(p, 'Rice 5kg'), 47.0, reason: p.name);
+    }
+    expect((await phoneB.db.query('returns')).length, 1);
+  });
+
+  test('a return whose product has not reached phone B yet is parked, not applied wrongly', () async {
+    await seedPhones();
+    phoneA.activate();
+    final oil = await repo.upsertProduct(Product(name: 'Oil 1L', salePrice: 15000, stock: 10), businessIdOverride: phoneA.businessId);
+    final productChanges = await phoneA.takeOutgoing();
+    await repo.finalizeReturn(TransactionReturn(
+      businessId: phoneA.businessId, number: 'CN-2', partyType: 'customer', partyName: 'Walk-in',
+      date: '2026-12-02', total: 15000, taxable: 15000,
+      lines: [InvoiceLine(productId: oil, name: 'Oil 1L', quantity: 1, price: 15000, taxable: 15000)],
+    ));
+    final returnChanges = await phoneA.takeOutgoing();
+    phoneB.activate();
+    expect(() => repo.reconcileRemoteChange(returnChanges.single), throwsA(isA<StateError>()));
+    await deliver(phoneB, productChanges);
+    await deliver(phoneB, returnChanges);
+    expect(await stockOf(phoneB, 'Oil 1L'), 11.0);
+  });
+
+  test('a purchase order received on phone A adds the same stock and price on phone B; edit and delete follow', () async {
+    final s = await seedPhones();
+    phoneA.activate();
+    final poId = await repo.finalizePurchaseOrder(PurchaseOrder(
+      businessId: phoneA.businessId, number: 'PO-1', supplierName: 'Wholesaler', date: '2026-12-02', total: 90000,
+      lines: [InvoiceLine(productId: s.rice, name: 'Rice 5kg', quantity: 10, price: 9000, taxable: 90000)],
+    ));
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    Future<num?> price(Phone p) async =>
+        (await p.db.query('products', where: 'name = ?', whereArgs: ['Rice 5kg'])).single['purchase_price'] as num?;
+    for (final p in [phoneA, phoneB]) {
+      expect(await stockOf(p, 'Rice 5kg'), 60.0, reason: p.name);
+      expect(await price(p), 9000, reason: p.name);
+    }
+
+    phoneA.activate();
+    await repo.updatePurchaseOrder(PurchaseOrder(
+      id: poId, businessId: phoneA.businessId, number: 'PO-1', supplierName: 'Wholesaler', date: '2026-12-02', total: 36000,
+      lines: [InvoiceLine(productId: s.rice, name: 'Rice 5kg', quantity: 4, price: 9000, taxable: 36000)],
+    ));
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    expect(await stockOf(phoneA, 'Rice 5kg'), 54.0);
+    expect(await stockOf(phoneB, 'Rice 5kg'), 54.0);
+
+    phoneA.activate();
+    await repo.deletePurchaseOrder(phoneA.businessId, poId);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    expect(await stockOf(phoneA, 'Rice 5kg'), 50.0);
+    expect(await stockOf(phoneB, 'Rice 5kg'), 50.0);
+    expect((await phoneB.db.query('purchase_orders')).length, 0);
+  });
+
+  test('a cheque cleared on phone A lowers To Collect on phone B too, once', () async {
+    final s = await seedPhones();
+    await sell(phoneA, number: 'INV-0001', customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 5);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+
+    phoneA.activate();
+    final chqId = await repo.upsertCheque(Cheque(
+      businessId: phoneA.businessId, chequeNumber: '000123', partyType: 'customer', partyId: s.beta,
+      partyName: 'Beta Stores', amount: 20000, date: '2026-12-02', type: 'inward'));
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    expect(await balanceOf(phoneB, 'customers', 'Beta Stores'), 50000, reason: 'a pending cheque changes nothing');
+
+    phoneA.activate();
+    await repo.updateChequeStatus(chqId, 'Cleared', clearingDate: '2026-12-03');
+    final changes = await phoneA.takeOutgoing();
+    await deliver(phoneB, changes);
+    await deliver(phoneB, changes);
+    for (final p in [phoneA, phoneB]) {
+      expect(await balanceOf(p, 'customers', 'Beta Stores'), 30000, reason: p.name);
+    }
+    expect((await phoneB.db.query('cheques')).single['status'], 'Cleared');
+  });
+
+  test('bank accounts and cash/bank transfers reach phone B with the same balances, once', () async {
+    await seedPhones();
+    phoneA.activate();
+    final hdfc = await repo.upsertBankAccount(BankAccount(bankName: 'HDFC', accountNumber: '111', openingBalance: 100000));
+    await repo.recordTransfer(fromAccount: 'bank:$hdfc', toAccount: 'cash', amount: 25000, date: '2026-12-02');
+    final changes = await phoneA.takeOutgoing();
+    await deliver(phoneB, changes);
+    await deliver(phoneB, changes);
+
+    Future<(int, int)> balances(Phone p) async {
+      p.activate();
+      final sum = await repo.getCashAndBankSummary(p.businessId);
+      return (sum.cashInHand, sum.totalBankBalance);
+    }
+    expect(await balances(phoneA), (25000, 75000));
+    expect(await balances(phoneB), (25000, 75000));
+  });
+
+  test('typing the real stock in the item form on one phone repairs phones that drifted apart', () async {
+    final s = await seedPhones();
+    // Simulate an older app version having left phone B wrong.
+    await phoneB.db.update('products', {'stock': 43}, where: 'name = ?', whereArgs: ['Rice 5kg']);
+
+    phoneA.activate();
+    final rice = (await repo.products(phoneA.businessId)).firstWhere((p) => p.id == s.rice);
+    rice.stock = 60;
+    rice.salePrice = 11000;
+    await repo.upsertProduct(rice);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+
+    expect(await stockOf(phoneA, 'Rice 5kg'), 60.0);
+    expect(await stockOf(phoneB, 'Rice 5kg'), 60.0, reason: 'exact count, not 43 + 10');
+    final priceB = (await phoneB.db.query('products', where: 'name = ?', whereArgs: ['Rice 5kg'])).single['sale_price'];
+    expect(priceB, 11000);
+  });
+
+  test('store name and details changed on phone A show on phone B', () async {
+    await seedPhones();
+    phoneA.activate();
+    final biz = (await repo.getBusiness(phoneA.businessId))!;
+    final changed = Business(
+      id: biz.id, name: 'Sharma Super Mart', state: biz.state, taxRegistered: biz.taxRegistered,
+      invoicePrefix: biz.invoicePrefix, phone: '9811111111', address: 'MG Road', upiId: 'sharma@okhdfc',
+    );
+    await repo.updateBusiness(changed);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    final b = (await repo.getBusiness(phoneB.businessId))!;
+    expect(b.name, 'Sharma Super Mart');
+    expect(b.phone, '9811111111');
+    expect(b.address, 'MG Road');
+    expect(b.upiId, 'sharma@okhdfc');
+  });
+
+  test('customer and supplier edits and deletes on phone A reach phone B', () async {
+    await seedPhones();
+    phoneA.activate();
+    final beta = (await repo.customers(phoneA.businessId)).firstWhere((c) => c.name == 'Beta Stores');
+    beta.name = 'Beta Stores Pvt Ltd';
+    beta.phone = '9000000099';
+    await repo.upsertCustomer(beta);
+    final sup = await repo.upsertSupplier(Supplier(name: 'Agro Supplies', phone: '9333333333'));
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    var namesB = (await repo.customers(phoneB.businessId)).map((c) => c.name).toList();
+    expect(namesB, contains('Beta Stores Pvt Ltd'));
+    expect(namesB, isNot(contains('Beta Stores')));
+    expect((await repo.suppliers(phoneB.businessId)).map((s) => s.name), contains('Agro Supplies'));
+
+    phoneA.activate();
+    final alpha = (await repo.customers(phoneA.businessId)).firstWhere((c) => c.name == 'Alpha Traders');
+    await repo.softDeleteCustomer(phoneA.businessId, alpha.id!);
+    await repo.softDeleteSupplier(phoneA.businessId, sup);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    namesB = (await repo.customers(phoneB.businessId)).map((c) => c.name).toList();
+    expect(namesB, isNot(contains('Alpha Traders')), reason: 'deleted on A');
+    expect((await repo.suppliers(phoneB.businessId)).map((s) => s.name), isNot(contains('Agro Supplies')));
+  });
+
+  test('expenses and product edits (price, name, deactivate) reach phone B', () async {
+    final s = await seedPhones();
+    phoneA.activate();
+    await repo.recordExpense(businessId: phoneA.businessId, category: 'Rent', amount: 500000, mode: 'Cash', date: todayIso());
+    final rice = (await repo.products(phoneA.businessId)).firstWhere((p) => p.id == s.rice);
+    rice.name = 'Rice Premium 5kg';
+    rice.salePrice = 12500;
+    await repo.upsertProduct(rice);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    final expB = await repo.expenses(phoneB.businessId);
+    expect(expB.where((e) => e.category == 'Rent').single.amount, 500000);
+    final pB = (await repo.products(phoneB.businessId)).firstWhere((p) => p.name == 'Rice Premium 5kg');
+    expect(pB.salePrice, 12500);
+  });
+
+  test('estimates, sales orders and delivery challans reach phone B; edits, conversion and deletes follow', () async {
+    final s = await seedPhones();
+    phoneA.activate();
+    final line = InvoiceLine(productId: s.rice, name: 'Rice 5kg', quantity: 3, price: 10000, taxable: 30000);
+    final q = await repo.finalizeQuotation(Quotation(businessId: phoneA.businessId, number: 'EST-7',
+        customerId: s.beta, customerName: 'Beta Stores', date: todayIso(), total: 30000, lines: [line]));
+    final so = await repo.finalizeSalesOrder(SalesOrder(businessId: phoneA.businessId, number: 'SO-3',
+        customerId: s.beta, customerName: 'Beta Stores', date: todayIso(), total: 30000, lines: [line]));
+    final dc = await repo.finalizeDeliveryChallan(DeliveryChallan(businessId: phoneA.businessId, number: 'DC-2',
+        customerId: s.beta, customerName: 'Beta Stores', date: todayIso(), lines: [line]));
+    await deliver(phoneB, await phoneA.takeOutgoing());
+
+    Future<Map<String, Object?>> one(String table, String number) async =>
+        (await phoneB.db.query(table, where: 'number = ?', whereArgs: [number])).single;
+    final qB = await one('quotations', 'EST-7');
+    final betaB = (await phoneB.db.query('customers', where: 'name = ?', whereArgs: ['Beta Stores'])).single['id'];
+    expect(qB['customer_id'], betaB, reason: "linked to phone B's own customer");
+    final qItems = await phoneB.db.query('quotation_items', where: 'quotation_id = ?', whereArgs: [qB['id']]);
+    final riceB = (await phoneB.db.query('products', where: 'name = ?', whereArgs: ['Rice 5kg'])).single['id'];
+    expect(qItems.single['product_id'], riceB);
+    expect(qItems.single['quantity'], 3);
+    expect((await one('sales_orders', 'SO-3'))['total'], 30000);
+    expect(await one('delivery_challans', 'DC-2'), isNotNull);
+    expect(await stockOf(phoneB, 'Rice 5kg'), await stockOf(phoneA, 'Rice 5kg'), reason: 'documents do not move stock');
+    final bizB = (await repo.getBusiness(phoneB.businessId))!;
+    expect(bizB.quotationSequence, greaterThanOrEqualTo(7), reason: 'B will not reuse EST-7');
+
+    // Edit, convert, delete on A.
+    phoneA.activate();
+    final order = (await repo.salesOrders(phoneA.businessId)).firstWhere((o) => o.id == so);
+    order.notes = 'Deliver Friday';
+    await repo.updateSalesOrder(order);
+    await repo.markQuotationConverted(phoneA.businessId, q, 99);
+    await repo.deleteDeliveryChallan(phoneA.businessId, dc);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    expect((await one('sales_orders', 'SO-3'))['notes'], 'Deliver Friday');
+    expect((await one('quotations', 'EST-7'))['status'], 'Converted');
+    expect(await phoneB.db.query('delivery_challans', where: 'number = ?', whereArgs: ['DC-2']), isEmpty);
+    expect(await phoneB.db.query('delivery_challan_items'), isEmpty);
+
+    // Delivered twice: still one copy.
+    phoneA.activate();
+    await repo.updateSalesOrder(order);
+    final again = await phoneA.takeOutgoing();
+    await deliver(phoneB, again);
+    await deliver(phoneB, again);
+    expect(await phoneB.db.query('sales_orders', where: 'number = ?', whereArgs: ['SO-3']), hasLength(1));
+    expect(await phoneB.db.query('sales_order_items'), hasLength(1));
+  });
+
+  test('bill design and the owner app lock set on phone A apply on phone B', () async {
+    await seedPhones();
+    phoneA.activate();
+    final settings = await repo.getInvoiceCustomizationSettings(phoneA.businessId);
+    settings.primaryColorHex = '#B91C1C';
+    settings.showHsnColumn = false;
+    await repo.saveInvoiceCustomizationSettings(settings);
+    await repo.shareAppLock(phoneA.businessId, '12345');
+    final out = await phoneA.takeOutgoing();
+
+    // Phone B: the owner's other phone, no lock yet.
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('session.pin');
+    await deliver(phoneB, out);
+    final b = await repo.getInvoiceCustomizationSettings(phoneB.businessId);
+    expect(b.primaryColorHex, '#B91C1C');
+    expect(b.showHsnColumn, isFalse);
+    expect(repo.session.pinHash, '12345', reason: 'app lock now on for the owner on phone B');
+
+    // Lock removed on A: removed on B too.
+    phoneA.activate();
+    await repo.shareAppLock(phoneA.businessId, null);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    expect(repo.session.hasPin, isFalse);
+  });
+
+  group('Staff across phones', () {
+    Future<List<StaffMember>> activeStaff(Phone p) async {
+      p.activate();
+      return repo.staffMembers(p.businessId);
+    }
+
+    test('staff deleted on phone A disappears on phone B; re-adding the same number and deleting again also syncs', () async {
+      phoneA.activate();
+      final id1 = await repo.upsertStaffMember(StaffMember(
+          businessId: phoneA.businessId, name: 'Prasenjit', phone: '9862084574', role: UserRole.cashier, pin: '2468'));
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      expect((await activeStaff(phoneB)).map((s) => s.phone), ['9862084574']);
+
+      phoneA.activate();
+      await repo.deleteStaffMember(phoneA.businessId, id1);
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      expect(await activeStaff(phoneB), isEmpty, reason: 'deleted on A → gone on B');
+
+      phoneA.activate();
+      final id2 = await repo.upsertStaffMember(StaffMember(
+          businessId: phoneA.businessId, name: 'Prasenji', phone: '9862084574', role: UserRole.salesman, pin: '1357'));
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      final back = await activeStaff(phoneB);
+      expect(back.length, 1);
+      expect(back.single.role, UserRole.salesman);
+
+      phoneA.activate();
+      await repo.deleteStaffMember(phoneA.businessId, id2);
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      expect(await activeStaff(phoneB), isEmpty);
+    });
+
+    test('one-time staff re-send (1.0.20) never brings back staff removed on another phone', () async {
+      phoneA.activate();
+      await repo.upsertStaffMember(StaffMember(
+          businessId: phoneA.businessId, name: 'Keep', phone: '9800000001', role: UserRole.cashier, pin: '1111'));
+      final gone = await repo.upsertStaffMember(StaffMember(
+          businessId: phoneA.businessId, name: 'Gone', phone: '9800000002', role: UserRole.cashier, pin: '2222'));
+      await deliver(phoneB, await phoneA.takeOutgoing());
+
+      // Removed on B; A downloads it before the re-send (as the sync does).
+      phoneB.activate();
+      final onB = (await activeStaff(phoneB)).firstWhere((s) => s.phone == '9800000002');
+      await repo.deleteStaffMember(phoneB.businessId, onB.id!);
+      await deliver(phoneA, await phoneB.takeOutgoing());
+
+      phoneA.activate();
+      await repo.shareStaffWithCloudOnce(phoneA.businessId);
+      final out = await phoneA.takeOutgoing();
+      final byPhone = {for (final c in out) (jsonDecode(c['payload'] as String) as Map)['phone']: c['op']};
+      expect(byPhone['9800000001'], 'upsert');
+      expect(byPhone['9800000002'], 'delete');
+      await deliver(phoneB, out);
+      expect((await activeStaff(phoneB)).map((s) => s.phone), ['9800000001']);
+      expect(gone, isNotNull);
+
+      phoneA.activate();
+      await repo.shareStaffWithCloudOnce(phoneA.businessId);
+      expect(await phoneA.takeOutgoing(), isEmpty, reason: 'only once');
+    });
+
+    test('staff added on A can sign in on owner phone B with the same PIN; switching permissions on/off on A applies on B', () async {
+      phoneA.activate();
+      final staffId = await repo.upsertStaffMember(StaffMember(
+          businessId: phoneA.businessId, name: 'Ravi', phone: '9800012345', role: UserRole.cashier, pin: '4321'));
+      await deliver(phoneB, await phoneA.takeOutgoing());
+
+      // Phone B: what the staff login screen does.
+      phoneB.activate();
+      final found = await repo.findStaffByPhone('9800012345', businessId: phoneB.businessId);
+      expect(found, isNotNull);
+      expect(found!.pin, '4321', reason: 'the PIN set on A works on B');
+      await repo.session.switchStaffSession(
+          businessId: phoneB.businessId, name: found.name, role: found.role, phone: found.phone, staffId: found.id,
+          roleTitle: found.roleTitle, permissions: found.permissions == null ? null : found.effectivePermissions);
+      expect(repo.session.has(StaffPermission.salesCreate), isTrue);
+      expect(repo.session.has(StaffPermission.expenses), isFalse);
+
+      // Owner on A switches Expenses ON and Receive payments OFF.
+      await repo.session.switchOwnerSession(name: 'Owner');
+      phoneA.activate();
+      final onA = (await repo.staffMembers(phoneA.businessId)).firstWhere((s) => s.id == staffId);
+      final perms = {...onA.effectivePermissions, StaffPermission.expenses}..remove(StaffPermission.paymentsIn);
+      await repo.upsertStaffMember(onA.copyWith(permissions: permissionKeys(perms)));
+      final out = await phoneA.takeOutgoing();
+
+      // Ravi is signed in on B when the change arrives.
+      phoneB.activate();
+      await repo.session.switchStaffSession(
+          businessId: phoneB.businessId, name: found.name, role: found.role, phone: found.phone, staffId: found.id);
+      await deliver(phoneB, out);
+      expect(repo.session.has(StaffPermission.expenses), isTrue, reason: 'switched on');
+      expect(repo.session.has(StaffPermission.paymentsIn), isFalse, reason: 'switched off');
+      final onB = await repo.findStaffByPhone('9800012345', businessId: phoneB.businessId);
+      expect(onB!.effectivePermissions.contains(StaffPermission.expenses), isTrue);
+
+      // Switched back OFF on A.
+      await repo.session.switchOwnerSession(name: 'Owner');
+      phoneA.activate();
+      final again = (await repo.staffMembers(phoneA.businessId)).firstWhere((s) => s.id == staffId);
+      await repo.upsertStaffMember(again.copyWith(
+          permissions: permissionKeys(again.effectivePermissions..remove(StaffPermission.expenses))));
+      final out2 = await phoneA.takeOutgoing();
+      phoneB.activate();
+      await repo.session.switchStaffSession(
+          businessId: phoneB.businessId, name: found.name, role: found.role, phone: found.phone, staffId: found.id,
+          permissions: perms);
+      await deliver(phoneB, out2);
+      expect(repo.session.has(StaffPermission.expenses), isFalse);
+      await repo.session.switchOwnerSession(name: 'Owner');
+    });
+  });
+
+  test('only the active business\'s changes are sent to its cloud business', () async {
+    phoneA.activate();
+    final otherId = await repo.createBusiness(Business(name: 'Second Shop', state: 'Karnataka'));
+    await repo.upsertCustomer(Customer(name: 'Other Shop Customer', phone: '9000000001'), businessIdOverride: otherId);
+    await repo.upsertCustomer(Customer(name: 'Real Customer', phone: '9000000002'), businessIdOverride: phoneA.businessId);
+    final names = (await repo.syncQueue(businessId: phoneA.businessId))
+        .map((r) => (jsonDecode(r.payload ?? '{}') as Map)['name'])
+        .toList();
+    expect(names, contains('Real Customer'));
+    expect(names, isNot(contains('Other Shop Customer')));
+  });
+
+  test('two different parties sharing one phone number both arrive on the other phone', () async {
+    phoneA.activate();
+    await repo.upsertCustomer(Customer(name: 'Aarav Retail', phone: '9611456789'), businessIdOverride: phoneA.businessId);
+    await repo.upsertCustomer(Customer(name: 'Mandip Chanda', phone: '9611456789'), businessIdOverride: phoneA.businessId);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    phoneA.activate();
+    final onA = (await repo.customers(phoneA.businessId)).map((c) => c.name).toSet();
+    phoneB.activate();
+    final onB = (await repo.customers(phoneB.businessId)).map((c) => c.name).toSet();
+    expect(onB, onA);
+    expect(onB, containsAll(['Aarav Retail', 'Mandip Chanda']));
+  });
+
+  group('12-hour recycle bin', () {
+    test('bill cancelled on A shows on B and is restored on B with stock; marked restored everywhere', () async {
+      phoneA.activate();
+      final cust = await repo.upsertCustomer(Customer(name: 'Ravi Stores', phone: '9800000011'), businessIdOverride: phoneA.businessId);
+      final rice = await repo.upsertProduct(Product(name: 'Rice 5kg', salePrice: 10000, stock: 50), businessIdOverride: phoneA.businessId);
+      final invId = await sell(phoneA, number: 'INV-0001', customerId: cust, customerName: 'Ravi Stores', productId: rice, qty: 3, amountPaid: 30000);
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      expect(await stockOf(phoneB, 'Rice 5kg'), 47);
+
+      phoneA.activate();
+      await repo.cancelInvoice(phoneA.businessId, invId);
+      final binA = await repo.recycleBin(phoneA.businessId);
+      expect(binA.single.title, 'Invoice INV-0001');
+      expect(binA.single.amount, 30000);
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      expect(await stockOf(phoneB, 'Rice 5kg'), 50, reason: 'cancel returned the stock');
+
+      phoneB.activate();
+      final binB = await repo.recycleBin(phoneB.businessId);
+      expect(binB.map((e) => e.title), ['Invoice INV-0001'], reason: 'deleted on A, visible on B');
+      final msg = await repo.restoreFromRecycleBin(phoneB.businessId, binB.single);
+      expect(msg, startsWith('Restored as '));
+      expect(await stockOf(phoneB, 'Rice 5kg'), 47, reason: 'restored bill takes the stock again');
+      final active = await phoneB.db.query('invoices', where: "LOWER(status) != 'cancelled'");
+      expect(active.single['total'], 30000);
+      expect(active.single['amount_paid'], 30000);
+      await expectLater(repo.restoreFromRecycleBin(phoneB.businessId, binB.single), throwsStateError, reason: 'never twice');
+
+      await deliver(phoneA, await phoneB.takeOutgoing());
+      phoneA.activate();
+      final after = await repo.recycleBin(phoneA.businessId);
+      expect(after.single.restored, isTrue, reason: 'A sees it was restored');
+      expect(await stockOf(phoneA, 'Rice 5kg'), 47);
+    });
+
+    test('customer, supplier and staff deletes can be restored; nothing older than 12 hours is offered', () async {
+      phoneA.activate();
+      final c = await repo.upsertCustomer(Customer(name: 'Meera', phone: '9800000022'), businessIdOverride: phoneA.businessId);
+      final sId = await repo.upsertSupplier(Supplier(name: 'PackRight', phone: '9800000033'), businessIdOverride: phoneA.businessId);
+      final st = await repo.upsertStaffMember(StaffMember(
+          businessId: phoneA.businessId, name: 'Asha', phone: '9800000044', role: UserRole.cashier, pin: '1357'));
+      await repo.softDeleteCustomer(phoneA.businessId, c);
+      await repo.softDeleteSupplier(phoneA.businessId, sId);
+      await repo.deleteStaffMember(phoneA.businessId, st);
+      final bin = await repo.recycleBin(phoneA.businessId);
+      expect(bin.map((e) => e.entity).toSet(), {'customer', 'supplier', 'staff'});
+      for (final e in bin) {
+        await repo.restoreFromRecycleBin(phoneA.businessId, e);
+      }
+      expect((await repo.customers(phoneA.businessId)).map((x) => x.name), contains('Meera'));
+      expect((await repo.suppliers(phoneA.businessId)).map((x) => x.name), contains('PackRight'));
+      expect((await repo.staffMembers(phoneA.businessId)).map((x) => x.name), ['Asha']);
+
+      // 13 hours later the list no longer offers them.
+      expect(await repo.recycleBin(phoneA.businessId, now: DateTime.now().add(const Duration(hours: 13))), isEmpty);
+    });
+
+    test('deleted payment is restored against the same bill', () async {
+      phoneA.activate();
+      final cust = await repo.upsertCustomer(Customer(name: 'Kiran', phone: '9800000055'), businessIdOverride: phoneA.businessId);
+      final rice = await repo.upsertProduct(Product(name: 'Rice 5kg', salePrice: 10000, stock: 50), businessIdOverride: phoneA.businessId);
+      final invId = await sell(phoneA, number: 'INV-0009', customerId: cust, customerName: 'Kiran', productId: rice, qty: 1);
+      final payId = await repo.recordPayment(
+          businessId: phoneA.businessId, partyType: 'customer', amount: 4000, date: '2026-12-02',
+          invoiceIds: [invId], partyId: cust, partyName: 'Kiran');
+      await repo.deletePayment(phoneA.businessId, payId);
+      expect((await invoiceByNumber(phoneA, 'INV-0009'))['amount_paid'], 0);
+      final e = (await repo.recycleBin(phoneA.businessId)).single;
+      expect(e.entity, 'payment');
+      await repo.restoreFromRecycleBin(phoneA.businessId, e);
+      expect((await invoiceByNumber(phoneA, 'INV-0009'))['amount_paid'], 4000);
+    });
+  });
 }
+

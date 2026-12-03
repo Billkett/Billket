@@ -1,3 +1,7 @@
+import '../subscription/plan_gate.dart';
+import '../../core/staff_permissions.dart';
+import '../../core/login_guard.dart';
+import '../../utils/type_to_confirm.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -110,6 +114,8 @@ class _MoreTabState extends State<MoreTab> {
           'subscription', 'plans', 'plan', 'pricing', 'tier', 'upgrade', 'premium', 'pro', 'billing', 'license',
           'सब्सक्रिप्शन', 'प्लान', 'সাবস্ক্রিপশন', 'প্ল্যান'
         ],
+        // Plans are bought by the owner.
+        visible: !session.isStaff,
         onTap: () => nav(const SubscriptionPlansScreen()),
         trailing: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -201,6 +207,7 @@ class _MoreTabState extends State<MoreTab> {
           'reports', 'analytics', 'profit', 'loss', 'p&l', 'daybook', 'sales report', 'stock', 'summary', 'chart',
           'रिपोर्ट', 'लाभ', 'हानि', 'রিপোর্ট', 'লাভ', 'ক্ষতি'
         ],
+        visible: session.can('view_reports'),
         onTap: () => nav(const ReportsScreen()),
       ),
       _SettingsItem(
@@ -437,7 +444,7 @@ class _MoreTabState extends State<MoreTab> {
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
-            session.role.label,
+            session.roleDisplayName,
             style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: StitchColors.primary),
           ),
         ),
@@ -450,6 +457,8 @@ class _MoreTabState extends State<MoreTab> {
           'हटाएं', 'खाता', 'डेटा', 'অ্যাকাউন্ট', 'মুছুন', 'ডাটা'
         ],
         isDestructive: true,
+        // Only the owner can delete the account.
+        visible: session.role == UserRole.owner,
         onTap: () => _confirmDeleteAccount(context, session),
       ),
     ];
@@ -669,6 +678,9 @@ class _MoreTabState extends State<MoreTab> {
       case UserRole.accountant:
         roleColor = const Color(0xFF2563EB);
         roleIcon = Icons.account_balance_rounded;
+      case UserRole.custom:
+        roleColor = const Color(0xFFDB2777);
+        roleIcon = Icons.tune_rounded;
     }
 
     return Container(
@@ -1304,6 +1316,22 @@ class _MoreTabState extends State<MoreTab> {
             onPressed: () async {
               Navigator.pop(dialogCtx);
 
+              // Second check: the business name must be typed exactly.
+              final bizId = session.businessId;
+              final biz = bizId == null ? null : await Repository.instance.getBusiness(bizId);
+              if (!context.mounted) return;
+              if (biz != null && biz.name.trim().isNotEmpty) {
+                final confirmed = await confirmByTypingBusinessName(
+                  context,
+                  businessName: biz.name.trim(),
+                  title: 'Delete account permanently?',
+                  message: 'Your account, all businesses and all their bills, customers, items and '
+                      'backups will be erased from this phone and the cloud. This cannot be undone.',
+                  actionLabel: 'Delete account',
+                );
+                if (!confirmed || !context.mounted) return;
+              }
+
               // Show loading overlay
               showDialog<void>(
                 context: context,
@@ -1388,12 +1416,36 @@ class _PinSettingsDialogState extends State<PinSettingsDialog> {
     super.dispose();
   }
 
+  /// Wrong "current PIN" entries here count toward the same 3-tries /
+  /// 30-minute lock as the unlock screen.
+  Future<bool> _currentPinOk(Session session) async {
+    final locked = await LoginGuard.lockedFor('app_pin');
+    if (!mounted) return false;
+    if (locked != null) {
+      showAppMessage(context, LoginGuard.lockedMessage(locked), error: true);
+      return false;
+    }
+    if (session.verifyPin(_current.text.trim())) {
+      await LoginGuard.recordSuccess('app_pin');
+      return true;
+    }
+    final left = await LoginGuard.recordFailure('app_pin');
+    if (mounted) showAppMessage(context, LoginGuard.wrongMessage('Current PIN', left), error: true);
+    return false;
+  }
+
+  Future<void> _shareLock(Session session) async {
+    final bizId = session.businessId;
+    if (bizId == null || session.isStaff) return;
+    try {
+      await Repository.instance.shareAppLock(bizId, session.pinHash);
+    } catch (_) {}
+  }
+
   Future<void> _save() async {
     final session = context.read<Session>();
-    if (session.hasPin && !session.verifyPin(_current.text.trim())) {
-      showAppMessage(context, 'Current PIN is incorrect', error: true);
-      return;
-    }
+    if (session.hasPin && !await _currentPinOk(session)) return;
+    if (!mounted) return;
     final pin = _pin.text.trim();
     if (pin.length != 4) {
       showAppMessage(context, 'PIN must be exactly 4 digits', error: true);
@@ -1404,17 +1456,16 @@ class _PinSettingsDialogState extends State<PinSettingsDialog> {
       return;
     }
     await session.setPin(pin);
+    await _shareLock(session);
     if (mounted) Navigator.of(context).pop();
     widget.onChanged('App lock PIN saved');
   }
 
   void _remove() async {
     final session = context.read<Session>();
-    if (!session.verifyPin(_current.text.trim())) {
-      showAppMessage(context, 'Current PIN is incorrect', error: true);
-      return;
-    }
+    if (!await _currentPinOk(session)) return;
     await session.updatePin(null);
+    await _shareLock(session);
     if (mounted) Navigator.of(context).pop();
     widget.onChanged('App lock disabled');
   }
@@ -1537,64 +1588,37 @@ class _BackupExportScreenState extends State<BackupExportScreen> {
     }
   }
 
-  void _confirmDeleteBusinessAccount() {
+  Future<void> _confirmDeleteBusinessAccount() async {
     final session = context.read<Session>();
     final businessId = session.businessId;
     if (businessId == null) return;
+    if (session.role != UserRole.owner) {
+      await showNoPermission(context, StaffPermission.settings);
+      return;
+    }
+    final biz = await Repository.instance.getBusiness(businessId);
+    if (!mounted || biz == null) return;
 
-    final controller = TextEditingController();
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete Business & Wipe Data',
-            style: TextStyle(color: StitchColors.error, fontWeight: FontWeight.w800)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'This will permanently delete all local invoices, customers, products, ledger entries, and audit records for this business.\n\nThis action cannot be undone.',
-              style: TextStyle(fontSize: 13, color: StitchColors.textSecondary),
-            ),
-            const SizedBox(height: 16),
-            const Text('Type DELETE to confirm:', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
-            const SizedBox(height: 8),
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                hintText: 'DELETE',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: StitchColors.error),
-            onPressed: () async {
-              if (controller.text.trim() == 'DELETE') {
-                Navigator.pop(ctx);
-                try {
-                  await session.deleteBusinessData(businessId);
-                  if (mounted) {
-                    Navigator.of(context).popUntil((route) => route.isFirst);
-                    showAppMessage(context, 'Business data wiped cleanly');
-                  }
-                } catch (e) {
-                  if (mounted) {
-                    showAppMessage(context, 'Failed to wipe business data: $e', error: true);
-                  }
-                }
-              } else {
-                showAppMessage(ctx, 'Type DELETE to proceed', error: true);
-              }
-            },
-            child: const Text('Confirm Deletion'),
-          ),
-        ],
-      ),
+    final confirmed = await confirmByTypingBusinessName(
+      context,
+      businessName: biz.name.trim(),
+      title: 'Delete business & wipe data?',
+      message: 'This permanently deletes all invoices, customers, products, ledger entries and '
+          'audit records of this business. This cannot be undone.',
+      actionLabel: 'Delete data',
     );
+    if (!confirmed || !mounted) return;
+    try {
+      await session.deleteBusinessData(businessId);
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+        showAppMessage(context, 'Business data wiped cleanly');
+      }
+    } catch (e) {
+      if (mounted) {
+        showAppMessage(context, 'Failed to wipe business data: $e', error: true);
+      }
+    }
   }
 
   @override

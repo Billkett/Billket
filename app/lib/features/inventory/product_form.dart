@@ -1,3 +1,5 @@
+import '../subscription/plan_gate.dart';
+import '../../core/reminder_notifications.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -37,6 +39,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
   final _category = TextEditingController();
   final _hsn = TextEditingController();
   final _barcode = TextEditingController();
+  final _barcodeFocus = FocusNode();
   final _purchasePrice = TextEditingController();
   final _salePrice = TextEditingController();
   final _wholesale = TextEditingController();
@@ -98,6 +101,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
 
   @override
   void dispose() {
+    _barcodeFocus.dispose();
     _name.dispose();
     _sku.dispose();
     _category.dispose();
@@ -225,7 +229,9 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
         taxIncluded: taxIncluded,
         hasBatch: hasBatch,
         hasSerial: hasSerial,
-        expiryDate: hasBatch ? _expiryDate : (widget.product?.expiryDate ?? _expiryDate),
+        // Whatever date is on screen is saved (it used to keep the old date
+        // for items without batches, so edited expiry dates never took effect).
+        expiryDate: (_expiryDate?.trim().isEmpty ?? true) ? null : _expiryDate,
         description: _description.text.trim(),
         stock: finalStock,
         costAverage: widget.product?.costAverage ??
@@ -233,10 +239,12 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
         lowStockThreshold: lowStock,
       );
       await Repository.instance.upsertProduct(product, businessIdOverride: widget.businessId);
+      ReminderNotifications.instance.productSaved(widget.businessId, product);
       if (mounted) Navigator.of(context).pop();
       await widget.onSaved();
       widget.onSavedProduct(product);
     } catch (e) {
+      if (mounted && showIfQuotaError(context, e)) { setState(() => saving = false); return; }
       if (mounted) showAppMessage(context, 'Could not save: $e', error: true);
     } finally {
       if (mounted) setState(() => saving = false);
@@ -247,30 +255,16 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
   Widget build(BuildContext context) {
     final editing = widget.product != null;
     return PhysicalBarcodeScannerListener(
+      // Barcode switched off on a plan without barcodes: scans are ignored,
+      // no popup.
+      // Barcode switched off: scans are ignored completely (it is never
+      // switched back on by itself).
+      enabled: barcodeEnabled && SubscriptionService.instance.canAccessBarcode,
       onBarcodeScanned: (code) {
-        if (!barcodeEnabled) {
-          if (!SubscriptionService.instance.canAccessBarcode) {
-            UpgradePaywallSheet.show(
-              context,
-              featureName: 'Barcode Scanning & Management',
-              description: 'Assigning barcodes requires Silver or higher plans.',
-              requiredTier: SubscriptionTier.silver,
-              bulletPoints: const [
-                'Assign & scan product barcodes',
-                'Fast POS billing integration',
-                'Low stock alerts & Stock transfer',
-                'E-Way Bill & E-Invoice integration',
-              ],
-            );
-            return;
-          }
-          setState(() {
-            barcodeEnabled = true;
-            _barcode.text = code;
-          });
-          showAppMessage(context, 'Barcode enabled and scanned: $code');
-          return;
-        }
+        if (!barcodeEnabled) return;
+        // Typing in another box (price, stock ...): the keys belong to that
+        // box, never to the barcode.
+        if (PhysicalBarcodeScanner.isEditableFocused() && !_barcodeFocus.hasFocus) return;
         setState(() => _barcode.text = code);
         showAppMessage(context, 'Barcode scanned: $code');
       },
@@ -385,7 +379,12 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                     ),
                     if (barcodeEnabled) ...[
                       const SizedBox(height: 10),
-                      AppTextField(
+                      // Knows when the barcode box (or its contents) has focus.
+                      Focus(
+                        focusNode: _barcodeFocus,
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        child: AppTextField(
                         controller: _barcode,
                         label: 'Barcode value',
                         suffix: IconButton(
@@ -404,6 +403,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                             }
                           },
                         ),
+                      ),
                       ),
                     ],
                   ],
@@ -550,7 +550,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                 ),
               ),
             ]),
-            if (hasBatch) ...[
+            ...[
               const SizedBox(height: 8),
               InkWell(
                 onTap: () async {

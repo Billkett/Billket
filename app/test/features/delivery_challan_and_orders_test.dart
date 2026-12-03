@@ -14,8 +14,17 @@ import 'package:billket/features/orders/orders_screen.dart';
 import 'package:billket/features/sales/delivery_challan_builder_screen.dart';
 import 'package:billket/l10n/app_localizations.dart';
 import 'package:billket/utils/pdf_invoice.dart';
+import 'package:billket/core/subscription_service.dart';
 
 void main() {
+  // These screens and the barcode gun need a paid plan (checked inside them).
+  setUp(() async {
+    await SubscriptionService.instance.setSubscription(
+      tier: SubscriptionTier.silver,
+      expiresAt: DateTime(2099),
+    );
+  });
+
   final repo = Repository.instance;
   late Database db;
   late int businessId;

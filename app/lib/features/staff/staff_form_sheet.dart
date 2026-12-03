@@ -1,3 +1,5 @@
+import '../subscription/plan_gate.dart';
+import '../../core/staff_permissions.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -49,8 +51,22 @@ class _StaffFormSheetState extends State<StaffFormSheet> {
   late final TextEditingController _phoneController;
   late final TextEditingController _emailController;
   late final TextEditingController _pinController;
+  late final TextEditingController _roleTitleController;
   late UserRole _selectedRole;
+  late Set<StaffPermission> _permissions;
+  bool _customized = false;
+  bool _showPermissions = false;
   bool _isSaving = false;
+
+  /// Roles that can be given to staff (the owner is not one of them).
+  static const _staffRoles = [
+    UserRole.cashier,
+    UserRole.salesman,
+    UserRole.deliveryBoy,
+    UserRole.accountant,
+    UserRole.admin,
+    UserRole.custom,
+  ];
 
   @override
   void initState() {
@@ -60,7 +76,65 @@ class _StaffFormSheetState extends State<StaffFormSheet> {
     _phoneController = TextEditingController(text: s?.phone ?? '');
     _emailController = TextEditingController(text: s?.email ?? '');
     _pinController = TextEditingController(text: s?.pin ?? '');
-    _selectedRole = s?.role ?? UserRole.cashier;
+    _selectedRole = s?.role == UserRole.owner ? UserRole.admin : (s?.role ?? UserRole.cashier);
+    _roleTitleController = TextEditingController(text: s?.roleTitle ?? '');
+    _permissions = s?.effectivePermissions ?? defaultPermissionsFor(_selectedRole);
+    _customized = s?.permissions != null;
+    _showPermissions = _selectedRole == UserRole.custom || _customized;
+  }
+
+  void _pickRole(UserRole role) {
+    setState(() {
+      _selectedRole = role;
+      // A new role starts from its own defaults.
+      _permissions = defaultPermissionsFor(role);
+      _customized = role == UserRole.custom;
+      if (role == UserRole.custom) _showPermissions = true;
+    });
+  }
+
+  void _toggle(StaffPermission p, bool on) {
+    setState(() {
+      on ? _permissions.add(p) : _permissions.remove(p);
+      _customized = true;
+    });
+  }
+
+  Widget _permissionEditor() {
+    final locked = _selectedRole == UserRole.admin;
+    // Own Material so the switches' tap ripple shows on the white sheet.
+    return Material(
+      type: MaterialType.transparency,
+      child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final group in StaffPermissionGroup.values) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 10, 4, 2),
+            child: Text(group.label.toUpperCase(),
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.6, color: Color(0xFF64748B))),
+          ),
+          for (final p in StaffPermission.values.where((p) => p.group == group))
+            SwitchListTile.adaptive(
+              key: Key('perm_${p.key}'),
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              title: Text(p.label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+              subtitle: Text(p.description, style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+              value: locked || _permissions.contains(p),
+              activeTrackColor: StitchColors.primary,
+              onChanged: locked ? null : (v) => _toggle(p, v),
+            ),
+        ],
+        if (locked)
+          const Padding(
+            padding: EdgeInsets.only(top: 6, left: 4),
+            child: Text('Admin can do everything except delete the account.',
+                style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+          ),
+      ],
+      ),
+    );
   }
 
   @override
@@ -69,6 +143,7 @@ class _StaffFormSheetState extends State<StaffFormSheet> {
     _phoneController.dispose();
     _emailController.dispose();
     _pinController.dispose();
+    _roleTitleController.dispose();
     super.dispose();
   }
 
@@ -86,6 +161,8 @@ class _StaffFormSheetState extends State<StaffFormSheet> {
         return 'Can view delivery orders and record Cash-on-Delivery payments.';
       case UserRole.accountant:
         return 'Full access to ledgers, Daybook, P&L, balance sheet, and Tally Prime XML export.';
+      case UserRole.custom:
+        return 'Your own role: give it a name and switch on exactly what this person may do.';
     }
   }
 
@@ -136,6 +213,9 @@ class _StaffFormSheetState extends State<StaffFormSheet> {
         pin: _pinController.text.trim().isEmpty ? null : _pinController.text.trim(),
         isActive: widget.staff?.isActive ?? true,
         createdAt: widget.staff?.createdAt ?? DateTime.now().toIso8601String(),
+        // Saved only when the owner changed them; otherwise the role decides.
+        permissions: _customized && _selectedRole != UserRole.admin ? permissionKeys(_permissions) : null,
+        roleTitle: _selectedRole == UserRole.custom ? _roleTitleController.text.trim() : null,
       );
 
       await Repository.instance.upsertStaffMember(staff);
@@ -147,6 +227,7 @@ class _StaffFormSheetState extends State<StaffFormSheet> {
         widget.staff == null ? 'Staff member added' : 'Staff details updated',
       );
     } catch (e) {
+      if (mounted && showIfQuotaError(context, e)) { return; }
       if (!mounted) return;
       setState(() => _isSaving = false);
       showAppMessage(context, 'Error saving staff: $e', error: true);
@@ -234,12 +315,13 @@ class _StaffFormSheetState extends State<StaffFormSheet> {
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                children: UserRole.values.map((role) {
+                children: _staffRoles.map((role) {
                   final isSelected = _selectedRole == role;
                   return ChoiceChip(
+                    key: Key('role_${role.name}'),
                     label: Text(role.label),
                     selected: isSelected,
-                    onSelected: (_) => setState(() => _selectedRole = role),
+                    onSelected: (_) => _pickRole(role),
                     selectedColor: StitchColors.primary,
                     labelStyle: TextStyle(
                       fontSize: 12.5,
@@ -275,21 +357,65 @@ class _StaffFormSheetState extends State<StaffFormSheet> {
                   ],
                 ),
               ),
+              if (_selectedRole == UserRole.custom) ...[
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('role_title_field'),
+                  controller: _roleTitleController,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: InputDecoration(
+                    labelText: 'Role name *',
+                    hintText: 'e.g. Billing Clerk, Store Manager',
+                    prefixIcon: const Icon(Icons.badge_outlined, size: 20),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  validator: (v) =>
+                      _selectedRole == UserRole.custom && (v == null || v.trim().isEmpty) ? 'Give this role a name' : null,
+                ),
+              ],
+              const SizedBox(height: 6),
+              InkWell(
+                key: const Key('toggle_permissions'),
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => setState(() => _showPermissions = !_showPermissions),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.tune_rounded, size: 18, color: StitchColors.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Permissions · ${_selectedRole == UserRole.admin ? 'all' : '${_permissions.length} of ${StaffPermission.values.length}'} allowed'
+                          '${_customized && _selectedRole != UserRole.custom ? ' (customised)' : ''}',
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: StitchColors.primary),
+                        ),
+                      ),
+                      Icon(_showPermissions ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                          color: StitchColors.primary),
+                    ],
+                  ),
+                ),
+              ),
+              if (_showPermissions) _permissionEditor(),
               const SizedBox(height: 14),
 
-              // Optional 4-Digit Quick PIN
+              // 4-digit PIN the staff member signs in with
               TextFormField(
                 controller: _pinController,
                 keyboardType: TextInputType.number,
                 maxLength: 4,
                 obscureText: true,
                 decoration: InputDecoration(
-                  labelText: 'Quick Counter PIN (Optional)',
-                  hintText: '4-digit PIN for quick till lock',
+                  labelText: 'Login PIN *',
+                  hintText: '4 digits · staff sign in with mobile + this PIN',
                   prefixIcon: const Icon(Icons.pin_outlined, size: 20),
                   counterText: '',
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
+                validator: (v) => RegExp(r'^\d{4}$').hasMatch(v?.trim() ?? '')
+                    ? null
+                    : 'Set a 4-digit PIN (the staff member signs in with it)',
               ),
               const SizedBox(height: 20),
 

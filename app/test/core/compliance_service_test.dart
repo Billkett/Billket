@@ -26,6 +26,7 @@ void main() {
       gstin: '27AAPFU0939F1ZV',
       address: 'Shop 12, Lamington Road',
       city: 'Mumbai',
+      pin: '400007',
     );
 
     final unregCustomer = Customer(
@@ -182,4 +183,20 @@ void main() {
       expect(ewb.status, 'ACT');
     });
   });
+
+    test('E-Invoice and E-Way Bill need real PIN codes; no placeholder GSTIN', () {
+      final inv = Invoice(
+        id: 9, number: 'INV-9', date: '2026-12-03',
+        lines: [InvoiceLine(name: 'Item', price: 10000, quantity: 1, gstRate: 18)],
+      );
+      final validBusiness = Business(id: 1, name: 'Shop', gstin: '29AAAAA0000A1Z5', pinCode: '560001');
+      final unregBusiness = Business(id: 2, name: 'Kirana');
+      final validCustomer = Customer(id: 10, name: 'Apex', gstin: '27AAPFU0939F1ZV', pin: '400007');
+      final noPin = Customer(id: 12, name: 'No Pin', gstin: '27AAPFU0939F1ZV');
+      expect(ComplianceService.validateForEInvoice(validBusiness, inv, customer: noPin), contains('PIN code'));
+      expect(ComplianceService.validateForEWayBill(validBusiness, inv, customer: noPin), contains('PIN code'));
+      expect(ComplianceService.validateForEWayBill(validBusiness, inv, customer: validCustomer), isNull);
+      expect(ComplianceService.validateForEWayBill(unregBusiness, inv, customer: validCustomer), contains('GSTIN'));
+    });
+
 }

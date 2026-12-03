@@ -1,3 +1,4 @@
+import '../subscription/plan_gate.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -55,6 +56,26 @@ class _LineEdit {
   String? batch;
   String? serial;
 }
+
+/// Returns a warning when [p] is expired or expires within 5 days, so the
+/// cashier notices before selling it. Never blocks the sale.
+String? productExpiryWarning(Product p, {DateTime? now}) {
+  final raw = p.expiryDate?.trim();
+  if (raw == null || raw.isEmpty) return null;
+  final exp = DateTime.tryParse(raw);
+  if (exp == null) return null;
+  final n = now ?? DateTime.now();
+  final today = DateTime(n.year, n.month, n.day);
+  final day = DateTime(exp.year, exp.month, exp.day);
+  final days = day.difference(today).inDays;
+  if (days < 0) return '${p.name} expired on ${displayDate(isoDate(day))}';
+  if (days == 0) return '${p.name} expires today';
+  if (days <= 5) {
+    return '${p.name} expires in $days day${days == 1 ? '' : 's'} (${displayDate(isoDate(day))})';
+  }
+  return null;
+}
+
 
 class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
   List<_LineEdit> lines = [];
@@ -925,7 +946,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
       final existingIndex = lines.indexWhere((l) => l.product.id != null && l.product.id == product.id);
       if (existingIndex >= 0) {
         lines[existingIndex].qty += 1;
-        showAppMessage(context, 'Incremented ${product.name} (Qty: ${_trimNum(lines[existingIndex].qty)})');
+        _showAddedMessage('Incremented ${product.name} (Qty: ${_trimNum(lines[existingIndex].qty)})', [product]);
       } else {
         lines.add(_LineEdit(
           product: product,
@@ -935,10 +956,42 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
           gstRate: product.gstRate,
           taxIncluded: product.taxIncluded,
         ));
-        showAppMessage(context, 'Added ${product.name} to bill');
+        _showAddedMessage('Added ${product.name} to bill', [product]);
       }
     });
     _saveDraft();
+  }
+
+  /// Shows the usual "added" message, or an expiry warning instead when any
+  /// of [added] is expired or about to expire.
+  void _showAddedMessage(String message, Iterable<Product> added) {
+    // Over the stock on hand: the bill would be refused at save, so say it now.
+    for (final p in added) {
+      if (p.id == null) continue;
+      final inCart = lines.where((l) => l.product.id == p.id).fold<double>(0, (a, l) => a + l.qty);
+      if (inCart > p.stock) {
+        showAppMessage(
+          context,
+          'Only ${p.stock} of ${p.name} in stock. Reduce the quantity to save this bill.',
+          title: 'Not enough stock',
+          error: true,
+          icon: Icons.inventory_2_outlined,
+        );
+        return;
+      }
+    }
+    final warnings = added.map((p) => productExpiryWarning(p)).whereType<String>().toList();
+    if (warnings.isEmpty) {
+      showAppMessage(context, message);
+      return;
+    }
+    showAppMessage(
+      context,
+      warnings.length == 1 ? warnings.first : '${warnings.first} (+${warnings.length - 1} more expiring)',
+      title: 'Expiry warning',
+      warning: true,
+      icon: Icons.event_busy_rounded,
+    );
   }
 
   Future<void> _handleDirectBarcodeScan(String rawCode) async {
@@ -972,7 +1025,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
         final existingIndex = lines.indexWhere((l) => l.product.id != null && l.product.id == matched.id);
         if (existingIndex >= 0) {
           lines[existingIndex].qty += 1;
-          showAppMessage(context, 'Scanned ${matched.name} (Qty: ${_trimNum(lines[existingIndex].qty)})');
+          _showAddedMessage('Scanned ${matched.name} (Qty: ${_trimNum(lines[existingIndex].qty)})', [matched]);
         } else {
           lines.add(_LineEdit(
             product: matched,
@@ -982,7 +1035,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
             gstRate: matched.gstRate,
             taxIncluded: matched.taxIncluded,
           ));
-          showAppMessage(context, 'Scanned and added ${matched.name}');
+          _showAddedMessage('Scanned and added ${matched.name}', [matched]);
         }
       });
       _saveDraft();
@@ -1118,11 +1171,11 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
             }
           });
           _saveDraft();
-          showAppMessage(
-            context,
+          _showAddedMessage(
             selectedItems.length == 1
                 ? 'Added ${selectedItems.first.product.name} to bill'
                 : 'Added ${selectedItems.length} items to bill',
+            selectedItems.map((i) => i.product),
           );
         },
         onAddNew: () async {
@@ -1614,21 +1667,17 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
               : await Repository.instance.nextInvoiceNumber(businessId, biz.invoicePrefix));
 
       if (widget.existingInvoiceId == null) {
-        final currentCount = await Repository.instance.getInvoicesCount(businessId);
+        final currentCount = await Repository.instance.getInvoicesCountThisYear(businessId);
         if (!SubscriptionService.instance.canCreateSalesInvoice(currentCount)) {
           setState(() => saving = false);
           if (mounted) {
-            UpgradePaywallSheet.show(
+            showIfQuotaError(
               context,
-              featureName: 'Free Plan Invoice Limit Reached',
-              description:
-                  'You have created $currentCount sales invoices. The Free tier includes 10 sales invoices per year.\n\nUpgrade to Starter or Silver for unlimited billing.',
-              requiredTier: SubscriptionTier.starter,
-              bulletPoints: const [
-                'Unlimited Sales & Purchase Invoices',
-                'Sales & Purchase Returns + Quotes',
-                '500 Customers & 1,000 Items Catalog',
-              ],
+              PlanQuotaExceeded(
+                kind: 'invoice',
+                used: currentCount,
+                limit: SubscriptionService.instance.isExpired ? 10 : SubscriptionService.instance.limits.salesInvoices,
+              ),
             );
           }
           return;
@@ -1771,7 +1820,13 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
         }
       }
     } catch (e) {
-      if (mounted) showAppMessage(context, 'Could not save invoice: $e', error: true);
+      if (mounted && showIfQuotaError(context, e)) { setState(() => saving = false); return; }
+      if (mounted) {
+        // "Not enough stock for Rice — only 5 in stock" reads better without
+        // the "Bad state:" prefix Dart adds to StateError.
+        final msg = e is StateError ? e.message : 'Could not save invoice: $e';
+        showAppMessage(context, msg, error: true);
+      }
     } finally {
       if (mounted) setState(() => saving = false);
     }

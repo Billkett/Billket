@@ -237,7 +237,7 @@ export const SUBSCRIPTION_PLANS: Record<string, PlanFeatureMatrix> = {
     },
     features: {
       android: true,
-      windowsDesktop: false,
+      windowsDesktop: true, // computer / browser from Silver up (2026-12-03)
       gstBilling: true,
       nonGstBilling: true,
       salesReturn: true,
@@ -497,8 +497,12 @@ export async function calculateUpgradeQuote(
     });
 
     // Upgrade credit is granted only when a successful payment is recorded.
+    // The credit is the full price of the plan the business is on now:
+    // Starter (₹579) → Silver (₹1499) pays ₹920; a later Silver → Gold
+    // upgrade credits Silver's ₹1499 (not just the ₹920 last paid).
     if (lastPaidOrder && lastPaidOrder.amount > 0) {
-      creditInPaise = lastPaidOrder.amount;
+      const currentPlan = SUBSCRIPTION_PLANS[currentTier];
+      creditInPaise = currentPlan && currentPlan.amountInPaise > 0 ? currentPlan.amountInPaise : lastPaidOrder.amount;
     }
   }
 

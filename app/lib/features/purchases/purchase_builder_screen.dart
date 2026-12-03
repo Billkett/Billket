@@ -1,3 +1,4 @@
+import '../subscription/plan_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -13,7 +14,6 @@ import '../inventory/multi_product_picker_sheet.dart';
 import '../inventory/product_form.dart';
 import '../inventory/restock_price_update_sheet.dart';
 import '../../core/restock_notification_service.dart';
-import '../subscription/upgrade_paywall_sheet.dart';
 import '../suppliers/supplier_form.dart';
 import 'purchase_detail_screen.dart';
 
@@ -483,21 +483,17 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
     }
 
     if (widget.existingPurchaseId == null) {
-      final currentCount = await Repository.instance.getPurchasesCount(businessId);
+      final currentCount = await Repository.instance.getPurchasesCountThisYear(businessId);
       if (!SubscriptionService.instance.canCreatePurchase(currentCount)) {
         if (mounted) {
-          UpgradePaywallSheet.show(
-            context,
-            featureName: 'Purchase Bill Limit Reached',
-            description: 'You have reached your free tier limit of $currentCount purchase bills. Upgrade to Starter to record unlimited purchase bills.',
-            requiredTier: SubscriptionTier.starter,
-            bulletPoints: const [
-              'Unlimited Purchase Bills & Sales Invoices',
-              'Sales & Purchase Returns (Credit/Debit Notes)',
-              'Quotations & Estimates',
-              'Excel Export & Daily Data Backup',
-            ],
-          );
+          showIfQuotaError(
+              context,
+              PlanQuotaExceeded(
+                kind: 'purchase',
+                used: currentCount,
+                limit: SubscriptionService.instance.isExpired ? 10 : SubscriptionService.instance.limits.purchases,
+              ),
+            );
         }
         return;
       }
@@ -1143,6 +1139,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
         }
       }
     } catch (e) {
+      if (mounted && showIfQuotaError(context, e)) { setState(() => saving = false); return; }
       if (mounted) showAppMessage(context, 'Could not save: $e', error: true);
     } finally {
       if (mounted) setState(() => saving = false);

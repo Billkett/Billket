@@ -1,3 +1,4 @@
+import 'gst_lookup_quota.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
@@ -653,6 +654,13 @@ class GstService {
         timeout: const Duration(seconds: 12),
       );
 
+      if (response.statusCode == 403 && response.body.contains('GST_LOOKUP_LIMIT')) {
+        final m = jsonDecode(response.body);
+        throw GstLookupLimitException(
+          used: m is Map ? (m['used'] as num?)?.toInt() : null,
+          limit: m is Map ? (m['limit'] as num?)?.toInt() : null,
+        );
+      }
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
         final info = GstBusinessInfo.fromJson(data);
@@ -660,6 +668,8 @@ class GstService {
           return info.copyWith(isOnlineFetched: true);
         }
       }
+    } on GstLookupLimitException {
+      rethrow;
     } catch (e) {
       if (kDebugMode) {
         debugPrint('Backend GST lookup skipped/failed: $e');

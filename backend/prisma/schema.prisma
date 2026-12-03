@@ -617,3 +617,26 @@ model RazorpayWebhookEvent {
   @@index([eventType, receivedAt])
 }
 
+
+// Staff of a business who sign in on their own phone with mobile + PIN
+// (added 2026-12-03, release 1.0.18). Filled from the owner's app via sync.
+// Only a hash of the PIN is kept.
+model StaffAccount {
+  id           String   @id @default(cuid())
+  businessId   String
+  syncUid      String?
+  localId      Int?
+  name         String
+  phone        String   // last 10 digits
+  role         String   @default("cashier")
+  roleTitle    String?
+  permissions  String?  // JSON list; empty = role defaults
+  pinHash      String?
+  isActive     Boolean  @default(true)
+  tokenVersion Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([businessId, phone])
+  @@index([phone])
+}

@@ -1,3 +1,5 @@
+import '../subscription/plan_gate.dart';
+import '../../core/gst_lookup_quota.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -133,6 +135,13 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
       final prevAutoAddress = _gstInfo?.address;
       final prevAutoCity = _gstInfo?.city;
 
+      // Free plan: 5 different GST numbers can be fetched.
+      if (!await GstLookupQuota.allows(widget.businessId, clean)) {
+        if (mounted) await GstLookupQuota.showLimitReached(context);
+        return;
+      }
+      if (!mounted) return;
+
       setState(() => _isGstLoading = true);
       try {
         final session = context.read<Session>();
@@ -188,10 +197,16 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
         });
 
         if (info.isOnlineFetched && info.effectiveName.isNotEmpty) {
+          await GstLookupQuota.record(widget.businessId, clean);
+          if (!mounted) return;
           showAppMessage(context, 'Party details auto-filled from GSTIN ✓');
         } else {
           showAppMessage(context, 'State (${info.state ?? "State"}) & PAN identified from GSTIN');
         }
+      } on GstLookupLimitException {
+        // The server's count (all phones of this business) says the Free
+        // lookups are used up.
+        if (mounted) await GstLookupQuota.showLimitReached(context);
       } finally {
         if (mounted) setState(() => _isGstLoading = false);
       }
@@ -340,6 +355,7 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
       if (mounted) Navigator.of(context).pop();
       await widget.onSaved();
     } catch (e) {
+      if (mounted && showIfQuotaError(context, e)) { return; }
       if (mounted) showAppMessage(context, 'Could not save party: $e', error: true);
     } finally {
       if (mounted) setState(() => _saving = false);

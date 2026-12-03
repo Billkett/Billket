@@ -167,18 +167,27 @@ void main() {
     );
   });
 
-  test('selling product with 0 stock generates invoice and decrements stock to negative', () async {
+  test('a sale can never take more than the stock on hand (5 in stock: 7 is refused)', () async {
+    // Even with the old per-business switch set to "allow", which older app
+    // versions sync back, the limit holds.
     await db.update('businesses', {'allow_negative_stock': 1},
         where: 'id = ?', whereArgs: [businessId]);
-    final productId = await addProduct(stock: 0, salePrice: 15000);
+    final productId = await addProduct(stock: 5, salePrice: 15000);
     final customerId = await repo.upsertCustomer(Customer(name: 'Acme'),
         businessIdOverride: businessId);
-    final invoiceId = await sell(productId: productId, customerId: customerId, qty: 6);
+    await expectLater(
+      sell(productId: productId, customerId: customerId, qty: 7),
+      throwsA(isA<StateError>().having((e) => e.message, 'message', contains('only 5 in stock'))),
+    );
+    var product = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
+    expect(product.stock, 5, reason: 'refused sale changes nothing');
+    expect(await db.query('invoices'), isEmpty);
+
+    final invoiceId = await sell(productId: productId, customerId: customerId, qty: 5);
     expect(invoiceId, isPositive);
-    final product = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-    expect(product.stock, -6);
-    final moves = await repo.stockMoves(businessId, productId);
-    expect(moves.any((m) => m.changeQty == -6.0 && m.qtyAfter == -6.0), isTrue);
+    product = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
+    expect(product.stock, 0);
+    await expectLater(sell(productId: productId, customerId: customerId, qty: 1), throwsA(isA<StateError>()));
   });
 
   test('adjustStock updates buying price, selling price, and expiry date', () async {

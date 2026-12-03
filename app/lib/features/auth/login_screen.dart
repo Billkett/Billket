@@ -1,3 +1,5 @@
+import '../../core/staff_cloud_login.dart';
+import '../../core/login_guard.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +13,7 @@ import '../../core/subscription_service.dart';
 import '../../data/repositories.dart';
 import '../../data/seed_data.dart';
 import '../../sync/sync_engine.dart';
+import '../../core/api_client.dart';
 import '../../utils/widgets.dart';
 import '../shell/app_shell.dart';
 import 'business_setup_screen.dart';
@@ -49,6 +52,9 @@ class _LoginScreenState extends State<LoginScreen> {
   final _staffPhoneController = TextEditingController();
   final _staffPinController = TextEditingController();
   StaffMember? _identifiedStaff;
+  /// The staff member is not on this phone yet: the PIN is checked by the
+  /// server and the business is downloaded (staff signing in on their own phone).
+  bool _staffViaCloud = false;
   bool _staffLookingUp = false;
   bool _obscureStaffPin = true;
 
@@ -56,6 +62,23 @@ class _LoginScreenState extends State<LoginScreen> {
   void initState() {
     super.initState();
     _isStaffMode = widget.initialStaffMode;
+    final reason = ApiClient.lastSignOutReason;
+    if (reason != null) {
+      ApiClient.lastSignOutReason = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            icon: const Icon(Icons.phonelink_lock_rounded, size: 36),
+            title: const Text('Signed out on this phone'),
+            content: Text(reason),
+            actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+          ),
+        );
+      });
+    }
   }
 
   @override
@@ -205,7 +228,8 @@ class _LoginScreenState extends State<LoginScreen> {
       );
     }
 
-    if (lower.contains('invalid otp') || lower.contains('incorrect otp') || lower.contains('otp expired')) {
+    if (lower.contains('invalid otp') || lower.contains('incorrect otp') || lower.contains('otp mismatch') ||
+        lower.contains('invalid_otp') || lower.contains('otp expired') || lower.contains('otp has expired')) {
       return (
         title: 'Invalid OTP',
         message: 'The OTP entered is incorrect or has expired. Please check and try again.',
@@ -214,10 +238,13 @@ class _LoginScreenState extends State<LoginScreen> {
       );
     }
 
-    if (lower.contains('too many requests') || raw.contains('429')) {
+    if (lower.contains('too many') || raw.contains('429')) {
+      final minutes = RegExp(r'(\d+)\s*minute').firstMatch(lower)?.group(1);
       return (
-        title: 'Too Many Attempts',
-        message: 'Too many requests have been made from this device. Please wait a minute and try again.',
+        title: 'Login locked',
+        message: minutes != null
+            ? 'Too many wrong attempts. For your security, try again in $minutes minute${minutes == '1' ? '' : 's'}.'
+            : 'Too many wrong attempts. For your security, please wait and try again later.',
         icon: Icons.hourglass_top_rounded,
         isConnectionIssue: false,
       );
@@ -374,6 +401,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 currency: dto.currency,
                 subscriptionTier: effectiveTier,
                 subscriptionStatus: dto.subscriptionStatus,
+                // Without the expiry, a paid plan is treated as Free on the next start.
+                subscriptionExpiresAt: isUnexpiredPaid ? dto.subscriptionExpiresAt : null,
                 upiId: dto.upiId ?? matched.upiId,
               );
               await Repository.instance.updateBusiness(updated, businessIdOverride: matched.id);
@@ -398,6 +427,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 currency: dto.currency,
                 subscriptionTier: effectiveTier,
                 subscriptionStatus: dto.subscriptionStatus,
+                // Without the expiry, a paid plan is treated as Free on the next start.
+                subscriptionExpiresAt: isUnexpiredPaid ? dto.subscriptionExpiresAt : null,
                 upiId: dto.upiId,
               );
               final newId = await Repository.instance.createBusiness(created);
@@ -560,6 +591,18 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
+    final guardKey = 'otp.${phone.replaceAll(RegExp(r'\D'), '')}';
+    final locked = LoginGuard.isExempt(phone) ? null : await LoginGuard.lockedFor(guardKey);
+    if (!mounted) return;
+    if (locked != null) {
+      _showErrorPopup(
+        title: 'Login locked',
+        message: LoginGuard.lockedMessage(locked),
+        icon: Icons.lock_clock_rounded,
+      );
+      return;
+    }
+
     setState(() {
       _phoneBusy = true;
     });
@@ -574,6 +617,7 @@ class _LoginScreenState extends State<LoginScreen> {
         apiClient: apiClient,
       );
       _resendTimer?.cancel();
+      await LoginGuard.recordSuccess(guardKey);
       await _finishLogin(result, 'Signed in as ${result.user.displayName}');
     } catch (e) {
       if (!mounted) return;
@@ -581,6 +625,16 @@ class _LoginScreenState extends State<LoginScreen> {
         _phoneBusy = false;
       });
       final err = _categorizeAuthError(e);
+      if (err.title == 'Invalid OTP' && !LoginGuard.isExempt(phone)) {
+        final left = await LoginGuard.recordFailure(guardKey);
+        if (!mounted) return;
+        _showErrorPopup(
+          title: left == 0 ? 'Login locked' : 'Invalid OTP',
+          message: LoginGuard.wrongMessage('The OTP', left),
+          icon: left == 0 ? Icons.lock_clock_rounded : err.icon,
+        );
+        return;
+      }
       _showErrorPopup(
         title: err.title,
         message: err.message,
@@ -622,49 +676,29 @@ class _LoginScreenState extends State<LoginScreen> {
         }
       }
 
-      // Fast-path auto-seeding for Play Store Reviewer staff account
-      if (staff == null && (phone == '9999900001' || phone == '9876500001')) {
-        final bizList = await Repository.instance.allBusinesses();
-        int? bId = bizList.isNotEmpty ? bizList.first.id : null;
-        if (bId == null) {
-          bId = await Repository.instance.createBusiness(Business(
-            name: 'Billket Superstore',
-            ownerName: 'Google Play Reviewer',
-            phone: '9999999999',
-            taxRegistered: true,
-            gstin: '29AABCU9603R1ZM',
-            city: 'Bengaluru',
-            state: 'Karnataka',
-          ));
-          await seedDemoData(Repository.instance, bId);
-        }
-        staff = StaffMember(
-          businessId: bId,
-          name: 'Demo Cashier',
-          phone: phone,
-          role: UserRole.cashier,
-          pin: '1234',
-        );
-        final staffId = await Repository.instance.upsertStaffMember(staff);
-        staff = staff.copyWith(id: staffId);
-      }
+      staff = await resolveDemoCashier(phone, staff);
 
       if (!mounted) return;
       if (staff != null) {
         setState(() {
           _identifiedStaff = staff;
+          _staffViaCloud = false;
           _staffLookingUp = false;
         });
       } else {
-        setState(() => _staffLookingUp = false);
-        _showErrorPopup(
-          title: 'Staff Not Found',
-          message:
-              'Mobile number +91 $phone is not registered as a staff member. Please ask your Business Owner to add you under More ➔ Staff Management.',
-          icon: Icons.person_off_rounded,
-          iconColor: const Color(0xFFF59E0B),
-          iconBg: const Color(0xFFFFFBEB),
-        );
+        // Not on this phone: the staff member is on their own phone. Ask for
+        // the PIN and let the server find the business that added them.
+        setState(() {
+          _identifiedStaff = StaffMember(
+            businessId: 0,
+            name: 'Staff +91 $phone',
+            phone: phone,
+            role: UserRole.custom,
+            roleTitle: 'Staff account',
+          );
+          _staffViaCloud = true;
+          _staffLookingUp = false;
+        });
       }
     } catch (e) {
       if (!mounted) return;
@@ -680,6 +714,10 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _handleStaffVerify() async {
     final staff = _identifiedStaff;
     if (staff == null) return;
+    if (_staffViaCloud) {
+      await _handleCloudStaffVerify(staff.phone);
+      return;
+    }
 
     final pin = _staffPinController.text.trim();
     if (staff.pin == null || staff.pin!.isEmpty) {
@@ -705,14 +743,29 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
-    if (pin != staff.pin) {
+    final guardKey = 'staff_pin.${staff.businessId}.${staff.phone}';
+    final locked = await LoginGuard.lockedFor(guardKey);
+    if (locked != null) {
       _showErrorPopup(
-        title: 'Incorrect PIN',
-        message: 'Incorrect PIN. Please re-enter or check with your business owner.',
-        icon: Icons.lock_outline_rounded,
+        title: 'Login locked',
+        message: LoginGuard.lockedMessage(locked),
+        icon: Icons.lock_clock_rounded,
       );
       return;
     }
+
+    if (pin != staff.pin) {
+      final left = await LoginGuard.recordFailure(guardKey);
+      _showErrorPopup(
+        title: left == 0 ? 'Login locked' : 'Incorrect PIN',
+        message: left == 0
+            ? LoginGuard.wrongMessage('PIN', 0)
+            : '${LoginGuard.wrongMessage('PIN', left)} Check with your business owner if you forgot it.',
+        icon: left == 0 ? Icons.lock_clock_rounded : Icons.lock_outline_rounded,
+      );
+      return;
+    }
+    await LoginGuard.recordSuccess(guardKey);
 
     final session = context.read<Session>();
     await session.switchStaffSession(
@@ -721,6 +774,8 @@ class _LoginScreenState extends State<LoginScreen> {
       role: staff.role,
       phone: staff.phone,
       staffId: staff.id,
+      roleTitle: staff.roleTitle,
+      permissions: staff.permissions == null ? null : staff.effectivePermissions,
     );
 
     if (!mounted) return;
@@ -736,7 +791,7 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
     }
 
-    showAppMessage(context, 'Signed in as ${session.currentUser} (${staff.role.label})');
+    showAppMessage(context, 'Signed in as ${session.currentUser} (${staff.roleDisplayName})');
     widget.onSuccess?.call();
     if (Navigator.canPop(context)) {
       Navigator.pop(context, true);
@@ -745,6 +800,72 @@ class _LoginScreenState extends State<LoginScreen> {
         MaterialPageRoute(builder: (_) => const AppShell()),
         (route) => false,
       );
+    }
+  }
+
+  Future<void> _handleCloudStaffVerify(String phone) async {
+    final pin = _staffPinController.text.trim();
+    if (!RegExp(r'^\d{4}$').hasMatch(pin)) {
+      _showErrorPopup(
+        title: 'Incomplete PIN',
+        message: 'Please enter the 4-digit PIN your business owner set for you.',
+        icon: Icons.pin_outlined,
+        iconColor: const Color(0xFF6366F1),
+        iconBg: const Color(0xFFEEF2FF),
+      );
+      return;
+    }
+    final digits = phone.replaceAll(RegExp(r'\D'), '');
+    final guardKey = 'staff_pin.cloud.$digits';
+    final locked = await LoginGuard.lockedFor(guardKey);
+    if (!mounted) return;
+    if (locked != null) {
+      _showErrorPopup(title: 'Login locked', message: LoginGuard.lockedMessage(locked), icon: Icons.lock_clock_rounded);
+      return;
+    }
+
+    setState(() => _staffLookingUp = true);
+    try {
+      final staff = await StaffCloudLogin.signIn(phone: digits, pin: pin);
+      await LoginGuard.recordSuccess(guardKey);
+      if (!mounted) return;
+      setState(() => _staffLookingUp = false);
+      showAppMessage(context, 'Signed in as ${staff.name} (${staff.roleDisplayName})');
+      widget.onSuccess?.call();
+      if (Navigator.canPop(context)) {
+        Navigator.pop(context, true);
+      } else {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const AppShell()),
+          (route) => false,
+        );
+      }
+    } on StaffCloudLoginException catch (e) {
+      if (!mounted) return;
+      setState(() => _staffLookingUp = false);
+      if (e.lockedMinutes != null) {
+        _showErrorPopup(
+          title: 'Login locked',
+          message: LoginGuard.lockedMessage(Duration(minutes: e.lockedMinutes!)),
+          icon: Icons.lock_clock_rounded,
+        );
+      } else if (e.wrongPin) {
+        final left = await LoginGuard.recordFailure(guardKey);
+        if (!mounted) return;
+        _showErrorPopup(
+          title: left == 0 ? 'Login locked' : 'Incorrect PIN or number',
+          message: left == 0
+              ? LoginGuard.wrongMessage('PIN', 0)
+              : '${e.message}\n\n${LoginGuard.wrongMessage('PIN', left)}',
+          icon: left == 0 ? Icons.lock_clock_rounded : Icons.person_off_rounded,
+        );
+      } else {
+        _showErrorPopup(
+          title: e.offline ? 'No internet' : 'Sign-in failed',
+          message: e.message,
+          icon: e.offline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
+        );
+      }
     }
   }
 
@@ -812,7 +933,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
-                                  staff.role.label,
+                                  staff.roleDisplayName,
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w800,
@@ -906,6 +1027,8 @@ class _LoginScreenState extends State<LoginScreen> {
         return const Color(0xFF16A34A);
       case UserRole.accountant:
         return const Color(0xFF2563EB);
+      case UserRole.custom:
+        return const Color(0xFFDB2777);
     }
   }
 
@@ -1618,7 +1741,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                                 borderRadius: BorderRadius.circular(6),
                                               ),
                                               child: Text(
-                                                _identifiedStaff!.role.label,
+                                                _identifiedStaff!.roleDisplayName,
                                                 style: TextStyle(
                                                   fontSize: 11,
                                                   fontWeight: FontWeight.w800,
@@ -1713,7 +1836,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                     const Icon(Icons.lock_open_rounded, size: 18),
                                     const SizedBox(width: 8),
                                     Text(
-                                      isBn ? 'লগইন করে টিল খুলুন' : isHi ? 'लॉगिन करें और टिल खोलें' : 'Login as ${_identifiedStaff!.role.label}',
+                                      isBn ? 'লগইন করে টিল খুলুন' : isHi ? 'लॉगिन करें और टिल खोलें' : 'Login as ${_identifiedStaff!.roleDisplayName}',
                                       style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
                                     ),
                                   ],
@@ -1770,4 +1893,43 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
+/// Play Store reviewer cashier (test numbers, PIN 1234). It lives only in the
+/// demo store "Billket Superstore". Older versions attached it to the first
+/// store on the phone, so anyone knowing the test number could open a real
+/// customer's store after the owner signed out; such records are ignored.
+/// Returns [found] unchanged for every other phone number.
+Future<StaffMember?> resolveDemoCashier(String phone, StaffMember? found) async {
+  const demoCashierPhones = {'9999900001', '9876500001'};
+  if (!demoCashierPhones.contains(phone)) return found;
+  final repo = Repository.instance;
+  final bizList = await repo.allBusinesses();
+  bool isDemoStore(Business b) => b.phone == '9999999999' || b.name == 'Billket Superstore';
+  final demo = bizList.where(isDemoStore).toList();
+  if (found != null && demo.any((b) => b.id == found.businessId)) return found;
 
+  int? demoId = demo.isNotEmpty ? demo.first.id : null;
+  if (demoId == null && bizList.isNotEmpty) return null; // a real store is here: no test cashier
+  if (demoId == null) {
+    demoId = await repo.createBusiness(Business(
+      name: 'Billket Superstore',
+      ownerName: 'Google Play Reviewer',
+      phone: '9999999999',
+      taxRegistered: true,
+      gstin: '29AABCU9603R1ZM',
+      city: 'Bengaluru',
+      state: 'Karnataka',
+    ));
+    await seedDemoData(repo, demoId);
+  }
+  final existing = await repo.findStaffByPhone(phone, businessId: demoId);
+  if (existing != null) return existing;
+  final created = StaffMember(
+    businessId: demoId,
+    name: 'Demo Cashier',
+    phone: phone,
+    role: UserRole.cashier,
+    pin: '1234',
+  );
+  final staffId = await repo.upsertStaffMember(created);
+  return created.copyWith(id: staffId);
+}

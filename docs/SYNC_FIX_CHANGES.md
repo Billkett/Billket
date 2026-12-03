@@ -157,3 +157,107 @@ See `docs/GO_NO_GO_REPORT.md` for the findings.
 * **Old app versions** keep their old behaviour until they update: absolute stock, local-id deletes. Their deletes are ignored by the server rather than risk removing the wrong record.
 * **Possible duplicates.** A customer or product created on two phones before this fix, with different names or phones, may appear twice. It can be merged by hand; nothing is deleted automatically.
 * **Renumbered bills.** A bill issued with the same number on two phones keeps both copies; the later one is renamed `-2`.
+
+## 8. App fixes in 1.0.16+32 (2026-12-02): subscription, POS, product expiry
+
+No screen, feature or layout was changed. Only existing messages are reused.
+
+* **Paid plan fell back to Free after every app restart.** This is the cause of the "buy subscription" popup for customers who had paid.
+  * `SubscriptionService.init` read the business's plan with a column called `phone`, but the column is `business_phone`. The query failed on every phone, the error was swallowed, and the plan stayed Free.
+  * Fixed in `lib/core/subscription_service.dart`.
+  * Login (`login_screen.dart`) and startup hydration (`main.dart`) also dropped the plan's expiry date when copying the cloud business to the phone. Without that date, a paid plan counts as Free. Both now keep it.
+  * After login, the app asks the server once which plan the business has (`main.dart`, the same call the Plans screen already makes). A plan bought on another phone therefore unlocks on every phone.
+* **POS "not working".** Every POS entry point is unlocked by the Silver plan: the camera scanner, barcode-gun scanning in billing, and More → POS Hardware & Scanners. Because of the bug above, paying customers were treated as Free and got the upgrade popup instead. The scanner and thermal-print code itself checked out and is unchanged.
+* **Product expiry.**
+  * The near-expiry list and count (`repositories.dart`) used `expiry_date != ""`. In SQLite that is a column name, not an empty string, and newer SQLite builds reject it. It is now `''`.
+  * **New: a 5-day warning when billing.** Adding a product that is expired or expires within 5 days (by tap, picker, camera or barcode gun) shows the existing orange warning message instead of "Added …" (`productExpiryWarning` in `invoice_builder_screen.dart`). The sale is never blocked.
+* **New: daily reminder popup** (requested by the owner). When the dashboard opens, at most once a day per business, a "Reminders" popup lists:
+  * products that expired or expire within 5 days
+  * unpaid customer bills whose payment is due within 5 days or overdue (cancelled and fully paid bills are left out)
+
+  It lives in `lib/core/due_alerts.dart` and uses `Repository.invoicesDueSoon`. It is an in-app popup, not a system notification, so no new plugin, permission or background service was added and nothing new needs Play review. Any error skips the reminder and can never crash the app. Purchases have no due date in the app, so supplier payments are not included.
+* **The subscription query now reads the whole business row,** so it works on any database version.
+* **Tests:** `test/features/expiry_and_subscription_fix_test.dart` (8 tests). The full app suite passes 351/351; `flutter analyze` reports 0 errors and 0 warnings.
+* **Release build:** built on the server with `--android-skip-build-dependency-validation`. The server's Flutter asks for AGP 9.1.1; the project's 9.1.0 is unchanged. The AAB is signed with the upload key (SHA-256 `28:63:C1:54:…:86:5F`), passes `bundletool validate`, and its universal APK contains MainActivity and every plugin class after R8.
+* **Version:** 1.0.16+32.
+
+## 9. Release 1.0.17 (build 33), 2026-12-03
+
+App-only changes; no server change or deploy needed. No data is deleted; the
+only database change is two extra tables getting a sync `uid` column (additive).
+
+**Sync**
+- Returns, purchase orders, bank accounts, cheques (clear / bounce) and bank or
+  cash transfers now sync between phones (`txn_return`, `txn_purchase_order`,
+  `bank_account`, `cheque`, `txn_transfer`). These were the cause of To Collect /
+  To Pay / bank balances differing between phones.
+- A stock count typed in the product form is sent as an exact count
+  (`_stockSet`), so phones whose stock drifted line up again.
+
+**Stock limit**: a bill can never sell more than is in stock (5 in stock → 7 refused),
+on every phone; only changes arriving from another phone are applied as-is.
+
+**Plans**: each paid screen checks the plan itself (estimates, returns: Starter;
+sales orders, purchase orders, challans, barcode / scanner: Silver), and unlocks
+as soon as a plan is bought.
+
+**Sign-out**: "Continue offline" is hidden after sign-out; demo cashier logins
+only work inside the demo store.
+
+**Numbers**: cancelled bills no longer count as sales or profit; sales returns
+reverse their cost; named bank accounts are included in the bank balance; stock
+value ignores negative stock and inactive items and uses purchase price when no
+average cost exists; "This week / month / year" percentages compare with the same
+number of days of the previous period.
+
+**QR / verification**: payment QR codes are only drawn for a valid UPI ID; the
+e-way bill check no longer invents a "verified" result when the portal can't be reached.
+
+**Reminders**: editing an item's expiry date now saves (non-batch items kept the
+old date); the reminder popup has a new design and re-appears when its content
+changes; phone notifications (alarm sound) arrive at 9 AM while the app is closed,
+also after a restart (flutter_local_notifications 22.3.3, inexact scheduling,
+no exact-alarm permission).
+
+**Updates**: Google Play in-app update check (in_app_update); a phone
+notification and an "Update now" prompt when a newer version is published.
+
+## 10. Release 1.0.18 (build 34), 2026-12-03
+
+**Sync**: UPI ID now syncs (it was skipped as a local `_id` link); customer /
+supplier deletes reach other phones; estimates, sales orders and delivery
+challans (`txn_quotation` / `txn_sales_order` / `txn_challan`), bill design
+(`txn_invoice_settings`) and the owner's app lock (`txn_app_lock`) sync.
+
+**Plans**: every limit is enforced in the repository (bills and purchases per
+calendar year, customers, suppliers, items, staff), so no screen or import can
+pass it; a "limit reached" popup offers the upgrade. Free plan: 5 GST lookups
+(server counts distinct GSTINs too). Free / Starter cannot use Billket on a
+computer or browser (app screen + server `DESKTOP_PLAN_REQUIRED`). Near-expiry
+reminders follow the Gold gate, payment reminders the Silver gate. Barcode
+scans on plans without barcode are ignored silently (no popup).
+
+**Security**: 3 wrong PIN / OTP / password tries lock for 30 minutes (phone and
+server). Deleting the account or business data requires typing the business
+name. Exempt: 999999999 and the Play reviewer number.
+
+**Reminders**: alarm style. With "Alarms & reminders" allowed they ring exactly
+at 9 AM (AndroidScheduleMode.alarmClock), repeat until opened or stopped
+(FLAG_INSISTENT), have Open / Stop buttons and open a full-screen reminder page.
+
+**Staff**: staff sign in on their own phone with mobile + PIN
+(`POST /api/v1/auth/staff/login`; server table `StaffAccount`, PIN stored as a
+bcrypt hash, additive migration `20261203_add_staff_account`). Staff tokens are
+tied to one business, have their own version (owner sign-out does not affect
+them; removing a staff member or changing their PIN / role does) and reach only
+sync, their business, GST lookup and plan status. 19 permissions; default sets
+per role, owner-customisable per staff member, plus custom roles with their
+own name. Enforced in menus, quick actions, the repository and the server push
+(owner-only data from a staff phone is accepted but not applied). Cashier edit
+window now counts from when the bill was made (it used midnight). Staff added
+before this release are re-sent once from the owner's phone.
+
+Server changes (not yet deployed) need: `prisma/manual-migrations/20261203_add_staff_account.postgresql.sql`
+applied, then the new image. Backups: `*.pre-staff-login-20261203`,
+`*.pre-lockout-gst-desktop-20261203`, `*.pre-account-lock-20261203`,
+`*.pre-desktop-silver-20261203`.

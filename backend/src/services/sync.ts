@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { prisma } from './db.js';
+import { hashPassword, verifyPassword } from '../lib/crypto.js';
 import {
   assertBusinessQuotaAvailable,
   withBusinessQuotaLock,
@@ -562,8 +563,14 @@ async function handleDelete(
     cheque: db.cheque, cheques: db.cheque,
     return: db.return, returns: db.return,
   };
-  const delegate = delegates[entity.toLowerCase()];
-  if (!delegate) return; // business / staff: nothing stored server-side to delete
+  const lowerEntity = entity.toLowerCase();
+  if (lowerEntity === 'staff' || lowerEntity === 'staff_member' || lowerEntity === 'staff_members') {
+    // Removed staff can no longer sign in; their open sessions end.
+    await deactivateStaffAccount(businessId, entityId, uid, data, db);
+    return;
+  }
+  const delegate = delegates[lowerEntity];
+  if (!delegate) return; // business: nothing stored server-side to delete
 
   const hasSyncUid = ['customer', 'customers', 'supplier', 'suppliers', 'product', 'products',
     'invoice', 'invoices', 'payment', 'payments', 'expense', 'expenses', 'purchase', 'purchases',
@@ -625,7 +632,8 @@ async function handleUpsert(
     case 'staff':
     case 'staff_member':
     case 'staff_members': {
-      // Local tenant role
+      // Kept so staff can sign in on their own phone (mobile + PIN).
+      await upsertStaffAccount(businessId, entityId, uid, data, db);
       break;
     }
 
@@ -1638,4 +1646,171 @@ export async function pullSyncChanges(businessId: string, since?: string, reques
     serverTime: nextCursor,
     hasMore,
   };
+}
+
+
+// ---------------------------------------------------------------------------
+// Staff accounts (release 1.0.18)
+// ---------------------------------------------------------------------------
+
+/** Last 10 digits of a phone number. */
+export function staffPhoneKey(raw: unknown): string {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+async function findStaffAccount(
+  db: any, businessId: string, entityId: string, uid: string | null | undefined, phone: string,
+  forDelete = false,
+) {
+  if (uid) {
+    const byUid = await db.staffAccount.findFirst({ where: { businessId, syncUid: uid } });
+    if (byUid) return byUid;
+  }
+  // Fallbacks may only pick a row that is not known as a different record:
+  // a late delete of an old staff entry must not switch off the same person
+  // re-added later (new uid), and phone-local ids differ between phones.
+  // (A save is the newest truth for that phone number, so it takes the row over.)
+  const sameRecord = (row: any) => row && (!forDelete || !uid || !row.syncUid || row.syncUid === uid) ? row : null;
+  if (phone) {
+    const byPhone = sameRecord(await db.staffAccount.findFirst({ where: { businessId, phone } }));
+    if (byPhone) return byPhone;
+  }
+  const localId = Number.parseInt(String(entityId), 10);
+  if (!phone && Number.isFinite(localId) && localId > 0) {
+    return sameRecord(await db.staffAccount.findFirst({ where: { businessId, localId, syncUid: null } }));
+  }
+  return null;
+}
+
+export async function upsertStaffAccount(
+  businessId: string,
+  entityId: string,
+  uid: string | null | undefined,
+  data: Record<string, any>,
+  db: any = prisma,
+) {
+  const phone = staffPhoneKey(data.phone);
+  if (phone.length < 10) return;
+  const pin = data.pin == null ? '' : String(data.pin).trim();
+  const isActive = !(data.is_active === 0 || data.is_active === false || data.isActive === false || data.inactive === 1);
+  const role = String(data.role ?? 'cashier');
+  const roleTitle = data.role_title ?? data.roleTitle ?? null;
+  const rawPerms = data.permissions;
+  const permissions = rawPerms == null || rawPerms === ''
+    ? null
+    : (typeof rawPerms === 'string' ? rawPerms : JSON.stringify(rawPerms));
+  const localId = Number.parseInt(String(entityId), 10);
+
+  const existing = await findStaffAccount(db, businessId, entityId, uid, phone);
+  const pinChanged = existing
+    ? (pin ? !(existing.pinHash && await verifyPassword(pin, existing.pinHash)) : !!existing.pinHash)
+    : false;
+  // Removing access, changing the PIN, the role or the permissions signs the
+  // staff member out of their other phones.
+  const revoke = !!existing && (
+    pinChanged ||
+    existing.isActive !== isActive ||
+    existing.role !== role ||
+    (existing.permissions ?? null) !== permissions
+  );
+  const fields = {
+    name: String(data.name ?? existing?.name ?? 'Staff'),
+    phone,
+    role,
+    roleTitle: roleTitle == null ? null : String(roleTitle),
+    permissions,
+    isActive,
+    ...(Number.isFinite(localId) && localId > 0 ? { localId } : {}),
+    ...(uid ? { syncUid: uid } : {}),
+    ...(existing && !pinChanged ? {} : { pinHash: pin ? await hashPassword(pin) : null }),
+  };
+  if (existing) {
+    // Another row of this business may already hold the new phone number.
+    if (existing.phone !== phone) {
+      await db.staffAccount.deleteMany({ where: { businessId, phone, NOT: { id: existing.id } } });
+    }
+    await db.staffAccount.update({
+      where: { id: existing.id },
+      data: { ...fields, ...(revoke ? { tokenVersion: { increment: 1 } } : {}) },
+    });
+  } else {
+    await db.staffAccount.create({ data: { businessId, ...fields } });
+  }
+}
+
+async function deactivateStaffAccount(
+  businessId: string, entityId: string, uid: string | null | undefined, data: Record<string, any>, db: any = prisma,
+) {
+  const existing = await findStaffAccount(db, businessId, entityId, uid, staffPhoneKey(data.phone), true);
+  if (!existing || !existing.isActive) return; // already removed: nothing to end
+  await db.staffAccount.update({
+    where: { id: existing.id },
+    data: { isActive: false, tokenVersion: { increment: 1 } },
+  });
+}
+
+/**
+ * Staff added before staff sign-in existed (or while the server was older)
+ * have no sign-in record yet. Their details are already in the sync history
+ * the owner's phones sent; replaying it in order gives each person their
+ * latest state (added, changed, removed). Safe to run again: it only fills
+ * in or updates sign-in records, never touches any other data.
+ */
+export async function backfillStaffAccounts(db: any = prisma, businessId?: string) {
+  const items = await db.syncQueueItem.findMany({
+    where: {
+      entity: { in: ['staff', 'staff_member', 'staff_members'] },
+      status: { not: 'superseded' },
+      ...(businessId ? { businessId } : {}),
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { businessId: true, entityId: true, op: true, payload: true },
+  });
+  // Latest entry per person (by uid, else by phone).
+  const latest = new Map<string, { businessId: string; entityId: string; op: string; data: Record<string, any>; uid: string | null }>();
+  for (const item of items) {
+    let data: Record<string, any>;
+    try {
+      data = typeof item.payload === 'string' ? JSON.parse(item.payload) : (item.payload ?? {});
+    } catch {
+      continue;
+    }
+    const uid = payloadUid(data, item.entityId);
+    const phone = staffPhoneKey(data.phone);
+    const key = `${item.businessId}|${uid ?? `p:${phone}`}`;
+    const prev = latest.get(key);
+    // A delete payload may lack the phone: keep the one we knew.
+    if (prev && !data.phone && prev.data.phone) data = { ...data, phone: prev.data.phone };
+    latest.set(key, { businessId: item.businessId, entityId: item.entityId, op: String(item.op).toLowerCase(), data, uid });
+  }
+  let created = 0;
+  for (const e of latest.values()) {
+    if (e.op === 'delete' || e.data.is_active === 0 || e.data.is_active === false) continue;
+    const phone = staffPhoneKey(e.data.phone);
+    if (phone.length < 10) continue;
+    // Records the live sync already keeps are left exactly as they are.
+    const exists = await db.staffAccount.findFirst({
+      where: { businessId: e.businessId, OR: [...(e.uid ? [{ syncUid: e.uid }] : []), { phone }] },
+      select: { id: true },
+    });
+    if (exists) continue;
+    await upsertStaffAccount(e.businessId, e.entityId, e.uid, e.data, db);
+    created++;
+  }
+  return { items: items.length, people: latest.size, created };
+}
+
+/** Staff sign-in: the active staff accounts with this phone whose PIN matches. */
+export async function findStaffForLogin(phoneRaw: string, pin: string, businessId?: string) {
+  const phone = staffPhoneKey(phoneRaw);
+  if (phone.length < 10 || !/^\d{4,6}$/.test(pin)) return null;
+  const candidates = await prisma.staffAccount.findMany({
+    where: { phone, isActive: true, ...(businessId ? { businessId } : {}) },
+    orderBy: { updatedAt: 'desc' },
+  });
+  for (const c of candidates) {
+    if (c.pinHash && await verifyPassword(pin, c.pinHash)) return c;
+  }
+  return null;
 }

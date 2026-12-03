@@ -34,6 +34,7 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/gst/lookup/29AAAAA0000A1Z5',
+      headers: authHeaders,
     });
     assert.strictEqual(res.statusCode, 200);
     const body = JSON.parse(res.body);
@@ -55,6 +56,7 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     const resBank = await app.inject({
       method: 'GET',
       url: '/api/v1/gst/lookup/33AAACI1607G2Z5',
+      headers: authHeaders,
     });
     assert.strictEqual(resBank.statusCode, 200);
     const bodyBank = JSON.parse(resBank.body);
@@ -72,6 +74,7 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     const res2 = await app.inject({
       method: 'GET',
       url: '/api/v1/gst/lookup/27ABCFE1234F1Z5',
+      headers: authHeaders,
     });
     assert.strictEqual(res2.statusCode, 200);
     const body2 = JSON.parse(res2.body);

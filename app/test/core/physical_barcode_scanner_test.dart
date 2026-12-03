@@ -2,8 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:billket/core/physical_barcode_scanner.dart';
+import 'package:billket/core/subscription_service.dart';
 
 void main() {
+  // These screens and the barcode gun need a paid plan (checked inside them).
+  setUp(() async {
+    await SubscriptionService.instance.setSubscription(
+      tier: SubscriptionTier.silver,
+      expiresAt: DateTime(2099),
+    );
+  });
+
   setUp(() {
     PhysicalBarcodeScanner.instance.stop();
   });
@@ -203,4 +212,25 @@ void main() {
 
     expect(scanned, '8901');
   });
+
+  testWidgets('typing "64" in a price box never becomes a barcode', (tester) async {
+    String? scanned;
+    final controller = TextEditingController();
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: PhysicalBarcodeScannerListener(
+          onBarcodeScanned: (code) => scanned = code,
+          child: TextField(controller: controller),
+        ),
+      ),
+    ));
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit6, character: '6');
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit4, character: '4');
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(scanned, isNull);
+  });
 }
+

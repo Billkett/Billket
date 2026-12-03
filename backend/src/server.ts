@@ -8,9 +8,9 @@ import { z } from 'zod';
 import { config } from './config.js';
 import { signAccessToken, verifyAccessToken, verifyExpiredToken } from './lib/jwt.js';
 import { hashPassword, verifyPassword } from './lib/crypto.js';
-import { registerUser, loginUser, googleAuth, phoneAuth, deleteUserAccount } from './services/auth.js';
+import { registerUser, loginUser, googleAuth, phoneAuth, deleteUserAccount, allowsManyPhones } from './services/auth.js';
 import { calculateInvoiceTotals } from './services/ledger.js';
-import { enqueueSync, pullSyncChanges } from './services/sync.js';
+import { enqueueSync, pullSyncChanges, findStaffForLogin, staffPhoneKey, backfillStaffAccounts } from './services/sync.js';
 import { prisma } from './services/db.js';
 import {
   getAdminOverview,
@@ -28,8 +28,11 @@ import {
   bootstrapAdminUser,
 } from './services/admin.js';
 import {
+  accountKey,
+  accountLoginLimiter,
   adminLoginLimiter,
   clientIp,
+  isLockExempt,
   otpSendLimiter,
   otpVerifyLimiter,
   registerLimiter,
@@ -473,14 +476,28 @@ app.post('/api/v1/auth/login', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid login payload' });
   }
 
+  // 3 wrong passwords for one account → that account is locked for 30 minutes.
+  const acctKey = accountKey(parsed.data.email);
+  const acctExempt = isLockExempt(parsed.data.email);
+  const acctBlock = acctExempt ? { blocked: false } : accountLoginLimiter.isBlocked(acctKey);
+  if (acctBlock.blocked) return tooManyRequests(reply, (acctBlock as any).remainingSeconds);
+
   try {
     const result = await loginUser(parsed.data);
     userLoginLimiter.recordSuccess(ip);
+    accountLoginLimiter.recordSuccess(acctKey);
     return result;
   } catch (error) {
     if (error instanceof Error && error.message === 'INVALID_CREDENTIALS') {
       const failure = userLoginLimiter.recordFailure(ip);
       if (failure.blocked) return tooManyRequests(reply, failure.remainingSeconds);
+      if (!acctExempt) {
+        const acct = accountLoginLimiter.recordFailure(acctKey);
+        if (acct.blocked) return tooManyRequests(reply, acct.remainingSeconds);
+        return reply.code(401).send({
+          error: `Invalid credentials (${acct.remainingAttempts} attempt${acct.remainingAttempts === 1 ? '' : 's'} left before a 30-minute lock)`,
+        });
+      }
       return reply.code(401).send({ error: 'Invalid credentials' });
     }
     return reply.code(500).send({ error: 'Login failed' });
@@ -565,6 +582,12 @@ app.post('/api/v1/auth/phone/verify', async (request, reply) => {
   const verifyBlock = otpVerifyLimiter.isBlocked(ip);
   if (verifyBlock.blocked) return tooManyRequests(reply, verifyBlock.remainingSeconds);
 
+  // 3 wrong OTPs for one phone number → that number is locked for 30 minutes.
+  const acctKey = accountKey(body.phone);
+  const acctExempt = isLockExempt(body.phone);
+  const acctBlock = acctExempt ? { blocked: false } : accountLoginLimiter.isBlocked(acctKey);
+  if (acctBlock.blocked) return tooManyRequests(reply, (acctBlock as any).remainingSeconds);
+
   try {
     const result = await phoneAuth({
       phone: body.phone,
@@ -572,11 +595,18 @@ app.post('/api/v1/auth/phone/verify', async (request, reply) => {
       sessionId: body.sessionId,
       name: body.name,
     });
+    accountLoginLimiter.recordSuccess(acctKey);
     return reply.code(200).send(result);
   } catch (error: any) {
     const msg = error?.message || 'Phone verification failed';
     const failure = otpVerifyLimiter.recordFailure(ip);
     if (failure.blocked) return tooManyRequests(reply, failure.remainingSeconds);
+    // Only a wrong code counts (not an SMS-gateway outage).
+    const wrongCode = /invalid|mismatch|incorrect|INVALID_OTP/i.test(msg);
+    if (wrongCode && !acctExempt) {
+      const acct = accountLoginLimiter.recordFailure(acctKey);
+      if (acct.blocked) return tooManyRequests(reply, acct.remainingSeconds);
+    }
     return reply.code(401).send({ error: msg });
   }
 });
@@ -598,6 +628,22 @@ app.post('/api/v1/auth/refresh', async (request, reply) => {
       return reply.code(401).send({ error: 'Invalid token payload', code: 'INVALID_TOKEN' });
     }
 
+    if (payload.kind === 'staff') {
+      const staffUser = await resolveStaffUser(payload);
+      if (!staffUser) {
+        return reply.code(401).send({
+          error: 'Your staff access was changed or removed. Please sign in again.',
+          code: 'SESSION_REVOKED',
+        });
+      }
+      const staff = await (prisma as any).staffAccount.findUnique({ where: { id: payload.staffId } });
+      return reply.send({
+        token: signStaffToken(staff),
+        user: { id: `staff:${staff.id}`, name: staff.name, displayName: staff.name, email: '', role: 'staff' },
+        business: { id: staff.businessId },
+      });
+    }
+
     const exp = payload.exp ? payload.exp * 1000 : 0;
     const now = Date.now();
     const maxGracePeriod = 90 * 24 * 60 * 60 * 1000;
@@ -617,10 +663,7 @@ app.post('/api/v1/auth/refresh', async (request, reply) => {
     const presentedVersion = typeof payload.tokenVersion === 'number'
       ? payload.tokenVersion : 0;
     if (presentedVersion !== user.tokenVersion) {
-      return reply.code(401).send({
-        error: 'Session has been revoked. Please sign in again.',
-        code: 'SESSION_REVOKED',
-      });
+      return reply.code(401).send(await revokedSessionBody(user, payload.businessId));
     }
 
     let businessId = payload.businessId;
@@ -730,9 +773,59 @@ app.get('/api/v1/gst/lookup/:gstin', async (request, reply) => {
   if (gstin.length < 2) {
     return reply.code(400).send({ error: 'Invalid GSTIN length' });
   }
+  // Free plan: 5 different GST numbers per business (the shop's own GSTIN
+  // does not count; looking up an already fetched number again is free).
+  const user = (request as any).user;
+  if (!user?.sub) {
+    return reply.code(401).send({ error: 'Sign in to look up GST numbers', code: 'UNAUTHORIZED' });
+  }
+  const headerBiz = String(request.headers['x-business-id'] ?? '').trim();
+  const lookupBiz =
+    (headerBiz && !/^\d+$/.test(headerBiz)
+      ? await prisma.business.findFirst({ where: { id: headerBiz, ownerId: user.sub } })
+      : null) ?? (await prisma.business.findFirst({ where: { ownerId: user.sub }, orderBy: { createdAt: 'asc' } }));
+
+  let countThisLookup = false;
+  if (lookupBiz && !isLockExempt(lookupBiz.phone) && (lookupBiz.gstin ?? '').toUpperCase() !== gstin) {
+    const status = await getBusinessSubscriptionStatus(lookupBiz.id);
+    if (status.tier === 'free') {
+      const already = await prisma.auditLog.findFirst({
+        where: { businessId: lookupBiz.id, action: 'gst_lookup', entityId: gstin },
+        select: { id: true },
+      });
+      if (!already) {
+        const used = (
+          await prisma.auditLog.findMany({
+            where: { businessId: lookupBiz.id, action: 'gst_lookup' },
+            select: { entityId: true },
+            distinct: ['entityId'],
+          })
+        ).length;
+        if (used >= FREE_GST_LOOKUP_LIMIT) {
+          return reply.code(403).send({
+            error: `The Free plan includes ${FREE_GST_LOOKUP_LIMIT} GST number lookups. Upgrade to look up more.`,
+            code: 'GST_LOOKUP_LIMIT',
+            used,
+            limit: FREE_GST_LOOKUP_LIMIT,
+          });
+        }
+        countThisLookup = true;
+      }
+    }
+  }
+
   const result = await sandboxService.lookupGstin(gstin);
+  if (countThisLookup && lookupBiz && result.isOnlineFetched &&
+      (result.businessName || result.tradeName || result.legalName)) {
+    await prisma.auditLog.create({
+      data: { businessId: lookupBiz.id, actorId: user.sub, action: 'gst_lookup', entity: 'gstin', entityId: gstin },
+    }).catch(() => undefined);
+  }
   return reply.code(200).send(result);
 });
+
+/** GST lookups included in the Free plan (see /api/v1/gst/lookup). */
+const FREE_GST_LOOKUP_LIMIT = 5;
 
 // Multi-tenant Tenant Authorization Middleware
 async function getAuthorizedBusinessId(
@@ -803,6 +896,28 @@ async function getAuthorizedBusinessId(
 
   reply.code(404).send({ error: 'Business not found' });
   return null;
+}
+
+
+/** Why an older session no longer works. On one-phone plans it is almost
+ *  always because the same account signed in on another phone. */
+async function revokedSessionBody(user: { id: string; email?: string | null; role?: string | null }, businessId?: string | null) {
+  try {
+    const business = await prisma.business.findFirst({
+      where: businessId ? { id: businessId, ownerId: user.id } : { ownerId: user.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (business && !(await allowsManyPhones(user, business))) {
+      return {
+        error: 'You signed in on another phone. Free and Starter plans work on one phone at a time; '
+          + 'upgrade to Silver or above to use several phones together.',
+        code: 'SIGNED_IN_ELSEWHERE',
+      };
+    }
+  } catch {
+    // fall through to the general message
+  }
+  return { error: 'Session has been revoked. Please sign in again.', code: 'SESSION_REVOKED' };
 }
 
 // Compliance & NIC Credentials Helper
@@ -1111,6 +1226,158 @@ app.post('/api/v1/ewaybill/verify', async (request, reply) => {
   return reply.code(result.valid ? 200 : 400).send(result);
 });
 
+
+// ==========================================
+// Staff sign-in (release 1.0.18)
+// ==========================================
+// A staff member signs in on their own phone with mobile + PIN. Their token is
+// bound to one business, carries their own version (so the owner signing out
+// does not sign them out, and removing them or changing their PIN / role does),
+// and only reaches syncing, reading their business and GST lookup.
+
+/** What each staff permission lets a staff phone push to the cloud. */
+const STAFF_ENTITY_PERMISSION: Record<string, string[]> = {
+  invoice: ['sales_create'], invoices: ['sales_create'],
+  quotation: ['estimates'], quotations: ['estimates'], txn_quotation: ['estimates'],
+  sales_order: ['estimates'], sales_orders: ['estimates'], txn_sales_order: ['estimates'],
+  delivery_challan: ['estimates'], delivery_challans: ['estimates'], txn_challan: ['estimates'],
+  payment: ['payments_in', 'purchases'], payments: ['payments_in', 'purchases'],
+  return: ['returns', 'purchases'], returns: ['returns', 'purchases'], txn_return: ['returns', 'purchases'],
+  purchase: ['purchases'], purchases: ['purchases'],
+  purchase_order: ['purchases'], purchase_orders: ['purchases'], txn_purchase_order: ['purchases'],
+  expense: ['expenses'], expenses: ['expenses'],
+  customer: ['parties_manage', 'sales_create'], customers: ['parties_manage', 'sales_create'],
+  supplier: ['parties_manage', 'purchases'], suppliers: ['parties_manage', 'purchases'],
+  // Sales and purchases change stock, so items come along with them.
+  product: ['items_manage', 'sales_create', 'purchases'], products: ['items_manage', 'sales_create', 'purchases'],
+  bank_account: ['banking'], bank_accounts: ['banking'],
+  cheque: ['banking'], cheques: ['banking'], txn_transfer: ['banking'],
+  // 12-hour recycle bin entry: written by whoever was allowed to delete.
+  txn_recycle_bin: ['sales_delete', 'parties_delete', 'purchases', 'payments_in', 'staff_manage'],
+};
+
+/** Default permissions for each role (kept in step with the app). */
+const STAFF_ROLE_DEFAULTS: Record<string, string[]> = {
+  admin: ['*'],
+  cashier: ['sales_create', 'sales_edit', 'payments_in', 'returns', 'parties_manage', 'reports'],
+  salesman: ['sales_create', 'estimates', 'payments_in', 'parties_manage', 'reports'],
+  deliveryboy: ['estimates', 'payments_in'],
+  accountant: ['sales_edit', 'payments_in', 'purchases', 'expenses', 'parties_manage', 'view_costs',
+    'reports', 'financial_reports', 'banking', 'export_data', 'audit'],
+  custom: [],
+};
+
+function staffPermissionList(role: string, permissions: string | null | undefined): string[] {
+  if (permissions) {
+    try {
+      const parsed = JSON.parse(permissions);
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch { /* fall back to the role */ }
+  }
+  return STAFF_ROLE_DEFAULTS[String(role).toLowerCase().replace(/[^a-z]/g, '')] ?? [];
+}
+
+/** May this staff phone push [entity]? Owner-only data (business profile,
+ *  staff list, settings, app lock) never comes from a staff phone. */
+function staffMaySync(user: any, entity: string, op: string): boolean {
+  const perms: string[] = Array.isArray(user?.permissions) ? user.permissions : [];
+  if (perms.includes('*')) {
+    // Admin: everything except who has access to the business.
+    return !/^(staff|staff_member|staff_members|txn_app_lock)$/i.test(entity);
+  }
+  const needed = STAFF_ENTITY_PERMISSION[entity.toLowerCase()];
+  if (!needed) return false;
+  if (op === 'delete') {
+    const lower = entity.toLowerCase();
+    if (/^invoices?$/.test(lower)) return perms.includes('sales_delete');
+    if (/^(customers?|suppliers?)$/.test(lower)) return perms.includes('parties_delete');
+  }
+  return needed.some((p) => perms.includes(p));
+}
+
+/** Loads a staff token's identity, or null when it is no longer valid. */
+async function resolveStaffUser(payload: Record<string, any>) {
+  if (payload?.kind !== 'staff' || typeof payload.staffId !== 'string') return null;
+  const staff = await (prisma as any).staffAccount.findUnique({ where: { id: payload.staffId } });
+  if (!staff || !staff.isActive) return null;
+  const presented = typeof payload.staffVersion === 'number' ? payload.staffVersion : -1;
+  if (presented !== staff.tokenVersion) return null;
+  const business = await prisma.business.findUnique({ where: { id: staff.businessId } });
+  if (!business) return null;
+  return {
+    sub: business.ownerId,
+    role: 'staff',
+    isStaff: true,
+    staffId: staff.id,
+    staffRole: staff.role,
+    businessId: business.id,
+    permissions: staffPermissionList(staff.role, staff.permissions),
+    email: undefined,
+  };
+}
+
+function signStaffToken(staff: { id: string; businessId: string; tokenVersion: number }) {
+  return signAccessToken({
+    kind: 'staff',
+    sub: `staff:${staff.id}`,
+    staffId: staff.id,
+    businessId: staff.businessId,
+    staffVersion: staff.tokenVersion,
+  });
+}
+
+app.post('/api/v1/auth/staff/login', async (request, reply) => {
+  const body = request.body as { phone?: string; pin?: string; businessId?: string } | undefined;
+  const phone = staffPhoneKey(body?.phone);
+  const pin = String(body?.pin ?? '').trim();
+  if (phone.length < 10 || !/^\d{4,6}$/.test(pin)) {
+    return reply.code(400).send({ error: 'Enter your 10-digit mobile number and 4-digit PIN.' });
+  }
+
+  const ip = clientIp(request as any);
+  const ipBlock = otpVerifyLimiter.isBlocked(ip);
+  if (ipBlock.blocked) return tooManyRequests(reply, ipBlock.remainingSeconds);
+  // 3 wrong PINs for one staff number → that number is locked for 30 minutes.
+  const acctKey = `staff:${phone}`;
+  const acctBlock = accountLoginLimiter.isBlocked(acctKey);
+  if (acctBlock.blocked) return tooManyRequests(reply, (acctBlock as any).remainingSeconds);
+
+  const staff = await findStaffForLogin(phone, pin, body?.businessId || undefined);
+  if (!staff) {
+    const ipFail = otpVerifyLimiter.recordFailure(ip);
+    if (ipFail.blocked) return tooManyRequests(reply, ipFail.remainingSeconds);
+    const acct = accountLoginLimiter.recordFailure(acctKey);
+    if (acct.blocked) return tooManyRequests(reply, acct.remainingSeconds);
+    return reply.code(401).send({
+      error: 'Wrong PIN, or this number is not added as staff. Ask the owner to add you in Staff Management.',
+      code: 'STAFF_LOGIN_FAILED',
+    });
+  }
+  accountLoginLimiter.recordSuccess(acctKey);
+
+  const business = await prisma.business.findUnique({ where: { id: staff.businessId } });
+  if (!business) {
+    return reply.code(404).send({ error: 'This business no longer exists.', code: 'BUSINESS_NOT_FOUND' });
+  }
+  const now = Date.now();
+  const isPaid = business.subscriptionExpiresAt && new Date(business.subscriptionExpiresAt).getTime() > now;
+  const isRev = business.phone === '9999999999';
+  return reply.send({
+    token: signStaffToken(staff),
+    staff: {
+      id: staff.id,
+      localId: staff.localId,
+      syncUid: staff.syncUid,
+      name: staff.name,
+      phone: staff.phone,
+      role: staff.role,
+      roleTitle: staff.roleTitle,
+      permissions: staffPermissionList(staff.role, staff.permissions),
+    },
+    business: !isRev && !isPaid ? { ...business, subscriptionTier: 'free' } : business,
+  });
+});
+
 app.addHook('preHandler', async (request, reply) => {
   const authHeader = request.headers.authorization;
   const url = request.url.split('?')[0];
@@ -1148,7 +1415,10 @@ app.addHook('preHandler', async (request, reply) => {
 
         const payload = verifyAccessToken(token);
 
-        if (typeof payload.sub === 'string') {
+        const staffUser = await resolveStaffUser(payload);
+        if (staffUser) {
+          (request as any).user = staffUser;
+        } else if (payload.kind !== 'staff' && typeof payload.sub === 'string') {
           const currentUser = await prisma.user.findUnique({
             where: { id: payload.sub },
             select: { id: true, email: true, role: true, tokenVersion: true },
@@ -1217,6 +1487,18 @@ app.addHook('preHandler', async (request, reply) => {
     });
   }
 
+  if (payload.kind === 'staff') {
+    const staffUser = await resolveStaffUser(payload);
+    if (!staffUser) {
+      return reply.code(401).send({
+        error: 'Your staff access was changed or removed. Please sign in again.',
+        code: 'SESSION_REVOKED',
+      });
+    }
+    (request as any).user = staffUser;
+    return;
+  }
+
   // Load the current identity and role on every protected request.
   const currentUser = await prisma.user.findUnique({
     where: { id: payload.sub },
@@ -1233,10 +1515,7 @@ app.addHook('preHandler', async (request, reply) => {
   const presentedVersion = typeof payload.tokenVersion === 'number'
     ? payload.tokenVersion : 0;
   if (presentedVersion !== currentUser.tokenVersion) {
-    return reply.code(401).send({
-      error: 'Session has been revoked. Please sign in again.',
-      code: 'SESSION_REVOKED',
-    });
+    return reply.code(401).send(await revokedSessionBody(currentUser, typeof (payload as any).businessId === "string" ? (payload as any).businessId : null));
   }
 
   (request as any).user = {
@@ -1247,12 +1526,77 @@ app.addHook('preHandler', async (request, reply) => {
   };
 });
 
+// Staff tokens reach only what a staff phone needs. Everything else (business
+// profile, plans and payments, backups, account, admin) is the owner's.
+app.addHook('preHandler', async (request, reply) => {
+  const user = (request as any).user;
+  if (!user?.isStaff) return;
+  const url = request.url.split('?')[0];
+  const method = request.method;
+  const allowed =
+    (url === '/api/v1/sync/push' && method === 'POST') ||
+    (url === '/api/v1/sync/pull' && method === 'GET') ||
+    (url === '/api/v1/businesses' && method === 'GET') ||
+    (url.startsWith('/api/v1/subscription') && method === 'GET') ||
+    url.startsWith('/api/v1/gst/') ||
+    url.startsWith('/api/v1/ewaybill/verify') ||
+    url.startsWith('/api/v1/auth/staff/') ||
+    url === '/api/v1/auth/refresh' ||
+    url === '/api/v1/auth/logout' ||
+    url === '/health' || url === '/api/v1/health';
+  if (!allowed) {
+    return reply.code(403).send({
+      error: 'Only the business owner can do this.',
+      code: 'STAFF_NOT_ALLOWED',
+    });
+  }
+});
+
+// Billket on a computer / in a browser needs Silver or higher. The app sends
+// X-Client-Platform; Free and Starter businesses get 403 there for everything
+// except signing in, reading their business and plan, and buying a plan.
+const DESKTOP_PLATFORMS = new Set(['windows', 'macos', 'linux', 'web']);
+app.addHook('preHandler', async (request, reply) => {
+  const platform = String(request.headers['x-client-platform'] ?? '').toLowerCase();
+  if (!DESKTOP_PLATFORMS.has(platform)) return;
+  const user = (request as any).user;
+  if (!user?.sub || user.role === 'admin' || user.role === 'superadmin') return;
+  const url = request.url.split('?')[0];
+  if (
+    !url.startsWith('/api/v1/') ||
+    url.startsWith('/api/v1/auth/') ||
+    url.startsWith('/api/v1/subscription') ||
+    url === '/api/v1/businesses' ||
+    url === '/api/v1/health'
+  ) return;
+
+  const headerBiz = String(request.headers['x-business-id'] ?? '').trim();
+  const biz =
+    (headerBiz && !/^\d+$/.test(headerBiz)
+      ? await prisma.business.findFirst({ where: { id: headerBiz, ownerId: user.sub } })
+      : null) ?? (await prisma.business.findFirst({ where: { ownerId: user.sub }, orderBy: { createdAt: 'asc' } }));
+  if (!biz || isLockExempt(biz.phone)) return;
+  const status = await getBusinessSubscriptionStatus(biz.id);
+  if (!status.plan.features.windowsDesktop) {
+    return reply.code(403).send({
+      error: 'Billket on computer needs the Silver plan or higher. Use the phone app, or upgrade.',
+      code: 'DESKTOP_PLAN_REQUIRED',
+    });
+  }
+});
+
 
 // Revoke all active sessions for the authenticated user.
 app.post('/api/v1/auth/logout', async (request, reply) => {
   const user = (request as any).user;
   if (!user?.sub) {
     return reply.code(401).send({ error: 'Authentication required' });
+  }
+
+  // A staff member signing out must never sign the owner out (user.sub of a
+  // staff token is the owner): only this phone forgets the staff token.
+  if (user.isStaff) {
+    return reply.send({ success: true, message: 'Signed out.' });
   }
 
   await prisma.user.update({
@@ -1271,7 +1615,7 @@ app.post('/api/v1/auth/logout', async (request, reply) => {
 app.get('/api/v1/businesses', async (request) => {
   const user = (request as any).user;
   const businesses = await prisma.business.findMany({
-    where: { ownerId: user.sub },
+    where: user.isStaff ? { id: user.businessId } : { ownerId: user.sub },
   });
   const isReviewer = user.email === 'playstore.test@billapp.in';
   const now = Date.now();
@@ -1989,6 +2333,15 @@ async function resolveBusinessIdForSync(request: any, rawBusinessId?: string | n
     throw new Error('UNAUTHORIZED');
   }
 
+  // Staff: only ever their own business.
+  if (user.isStaff) {
+    const raw = String(rawBusinessId ?? '').trim();
+    if (raw && !/^\d+$/.test(raw) && raw !== 'null' && raw !== 'undefined' && raw !== user.businessId) {
+      throw new Error('ACCESS_DENIED_TO_BUSINESS');
+    }
+    return user.businessId;
+  }
+
   const isAdmin = user.role === 'admin' || user.role === 'superadmin';
 
   // 1. If rawBusinessId is provided and is a valid non-numeric CUID
@@ -2057,6 +2410,16 @@ async function resolveBusinessIdForSync(request: any, rawBusinessId?: string | n
   throw new Error('BUSINESS_NOT_FOUND');
 }
 
+/** A staff phone pushed something its permissions do not cover: accepted (so
+ *  the phone does not retry forever) but not applied. */
+function staffSkips(request: any, item: { entity: string; op?: string }): boolean {
+  const user = request.user;
+  return !!user?.isStaff && !staffMaySync(user, item.entity, item.op ?? 'upsert');
+}
+function skippedRecord(item: { entity: string; entityId: string }): any {
+  return { entity: item.entity, entityId: item.entityId, status: 'skipped', lastError: 'STAFF_NOT_ALLOWED' };
+}
+
 // Sync Push (Batch or Single)
 app.post('/api/v1/sync/push', async (request, reply) => {
   const queueItemSchema = z.object({
@@ -2085,6 +2448,7 @@ app.post('/api/v1/sync/push', async (request, reply) => {
     let failureMsg = '';
     for (const item of parsed.data) {
       const resolvedBizId = await resolveBusinessIdForSync(request, item.businessId);
+      if (staffSkips(request, item)) { records.push(skippedRecord(item)); continue; }
       const rec = await enqueueSync({ ...item, businessId: resolvedBizId });
       if (rec.status === 'failed') {
         hasFailure = true;
@@ -2106,6 +2470,7 @@ app.post('/api/v1/sync/push', async (request, reply) => {
     let failureMsg = '';
     for (const item of batchParsed.data.items) {
       const resolvedBizId = await resolveBusinessIdForSync(request, item.businessId);
+      if (staffSkips(request, item)) { records.push(skippedRecord(item)); continue; }
       const rec = await enqueueSync({ ...item, businessId: resolvedBizId });
       if (rec.status === 'failed') {
         hasFailure = true;
@@ -2126,6 +2491,10 @@ app.post('/api/v1/sync/push', async (request, reply) => {
   }
 
   const resolvedBizId = await resolveBusinessIdForSync(request, parsed.data.businessId);
+  if (staffSkips(request, parsed.data)) {
+    const skipped = skippedRecord(parsed.data);
+    return reply.code(202).send({ accepted: true, record: skipped, records: [skipped] });
+  }
   const record = await enqueueSync({
     businessId: resolvedBizId,
     entity: parsed.data.entity,
@@ -2157,6 +2526,17 @@ app.get('/api/v1/sync/pull', async (request, reply) => {
   const limit = Math.min(Number((request.query as any)?.limit ?? 100), 500);
 
   const result = await pullSyncChanges(businessId, since, limit);
+  if ((request as any).user?.isStaff) {
+    // Staff phones never receive anyone's PIN.
+    for (const change of result.changes as any[]) {
+      if (!/^staff/i.test(change.entity) || !change.payload) continue;
+      try {
+        const data = JSON.parse(change.payload);
+        delete data.pin;
+        change.payload = JSON.stringify(data);
+      } catch { /* leave as is */ }
+    }
+  }
   return reply.send(result);
 });
 
@@ -2332,6 +2712,14 @@ app.post('/api/v1/admin/login', async (request, reply) => {
     return reply.code(400).send({ error: 'Invalid login payload' });
   }
 
+  const adminAcctKey = accountKey(parsed.data.email);
+  const adminAcctBlock = accountLoginLimiter.isBlocked(adminAcctKey);
+  if (adminAcctBlock.blocked) {
+    return reply.code(429).send({
+      error: `Too many failed login attempts. Account temporarily locked for ${adminAcctBlock.remainingSeconds} seconds.`,
+    });
+  }
+
   try {
     const result = await loginUser(parsed.data);
     if (result.user.role !== 'admin' && result.user.role !== 'superadmin') {
@@ -2339,8 +2727,15 @@ app.post('/api/v1/admin/login', async (request, reply) => {
       return reply.code(403).send({ error: 'Access denied: Requires administrator privileges' });
     }
     adminLoginLimiter.recordSuccess(adminIp);
+    accountLoginLimiter.recordSuccess(adminAcctKey);
     return reply.send(result);
   } catch (error) {
+    const acct = accountLoginLimiter.recordFailure(adminAcctKey);
+    if (acct.blocked) {
+      return reply.code(429).send({
+        error: `Too many failed login attempts. Account temporarily locked for ${acct.remainingSeconds} seconds.`,
+      });
+    }
     const res = adminLoginLimiter.recordFailure(adminIp);
     if (res.blocked) {
       return reply.code(429).send({
@@ -2737,6 +3132,12 @@ const start = async () => {
 
     await app.listen({ port: config.port, host: '0.0.0.0' });
     app.log.info(`Server listening at http://localhost:${config.port}`);
+
+    // Staff added before staff sign-in existed get their sign-in record from
+    // the sync history (idempotent; never blocks or stops the server).
+    backfillStaffAccounts()
+      .then((r) => app.log.info({ staffBackfill: r }, 'staff sign-in records checked'))
+      .catch((err) => app.log.warn({ err }, 'staff sign-in backfill skipped'));
   } catch (error) {
     app.log.error(error);
     process.exit(1);

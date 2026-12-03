@@ -1,3 +1,5 @@
+import '../../core/app_update_checker.dart';
+import '../../core/reminder_notifications.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -35,6 +37,7 @@ import '../banking/cash_bank_hub_screen.dart';
 import '../gst/gst_center_screen.dart';
 import '../shell/business_switcher_sheet.dart';
 import '../../core/dates.dart';
+import '../../core/due_alerts.dart';
 import '../../l10n/app_localizations.dart';
 import '../../finance/stock_moves_screen.dart';
 import 'payables_screen.dart';
@@ -136,11 +139,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   bool _alertShownThisSession = false;
 
+  bool _dueCheckRunning = false;
+
   void _checkAndShowProactiveAlerts() {
-    if (_alertShownThisSession || !mounted) return;
+    if (!mounted) return;
+    // Reminder popup + phone reminders: checked on every refresh, so an edited
+    // expiry date or a newly due bill shows up straight away. The popup itself
+    // only re-appears when its contents change (or on a new day).
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || _dueCheckRunning) return;
+      _dueCheckRunning = true;
+      try {
+        ReminderNotifications.instance.requestPermission();
+        final bizId = context.read<Session>().businessId;
+        if (bizId != null) {
+          await showDueAlertsIfNeeded(context, bizId, outOfStock: out, onOpenStock: _showOutOfStockSheet);
+        }
+        if (mounted) await ReminderNotifications.instance.askToRingOnTime(context);
+        // New version on Google Play? (asks once per app run)
+        if (mounted) await AppUpdateChecker.checkAndPrompt(context);
+      } finally {
+        _dueCheckRunning = false;
+      }
+    });
+
+    if (_alertShownThisSession) return;
     _alertShownThisSession = true;
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       try {
         if (nearExpiryCount > 0) {
@@ -678,22 +704,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+      backgroundColor: StitchColors.surface,
+      clipBehavior: Clip.antiAlias,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+        child: SingleChildScrollView(
+        padding: const EdgeInsets.only(bottom: 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2)))),
-            const SizedBox(height: 16),
-            const Row(
-              children: [
-                Icon(Icons.notifications_active_rounded, color: StitchColors.primary, size: 24),
-                SizedBox(width: 10),
-                Text('Notifications & Alerts', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-              ],
+            Container(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [StitchColors.primary, Color(0xFF4F46E5)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+              ),
+              child: Column(
+                children: [
+                  Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.5), borderRadius: BorderRadius.circular(2))),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(14)),
+                        child: const Icon(Icons.notifications_active_rounded, color: Colors.white, size: 24),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text('Notifications',
+                            style: TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w800)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             if (low > 0)
               _NotificationItemTile(
                 icon: Icons.warning_amber_rounded,
@@ -783,6 +835,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             if (low == 0 && out == 0 && nearExpiryCount == 0 && overdueCount == 0 && pendingSync == 0 && pendingRestockCount == 0)
               Container(
+                margin: const EdgeInsets.symmetric(horizontal: 16),
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(color: Colors.green.shade50, borderRadius: BorderRadius.circular(14)),
                 child: Row(
@@ -803,6 +856,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
           ],
+        ),
         ),
       ),
     );
@@ -2777,46 +2831,51 @@ class _NotificationItemTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: Material(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: StitchColors.outline.withValues(alpha: 0.6)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onAction,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.12),
-              shape: BoxShape.circle,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: StitchColors.outline),
             ),
-            child: Icon(icon, color: color, size: 20),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: [
-                Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                const SizedBox(height: 2),
-                Text(subtitle, style: const TextStyle(color: StitchColors.textSecondary, fontSize: 12)),
+                Container(width: 4, height: 40, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(4))),
+                const SizedBox(width: 10),
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)),
+                  child: Icon(icon, color: color, size: 21),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title,
+                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: StitchColors.textPrimary)),
+                      const SizedBox(height: 3),
+                      Text(subtitle,
+                          style: const TextStyle(color: StitchColors.textSecondary, fontSize: 12, height: 1.3)),
+                      const SizedBox(height: 6),
+                      Text(actionLabel,
+                          style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w800)),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded, color: StitchColors.textTertiary),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          TextButton(
-            onPressed: onAction,
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            ),
-            child: Text(actionLabel, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
-          ),
-        ],
+        ),
       ),
     );
   }

@@ -97,3 +97,32 @@ export const registerLimiter = new LoginRateLimiter({
   windowMs: 60 * 60 * 1000,
   lockoutMs: 60 * 60 * 1000,
 });
+
+/**
+ * Wrong password / OTP for one account (phone number or email), from any
+ * device or network: 3 wrong tries, then the account's login is locked for
+ * 30 minutes. A correct login clears the count.
+ */
+export const accountLoginLimiter = new LoginRateLimiter({
+  maxAttempts: 3,
+  windowMs: 30 * 60 * 1000,
+  lockoutMs: 30 * 60 * 1000,
+});
+
+/** Stable key for an account: last 10 digits of a phone, or the lower-case email. */
+export function accountKey(raw: string | undefined | null): string {
+  const value = String(raw ?? '').trim();
+  if (value.includes('@')) return `email:${value.toLowerCase()}`;
+  const digits = value.replace(/\D/g, '');
+  return `phone:${digits.length > 10 ? digits.slice(-10) : digits}`;
+}
+
+/**
+ * The owner's superuser number (999999999) and the Google Play reviewer
+ * account (9999999999) are never locked: a typo must not block the owner or
+ * the Play review.
+ */
+export function isLockExempt(raw: string | undefined | null): boolean {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  return digits === '999999999' || digits.slice(-10) === '9999999999';
+}

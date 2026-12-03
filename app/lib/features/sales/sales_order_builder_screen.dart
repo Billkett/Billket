@@ -18,6 +18,7 @@ import 'barcode_scanner_screen.dart';
 import 'hardware_scanner_dialog.dart';
 import '../../core/physical_barcode_scanner.dart';
 import 'sales_order_detail_screen.dart';
+import '../subscription/plan_gate.dart';
 
 class SalesOrderBuilderScreen extends StatefulWidget {
   const SalesOrderBuilderScreen({super.key, this.businessId, this.customerId, this.existingOrderId});
@@ -48,7 +49,7 @@ class _LineEdit {
   int get totalPaise => subtotalPaise + taxPaise;
 }
 
-class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> {
+class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> with RebuildOnPlanChange {
   final List<_LineEdit> lines = [];
   Business? business;
   List<Customer>? customers;
@@ -709,6 +710,14 @@ class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Plan check inside the screen itself: no shortcut can bypass it.
+    if (!SubscriptionService.instance.canAccessSalesOrders) {
+      return const PlanLockedScreen(
+        featureName: 'Sales Orders',
+        description: 'Sales orders are available on the Silver plan and above.',
+        requiredTier: SubscriptionTier.silver,
+      );
+    }
     final totalPaise = lines.fold<int>(0, (sum, l) => sum + l.totalPaise);
 
     return PhysicalBarcodeScannerListener(

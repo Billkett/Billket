@@ -1,3 +1,4 @@
+import '../subscription/plan_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -90,6 +91,7 @@ class _QuotationDetailScreenState extends State<QuotationDetailScreen> {
         ),
       );
     } catch (e) {
+      if (mounted && showIfQuotaError(context, e)) { return; }
       if (mounted) showAppMessage(context, 'Conversion failed: $e', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);

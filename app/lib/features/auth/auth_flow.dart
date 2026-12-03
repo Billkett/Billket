@@ -24,9 +24,8 @@ class _AuthFlowState extends State<AuthFlow> {
 
     return LoginScreen(
       isModal: false,
-      onOffline: () {
-        if (mounted) setState(() => _proceedToSetup = true);
-      },
+      // No "Continue Offline" here: after signing out, the store opens only after
+      // a real sign-in (or a staff member's own phone and PIN).
       onSuccess: () {
         final session = context.read<Session>();
         if (session.businessId == null) {

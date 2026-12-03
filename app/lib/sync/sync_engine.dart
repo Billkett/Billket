@@ -172,8 +172,10 @@ class SyncEngine extends ChangeNotifier {
         apiClient.setBusinessId(session.businessId.toString());
       }
 
-      // 2. Push Phase: Send pending SQLite sync_queue records in batches of up to 50
-      final queue = await Repository.instance.syncQueue();
+      final activeBizId = session.businessId;
+
+      // 2. Push Phase: only this business's changes go to this cloud business.
+      final queue = await Repository.instance.syncQueue(businessId: activeBizId);
       final readyRecords = <SyncRecord>[];
       for (final record in queue) {
         // Exponential backoff check for failed items
@@ -305,6 +307,15 @@ class SyncEngine extends ChangeNotifier {
 
       lastSyncedAt = DateTime.now();
       lastError = null;
+
+      // Once per business, after this phone has the latest changes: send the
+      // owner's staff list so every staff member can sign in on their own phone.
+      final staffBiz = Repository.instance.session.businessId;
+      if (staffBiz != null && !Repository.instance.session.isStaff) {
+        try {
+          await Repository.instance.shareStaffWithCloudOnce(staffBiz);
+        } catch (_) {}
+      }
     } catch (e) {
       final errStr = e.toString();
       if (errStr.contains('Invalid token') || errStr.contains('Token expired') || errStr.contains('401')) {
