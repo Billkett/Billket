@@ -1,0 +1,54 @@
+# Deploys the API server. Only runs when someone presses "Run workflow"
+# (never automatically) and only after the CI tests pass. Every deploy:
+# 1) backs up the database, 2) keeps the running image as a rollback tag,
+# 3) rebuilds and restarts only the API container, 4) checks /health and
+# rolls back by itself if the new server is not healthy.
+# Needs repository secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_PATH
+name: Deploy – API server
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag to deploy
+        required: true
+        default: main
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production   # add required reviewers on this environment for a second approval
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          command_timeout: 30m
+          script: |
+            set -euo pipefail
+            cd "${{ secrets.DEPLOY_PATH }}"
+            STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+            mkdir -p /home/ubuntu/db-backups
+            sudo docker exec billket-postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > /home/ubuntu/db-backups/pre-deploy-$STAMP.dump
+            test -s /home/ubuntu/db-backups/pre-deploy-$STAMP.dump
+            sudo docker tag bill-app-api:latest bill-app-api:rollback-$STAMP
+            # Code comes from the private Billket repo; secret files (.env etc.)
+            # are git-ignored on the server and stay untouched.
+            git fetch billket "${{ inputs.ref }}"
+            git checkout --detach FETCH_HEAD
+            sudo docker compose build api
+            sudo docker compose up -d --no-deps api
+            for i in $(seq 1 30); do
+              if curl -fsS http://localhost/health >/dev/null; then echo "healthy"; exit 0; fi
+              sleep 5
+            done
+            echo "Not healthy – rolling back"
+            sudo docker tag bill-app-api:rollback-$STAMP bill-app-api:latest
+            sudo docker compose up -d --no-deps api
+            exit 1

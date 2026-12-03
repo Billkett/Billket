@@ -1,3 +1,8 @@
+# Billket – GST Billing & Inventory
+
+Flutter (Dart) app + Fastify/TypeScript server + PostgreSQL. Features, technology and database design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). CI/CD: [.github/workflows](.github/workflows).
+
+![CI](https://github.com/Billkett/Billket/actions/workflows/ci.yml/badge.svg)
 
 
 ## Quick Build Commands
