@@ -130,6 +130,21 @@ class AppDatabase {
         await db.execute('CREATE INDEX IF NOT EXISTS idx_${table}_uid ON $table (uid);');
       } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     }
+    // Lookups by customer / bill / product. Without these, Home and reports
+    // read whole tables (found with 15,000 bills). Additive only.
+    for (final sql in const [
+      'CREATE INDEX IF NOT EXISTS idx_ledger_biz_account ON ledger (business_id, account)',
+      'CREATE INDEX IF NOT EXISTS idx_invoices_biz_customer ON invoices (business_id, customer_id)',
+      'CREATE INDEX IF NOT EXISTS idx_invoices_biz_date ON invoices (business_id, date)',
+      'CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice ON invoice_items (invoice_id)',
+      'CREATE INDEX IF NOT EXISTS idx_stock_moves_product ON stock_moves (product_id)',
+      'CREATE INDEX IF NOT EXISTS idx_payments_biz_date ON payments (business_id, date)',
+      'CREATE INDEX IF NOT EXISTS idx_expenses_biz_date ON expenses (business_id, date)',
+    ]) {
+      try {
+        await db.execute(sql);
+      } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
+    }
     // Remember which rows existed before uids were introduced. Their uids get an
     // `L-` prefix so the server and other phones know they may hold the same record
     // under a different uid and can still match it by number / name.

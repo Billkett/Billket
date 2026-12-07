@@ -83,7 +83,7 @@ Future<void> main(List<String> args) async {
     margin: const pw.EdgeInsets.fromLTRB(36, 36, 36, 40),
     footer: (ctx) => pw.Align(
         alignment: pw.Alignment.centerRight,
-        child: pw.Text('Billket ${data['version']} · test report · page ${ctx.pageNumber} of ${ctx.pagesCount}',
+        child: pw.Text('Billket ${data['version']} | test report | page ${ctx.pageNumber} of ${ctx.pagesCount}',
             style: const pw.TextStyle(fontSize: 7.5, color: _muted))),
     build: (ctx) => [
       pw.Container(

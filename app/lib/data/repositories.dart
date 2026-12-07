@@ -7539,19 +7539,33 @@ class Repository {
     var overdueCount = 0;
     var overdueAmount = 0;
 
+    // Two queries for all customers (it used to be two per customer: 66 s
+    // with 3,000 customers and 15,000 bills). Same results as partyBalance.
+    final balanceByAccount = <String, int>{
+      for (final r in await db.rawQuery(
+          "SELECT account, COALESCE(SUM(debit - credit), 0) AS s FROM ledger "
+          "WHERE business_id = ? AND account LIKE 'customer:%' GROUP BY account",
+          [businessId]))
+        r['account'] as String: (r['s'] as num?)?.toInt() ?? 0,
+    };
+    final openRowsByCustomer = <int, List<Map<String, Object?>>>{};
+    for (final r in await db.query(
+      'invoices',
+      where: "business_id = ? AND customer_id IS NOT NULL AND customer_id != 0 AND status != 'Paid' AND status != 'Cancelled'",
+      whereArgs: [businessId],
+      orderBy: 'due_date ASC, date ASC',
+    )) {
+      openRowsByCustomer.putIfAbsent(r['customer_id'] as int, () => []).add(r);
+    }
+
     for (final c in custList) {
       if (c.id == null) continue;
-      final bal = await partyBalance(businessId, 'customer', c.id!);
+      final bal = balanceByAccount['customer:${c.id}'] ?? 0;
       if (bal <= 0) continue;
 
       totalReceivable += bal;
 
-      final invRows = await db.query(
-        'invoices',
-        where: "business_id = ? AND customer_id = ? AND status != 'Paid' AND status != 'Cancelled'",
-        whereArgs: [businessId, c.id],
-        orderBy: 'due_date ASC, date ASC',
-      );
+      final invRows = openRowsByCustomer[c.id!] ?? const <Map<String, Object?>>[];
 
       final pendingInvoices = <PendingInvoiceItem>[];
       var customerHasOverdue = false;
