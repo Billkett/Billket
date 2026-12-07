@@ -4,6 +4,7 @@ import '../subscription/plan_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/razorpay_service.dart';
 import '../../core/session.dart';
 import '../../sync/sync_engine.dart';
 import '../../sync/sync_badge.dart';
@@ -74,6 +75,8 @@ class _AppShellState extends State<AppShell> {
       if (session.isCloudLinked) {
         SyncEngine.instance.startAutoSync();
         SyncEngine.instance.syncNow(force: true);
+        // A plan payment whose confirmation was cut off is finished now.
+        RazorpayService.instance.retryPendingConfirmations(session.token);
       }
       FreeTierPaywallDialog.showIfFree(context);
     });

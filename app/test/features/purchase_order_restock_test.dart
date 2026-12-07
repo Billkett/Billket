@@ -60,158 +60,91 @@ void main() {
     await db.close();
   });
 
-  group('Purchase Order Restock & Price Update', () {
-    test('Finalizing Purchase Order increases item stock and updates purchase price', () async {
-      final po = PurchaseOrder(
-        businessId: businessId,
-        number: 'PO-1001',
-        supplierId: supplierId,
-        supplierName: 'Prime Suppliers',
-        date: todayIso(),
-        expectedDate: todayIso(),
-        status: 'Confirmed',
-        total: 37500, // 15 jars * ₹250
-        lines: [
-          InvoiceLine(
-            productId: productId,
-            name: 'Organic Honey 500g',
-            quantity: 15,
-            price: 25000, // New purchase price ₹250
-            unit: 'jar',
-          ),
-        ],
-      );
+  group('Purchase Order: stock comes in only when converted to a purchase bill', () {
+    PurchaseOrder order(String number, double qty, int price, {int? id}) => PurchaseOrder(
+          id: id,
+          businessId: businessId,
+          number: number,
+          supplierId: supplierId,
+          supplierName: 'Prime Suppliers',
+          date: todayIso(),
+          status: 'Draft',
+          total: (qty * price).round(),
+          lines: [InvoiceLine(productId: productId, name: 'Organic Honey 500g', quantity: qty, price: price, unit: 'jar')],
+        );
+    Future<Product> honey() async => (await repo.products(businessId)).firstWhere((p) => p.id == productId);
 
-      final poId = await repo.finalizePurchaseOrder(po);
+    test('saving an order does not add stock or change the purchase price', () async {
+      final poId = await repo.finalizePurchaseOrder(order('PO-1001', 15, 25000));
       expect(poId, greaterThan(0));
-
-      final product = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-      // Stock should have increased: 10 (initial) + 15 = 25
-      expect(product.stock, 25);
-      // Purchase price should have updated to 25000 (₹250)
-      expect(product.purchasePrice, 25000);
-
-      // Verify stock movement was recorded
-      final moves = await db.query(
-        'stock_moves',
-        where: 'product_id = ? AND ref_type = ?',
-        whereArgs: [productId, 'purchase_order'],
-      );
-      expect(moves.length, 1);
-      expect((moves.first['change_qty'] as num).toDouble(), 15.0);
+      final p = await honey();
+      expect(p.stock, 10, reason: 'ordered goods have not arrived, so they cannot be sold yet');
+      expect(p.purchasePrice, 20000);
+      expect(await db.query('stock_moves', where: 'product_id = ? AND ref_type = ?', whereArgs: [productId, 'purchase_order']),
+          isEmpty);
     });
 
-    test('Updating Purchase Order recalculates stock and purchase price', () async {
-      final poId = await repo.finalizePurchaseOrder(PurchaseOrder(
-        businessId: businessId,
-        number: 'PO-1002',
-        supplierId: supplierId,
-        supplierName: 'Prime Suppliers',
-        date: todayIso(),
-        expectedDate: todayIso(),
-        status: 'Draft',
-        total: 25000,
-        lines: [
-          InvoiceLine(
-            productId: productId,
-            name: 'Organic Honey 500g',
-            quantity: 10,
-            price: 22000,
-            unit: 'jar',
-          ),
-        ],
-      ));
-
-      var prod = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-      expect(prod.stock, 20); // 10 + 10
-      expect(prod.purchasePrice, 22000);
-
-      // Update PO to 25 quantity and new price ₹260
-      await repo.updatePurchaseOrder(PurchaseOrder(
-        id: poId,
-        businessId: businessId,
-        number: 'PO-1002',
-        supplierId: supplierId,
-        supplierName: 'Prime Suppliers',
-        date: todayIso(),
-        expectedDate: todayIso(),
-        status: 'Confirmed',
-        total: 65000,
-        lines: [
-          InvoiceLine(
-            productId: productId,
-            name: 'Organic Honey 500g',
-            quantity: 25,
-            price: 26000,
-            unit: 'jar',
-          ),
-        ],
-      ));
-
-      prod = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-      expect(prod.stock, 35); // 10 initial + 25 = 35
-      expect(prod.purchasePrice, 26000);
-    });
-
-    test('Deleting Purchase Order reverts the restocked quantities', () async {
-      final poId = await repo.finalizePurchaseOrder(PurchaseOrder(
-        businessId: businessId,
-        number: 'PO-1003',
-        supplierId: supplierId,
-        supplierName: 'Prime Suppliers',
-        date: todayIso(),
-        status: 'Draft',
-        total: 24000,
-        lines: [
-          InvoiceLine(
-            productId: productId,
-            name: 'Organic Honey 500g',
-            quantity: 12,
-            price: 20000,
-            unit: 'jar',
-          ),
-        ],
-      ));
-
-      var prod = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-      expect(prod.stock, 22); // 10 + 12
-
+    test('editing or deleting an order that was not converted leaves stock alone', () async {
+      final poId = await repo.finalizePurchaseOrder(order('PO-1002', 10, 22000));
+      await repo.updatePurchaseOrder(order('PO-1002', 25, 26000, id: poId));
+      expect((await honey()).stock, 10);
       await repo.deletePurchaseOrder(businessId, poId);
-
-      prod = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-      expect(prod.stock, 10); // Reverted back to initial 10
+      expect((await honey()).stock, 10);
     });
 
-    test('Converting Purchase Order to Purchase does not double count restocked inventory', () async {
-      final poId = await repo.finalizePurchaseOrder(PurchaseOrder(
-        businessId: businessId,
-        number: 'PO-1004',
-        supplierId: supplierId,
-        supplierName: 'Prime Suppliers',
-        date: todayIso(),
-        status: 'Draft',
-        total: 23000,
-        lines: [
-          InvoiceLine(
-            productId: productId,
-            name: 'Organic Honey 500g',
-            quantity: 8,
-            price: 23000,
-            unit: 'jar',
-          ),
-        ],
-      ));
-
-      var prod = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-      expect(prod.stock, 18); // 10 + 8
+    test('converting to a purchase bill adds the stock and price once; converting again is refused', () async {
+      final poId = await repo.finalizePurchaseOrder(order('PO-1004', 8, 23000));
+      expect((await honey()).stock, 10);
 
       final purchaseId = await repo.convertPurchaseOrderToPurchase(poId);
       expect(purchaseId, greaterThan(0));
+      var p = await honey();
+      expect(p.stock, 18, reason: 'goods arrived: 10 + 8');
+      expect(p.purchasePrice, 23000);
 
-      // After converting, stock must still be 18 (NOT 18 + 8 = 26)
-      prod = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-      expect(prod.stock, 18);
-      expect(prod.purchasePrice, 23000);
+      await expectLater(repo.convertPurchaseOrderToPurchase(poId), throwsStateError);
+      p = await honey();
+      expect(p.stock, 18, reason: 'never added twice');
+      expect((await db.query('expenses', where: "category = 'Purchase'")).length, 1);
+
+      // Deleting the converted order afterwards does not take the arrived goods away.
+      await repo.deletePurchaseOrder(businessId, poId);
+      expect((await honey()).stock, 18);
+    });
+
+    group('orders saved by an older app version (stock already added on save)', () {
+      Future<int> legacyOrder(String number, double qty) async {
+        final poId = await repo.finalizePurchaseOrder(order(number, qty, 23000));
+        // What older versions did when saving the order.
+        await db.rawUpdate('UPDATE products SET stock = stock + ? WHERE id = ?', [qty, productId]);
+        await db.insert('stock_moves', {
+          'business_id': businessId, 'product_id': productId, 'change_qty': qty, 'qty_after': 10 + qty,
+          'move_type': 'purchase_order', 'ref_type': 'purchase_order', 'ref_id': poId, 'date': todayIso(),
+        });
+        return poId;
+      }
+
+      test('converting does not count the stock twice', () async {
+        final poId = await legacyOrder('PO-OLD-1', 8);
+        expect((await honey()).stock, 18);
+        await repo.convertPurchaseOrderToPurchase(poId);
+        expect((await honey()).stock, 18);
+        await repo.deletePurchaseOrder(businessId, poId);
+        expect((await honey()).stock, 18, reason: 'converted: the goods stay');
+      });
+
+      test('deleting one that was never converted takes its stock back', () async {
+        final poId = await legacyOrder('PO-OLD-2', 12);
+        expect((await honey()).stock, 22);
+        await repo.deletePurchaseOrder(businessId, poId);
+        expect((await honey()).stock, 10);
+      });
+
+      test('editing one keeps its stock in step with the new quantity', () async {
+        final poId = await legacyOrder('PO-OLD-3', 10);
+        await repo.updatePurchaseOrder(order('PO-OLD-3', 25, 26000, id: poId));
+        expect((await honey()).stock, 35);
+      });
     });
   });
 

@@ -408,6 +408,7 @@ class _LoginScreenState extends State<LoginScreen> {
               await Repository.instance.updateBusiness(updated, businessIdOverride: matched.id);
               activeBusinessId ??= matched.id;
               await session.setCloudBusinessId(dto.id);
+              if (matched.id != null) await Repository.instance.linkCloudBusiness(matched.id!, dto.id);
             } else {
               final created = Business(
                 name: dto.name,
@@ -434,6 +435,7 @@ class _LoginScreenState extends State<LoginScreen> {
               final newId = await Repository.instance.createBusiness(created);
               activeBusinessId ??= newId;
               await session.setCloudBusinessId(dto.id);
+              await Repository.instance.linkCloudBusiness(newId, dto.id);
               existing.add(created);
             }
           }

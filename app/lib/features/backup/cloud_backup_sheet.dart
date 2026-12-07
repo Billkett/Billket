@@ -8,6 +8,8 @@ import '../../core/api_client.dart';
 import '../../core/backup_service.dart';
 import '../../core/session.dart';
 import '../../core/subscription_service.dart';
+import '../../data/repositories.dart';
+import '../../sync/sync_engine.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
@@ -51,10 +53,8 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
     List<BackupInfo> list = [];
     if (session.isCloudLinked) {
       try {
-        final client = ApiClient()
-          ..setToken(session.token)
-          ..setBusinessId(session.businessId?.toString());
-        list = await _backupService.listCloudBackups(clientOverride: client);
+        final client = await _cloudClient(session);
+        if (client != null) list = await _backupService.listCloudBackups(clientOverride: client);
       } catch (_) {}
     }
 
@@ -66,22 +66,42 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
     });
   }
 
+  // Free: everything stays on this phone. Starter and above: cloud backup and
+  // restore. (Sync between phones is Silver and above.)
+  bool _cloudBackupAllowed() {
+    if (SubscriptionService.instance.canAccessBackup) return true;
+    UpgradePaywallSheet.show(
+      context,
+      featureName: 'Cloud Backup & Restore',
+      description: 'On the Free plan your data is saved only on this phone. Cloud backup and restore are available on Starter and higher plans.',
+      requiredTier: SubscriptionTier.starter,
+      bulletPoints: const [
+        'Encrypted backup in the cloud',
+        'Restore on a new or reset phone',
+        'Your data is safe if this phone is lost',
+      ],
+    );
+    return false;
+  }
+
+  /// This business's own cloud business id (never another business's).
+  Future<String?> _cloudBusinessId(Session session) async {
+    final local = session.businessId;
+    if (local == null) return null;
+    return await Repository.instance.cloudBusinessIdFor(local) ??
+        await SyncEngine.instance.cloudBusinessFor(local);
+  }
+
+  Future<ApiClient?> _cloudClient(Session session) async {
+    final id = await _cloudBusinessId(session);
+    if (id == null) return null;
+    return ApiClient()
+      ..setToken(session.token)
+      ..setBusinessId(id);
+  }
+
   Future<void> _handleBackupNow() async {
-    if (!SubscriptionService.instance.canAccessAutomaticBackup) {
-      UpgradePaywallSheet.show(
-        context,
-        featureName: 'Automatic Cloud Backup',
-        description: 'Automatic encrypted AWS cloud backups are available on Silver and higher plans.',
-        requiredTier: SubscriptionTier.silver,
-        bulletPoints: const [
-          'Automatic cloud backup vault sync',
-          'Encrypted SQLite snapshot storage',
-          'Cross-device restore',
-          'Zero data loss peace of mind',
-        ],
-      );
-      return;
-    }
+    if (!_cloudBackupAllowed()) return;
     final session = context.read<Session>();
     if (!session.isCloudLinked) {
       final linked = await Navigator.push<bool>(
@@ -100,9 +120,10 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
     });
 
     try {
-      final client = ApiClient()
-        ..setToken(session.token)
-        ..setBusinessId(session.businessId?.toString());
+      final client = await _cloudClient(session);
+      if (client == null) {
+        throw Exception('This business is not linked to your cloud account yet. Check your internet and try again.');
+      }
 
       setState(() => _statusText = 'Uploading to AWS Cloud Vault...');
       final info = await _backupService.uploadToCloud(clientOverride: client);
@@ -125,6 +146,8 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
     }
   }
 
+  // Restoring your own existing backup is allowed on every plan (also after a
+  // plan ends); only making a new cloud backup needs Starter or above.
   Future<void> _handleRestore(BackupInfo backup) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -154,9 +177,10 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
     });
 
     try {
-      final client = ApiClient()
-        ..setToken(session.token)
-        ..setBusinessId(session.businessId?.toString());
+      final client = await _cloudClient(session);
+      if (client == null) {
+        throw Exception('This business is not linked to your cloud account yet. Check your internet and try again.');
+      }
 
       await _backupService.restoreFromCloud(backupId: backup.id, clientOverride: client);
 

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { app } from '../src/server.js';
+import { givePlan } from './plan-helper.js';
 import { prisma } from '../src/services/db.js';
 import { accountLoginLimiter, otpVerifyLimiter } from '../src/lib/rate_limiter.js';
 
@@ -31,6 +32,7 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
     ownerToken = reg.json().token;
     const list = await app.inject({ method: 'GET', url: '/api/v1/businesses', headers: auth(ownerToken) });
     bizId = list.json()[0].id;
+    await givePlan(bizId);
 
     const res = await pushStaff({ name: 'Ravi', phone: `+91 ${staffPhone}`, role: 'cashier', pin: '2468', is_active: 1 }, 'create');
     assert.equal(res.statusCode, 202, res.body);

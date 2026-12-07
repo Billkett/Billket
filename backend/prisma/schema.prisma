@@ -640,3 +640,18 @@ model StaffAccount {
   @@unique([businessId, phone])
   @@index([phone])
 }
+
+/// Each phone of a business bills in its own invoice series, so two phones can
+/// never issue the same number (even offline) and a number never changes after
+/// it is issued. The business's first phone keeps the plain series ("" →
+/// INV-0001); every further phone gets a letter (B → INV-B-0001, C, ...).
+model InvoiceSeries {
+  id         String   @id @default(cuid())
+  businessId String
+  deviceId   String
+  code       String
+  createdAt  DateTime @default(now())
+
+  @@unique([businessId, deviceId])
+  @@unique([businessId, code])
+}

@@ -1,9 +1,13 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../core/api_client.dart';
 import '../../core/session.dart';
 import '../../core/subscription_service.dart';
 import '../../core/razorpay_service.dart';
 import '../../data/repositories.dart';
+import '../../sync/sync_engine.dart';
 import '../../utils/widgets.dart';
 
 class SubscriptionPlansScreen extends StatefulWidget {
@@ -36,6 +40,61 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
     }
   }
 
+  Future<Map<String, dynamic>?> _fetchQuote(String cloudBizId, SubscriptionTier tier, String token) async {
+    try {
+      final client = ApiClient()..setToken(token);
+      final res = await client
+          .get('/api/v1/subscription/quote?tier=${tier.name == 'businessPro' ? 'business_pro' : tier.name}&businessId=$cloudBizId')
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return null;
+      final body = jsonDecode(res.body);
+      return body is Map<String, dynamic> ? body : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _rupees(num? v) {
+    final n = (v ?? 0).toDouble();
+    return n == n.roundToDouble() ? '₹${n.toStringAsFixed(0)}' : '₹${n.toStringAsFixed(2)}';
+  }
+
+  Future<bool?> _confirmAmount(SubscriptionTier tier, Map<String, dynamic> q) {
+    final credit = (q['creditInInr'] as num?) ?? 0;
+    final gstRate = (q['gstRatePercent'] as num?) ?? 18;
+    Widget line(String label, String value, {bool bold = false}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(label, style: TextStyle(fontWeight: bold ? FontWeight.w800 : FontWeight.w500)),
+              Text(value, style: TextStyle(fontWeight: bold ? FontWeight.w800 : FontWeight.w600)),
+            ],
+          ),
+        );
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${tier.displayName} plan — 1 year'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            line('Plan price', _rupees(q['targetPriceInInr'] as num?)),
+            if (credit > 0) line('Credit for your current plan', '− ${_rupees(credit)}'),
+            line('Taxable amount', _rupees(q['baseInInr'] as num?)),
+            line('GST @ $gstRate%', _rupees(q['gstInInr'] as num?)),
+            const Divider(),
+            line('Total to pay', _rupees(q['netPayableInInr'] as num?), bold: true),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Pay ${_rupees(q['netPayableInInr'] as num?)}')),
+        ],
+      ),
+    );
+  }
+
   Future<void> _handleUpgrade(SubscriptionTier tier) async {
     if (tier == SubscriptionTier.free) return;
 
@@ -54,8 +113,29 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
           ? await Repository.instance.getBusiness(session.businessId!)
           : null;
 
-      final cloudBizId = session.cloudBusinessId ??
+      // This business's own cloud business, so the plan is bought for the
+      // right business when the account has several.
+      final ownCloudId = session.businessId == null
+          ? null
+          : (await Repository.instance.cloudBusinessIdFor(session.businessId!) ??
+              await SyncEngine.instance.cloudBusinessFor(session.businessId!));
+      final cloudBizId = ownCloudId ??
+          session.cloudBusinessId ??
           (session.businessId != null ? 'local_${session.businessId}' : 'biz_default');
+
+      // The exact amount (credit for the current plan + 18% GST) comes from
+      // the server and is shown before paying.
+      if (ownCloudId != null && session.token != null && session.token!.isNotEmpty) {
+        final quote = await _fetchQuote(ownCloudId, tier, session.token!);
+        if (!mounted) return;
+        if (quote != null) {
+          final ok = await _confirmAmount(tier, quote);
+          if (ok != true) {
+            if (mounted) setState(() => _loading = false);
+            return;
+          }
+        }
+      }
 
       final result = await RazorpayService.instance.checkout(
         tier: tier,
@@ -170,7 +250,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Annual billing with zero hidden fees. Instant activation via Razorpay.',
+                'Annual billing. Prices are before 18% GST, which is added at payment. Instant activation via Razorpay.',
                 style: TextStyle(
                   fontSize: 14,
                   color: Colors.grey.shade600,
@@ -182,7 +262,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
               _buildPlanCard(
                 tier: SubscriptionTier.starter,
                 title: 'Starter Plan',
-                price: '₹579',
+                price: '₹799',
                 period: '/ year',
                 description: 'For small stores & individual traders needing unlimited billing.',
                 highlights: [
@@ -199,7 +279,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
               _buildPlanCard(
                 tier: SubscriptionTier.silver,
                 title: 'Silver Plan',
-                price: '₹1,499',
+                price: '₹1,699',
                 period: '/ year',
                 badge: 'MOST POPULAR',
                 badgeColor: const Color(0xFF2563EB),
@@ -456,8 +536,6 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
         !subService.isExpired &&
         tier.annualPriceInInr > currentTier.annualPriceInInr;
 
-    final credit = isUpgrade ? currentTier.annualPriceInInr : 0;
-    final due = isUpgrade ? (tier.annualPriceInInr - credit) : tier.annualPriceInInr;
 
     return Container(
       decoration: BoxDecoration(
@@ -537,41 +615,31 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
                 ),
                 const SizedBox(height: 16),
 
-                // Pricing
+                // Pricing (before GST)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text(
+                      price,
+                      style: const TextStyle(
+                        fontSize: 32,
+                        fontWeight: FontWeight.w900,
+                        color: Color(0xFF0F172A),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '$period + 18% GST',
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: Colors.grey.shade600,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
                 if (isUpgrade) ...[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      Text(
-                        '₹$due',
-                        style: const TextStyle(
-                          fontSize: 32,
-                          fontWeight: FontWeight.w900,
-                          color: Color(0xFF0F172A),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        price,
-                        style: TextStyle(
-                          fontSize: 16,
-                          color: Colors.grey.shade400,
-                          decoration: TextDecoration.lineThrough,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        period,
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: Colors.grey.shade600,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
                   const SizedBox(height: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -580,39 +648,16 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(color: const Color(0xFFA7F3D0)),
                     ),
-                    child: Text(
-                      '₹$credit Paid Plan Credit Applied • Validity Resets to 1 Year',
-                      style: const TextStyle(
+                    child: const Text(
+                      'Your current plan is credited at checkout • Validity resets to 1 year',
+                      style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                         color: Color(0xFF047857),
                       ),
                     ),
                   ),
-                ] else
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      Text(
-                        price,
-                        style: const TextStyle(
-                          fontSize: 32,
-                          fontWeight: FontWeight.w900,
-                          color: Color(0xFF0F172A),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        period,
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: Colors.grey.shade600,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
+                ],
                 const SizedBox(height: 16),
                 const Divider(),
                 const SizedBox(height: 12),
@@ -665,7 +710,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
                     child: Text(
                       isCurrent
                           ? 'Current Plan'
-                          : (isUpgrade ? 'Upgrade for ₹$due' : 'Upgrade to $title'),
+                          : 'Upgrade to $title',
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,

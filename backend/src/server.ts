@@ -8,9 +8,10 @@ import { z } from 'zod';
 import { config } from './config.js';
 import { signAccessToken, verifyAccessToken, verifyExpiredToken } from './lib/jwt.js';
 import { hashPassword, verifyPassword } from './lib/crypto.js';
-import { registerUser, loginUser, googleAuth, phoneAuth, deleteUserAccount, allowsManyPhones } from './services/auth.js';
+import { planAllowsCloud, registerUser, loginUser, googleAuth, phoneAuth, deleteUserAccount, allowsManyPhones } from './services/auth.js';
 import { calculateInvoiceTotals } from './services/ledger.js';
 import { enqueueSync, pullSyncChanges, findStaffForLogin, staffPhoneKey, backfillStaffAccounts } from './services/sync.js';
+import { assignInvoiceSeries } from './services/invoiceSeries.js';
 import { prisma } from './services/db.js';
 import {
   getAdminOverview,
@@ -65,6 +66,9 @@ import {
   assertBusinessCreationQuotaAvailable,
   SubscriptionQuotaExceededError,
   calculateUpgradeQuote,
+  reconcilePendingSubscriptionOrders,
+  SUBSCRIPTION_GST_RATE_PERCENT,
+  subscriptionGstInPaise,
 } from './services/subscriptionService.js';
 import { sandboxService } from './services/sandboxService.js';
 import { TwoFactorService } from './services/twoFactorService.js';
@@ -1536,6 +1540,7 @@ app.addHook('preHandler', async (request, reply) => {
   const allowed =
     (url === '/api/v1/sync/push' && method === 'POST') ||
     (url === '/api/v1/sync/pull' && method === 'GET') ||
+    (url === '/api/v1/sync/invoice-series' && method === 'POST') ||
     (url === '/api/v1/businesses' && method === 'GET') ||
     (url.startsWith('/api/v1/subscription') && method === 'GET') ||
     url.startsWith('/api/v1/gst/') ||
@@ -1657,9 +1662,18 @@ app.post('/api/v1/businesses', async (request, reply) => {
     where: { ownerId: user.sub },
   });
 
-  const placeholderBiz = existingBizList.find(
+  // A placeholder made at sign-up is reused only while it is still empty: one
+  // that already holds records is another business and is never overwritten.
+  let placeholderBiz = existingBizList.find(
     (b) => !b.gstin && (b.name.includes("'s Business") || b.name.startsWith('User '))
   );
+  if (placeholderBiz) {
+    const [records, invoices] = await Promise.all([
+      prisma.syncQueueItem.count({ where: { businessId: placeholderBiz.id } }),
+      prisma.invoice.count({ where: { businessId: placeholderBiz.id } }),
+    ]);
+    if (records > 0 || invoices > 0) placeholderBiz = undefined;
+  }
 
   if (placeholderBiz) {
     const updated = await prisma.business.update({
@@ -2361,7 +2375,18 @@ async function resolveBusinessIdForSync(request: any, rawBusinessId?: string | n
       if (anyBiz) {
         throw new Error('ACCESS_DENIED_TO_BUSINESS');
       }
+      // The phone named a business that does not exist: never redirect its
+      // records into some other business of the account.
+      throw new Error('BUSINESS_NOT_FOUND');
     }
+  }
+
+  // No business named. With more than one business on the account there is no
+  // safe guess (records could land in the wrong business), so the request is
+  // refused and the phone keeps its changes until it knows the business.
+  if (!isAdmin) {
+    const owned = await prisma.business.count({ where: { ownerId: user.sub } });
+    if (owned > 1) throw new Error('BUSINESS_REQUIRED');
   }
 
   // 2. If token payload has businessId
@@ -2421,7 +2446,54 @@ function skippedRecord(item: { entity: string; entityId: string }): any {
 }
 
 // Sync Push (Batch or Single)
+// Plan rules for SAVING to the cloud (the app enforces the same rules; this is
+// the server-side guarantee). Free: nothing saved in the cloud. Starter: cloud
+// backup, no sync. Silver+: backup and sync. Downloading data already in the
+// cloud is never refused, and refusing never deletes anything.
+async function refuseIfPlanLacks(reply: any, businessId: string, feature: 'sync' | 'backup'): Promise<boolean> {
+  if (await planAllowsCloud(businessId, feature)) return false;
+  reply.code(402).send({
+    error: feature === 'sync'
+      ? 'Sync between phones is part of the Silver plan and above. Your data is safe on your phone.'
+      : 'Cloud backup and restore are part of the Starter plan and above. Your data is safe on your phone.',
+    code: 'PLAN_REQUIRED',
+    feature,
+    requiredTier: feature === 'sync' ? 'silver' : 'starter',
+  });
+  return true;
+}
+
+// A sync for an unknown or ambiguous business is refused clearly (the phone
+// keeps its changes) instead of failing as a server error.
+function businessErrorReply(reply: any, err: any): boolean {
+  const msg = String(err?.message ?? '');
+  if (msg === 'BUSINESS_REQUIRED' || msg === 'BUSINESS_NOT_FOUND' || msg === 'ACCESS_DENIED_TO_BUSINESS') {
+    reply.code(409).send({
+      error: msg === 'BUSINESS_REQUIRED'
+        ? 'This account has more than one business: the phone must say which business it is syncing.'
+        : 'This business is not available to this account.',
+      code: msg,
+    });
+    return true;
+  }
+  return false;
+}
+
 app.post('/api/v1/sync/push', async (request, reply) => {
+  try {
+    return await handleSyncPush(request, reply);
+  } catch (err) {
+    if (businessErrorReply(reply, err)) return;
+    throw err;
+  }
+});
+
+async function handleSyncPush(request: any, reply: any) {
+  const planChecked = new Map<string, boolean>();
+  const planRefused = async (bizId: string): Promise<boolean> => {
+    if (!planChecked.has(bizId)) planChecked.set(bizId, await planAllowsCloud(bizId, 'sync'));
+    return !planChecked.get(bizId);
+  };
   const queueItemSchema = z.object({
     businessId: z.string(),
     entity: z.string(),
@@ -2448,6 +2520,7 @@ app.post('/api/v1/sync/push', async (request, reply) => {
     let failureMsg = '';
     for (const item of parsed.data) {
       const resolvedBizId = await resolveBusinessIdForSync(request, item.businessId);
+      if (await planRefused(resolvedBizId)) return refuseIfPlanLacks(reply, resolvedBizId, 'sync').then(() => reply);
       if (staffSkips(request, item)) { records.push(skippedRecord(item)); continue; }
       const rec = await enqueueSync({ ...item, businessId: resolvedBizId });
       if (rec.status === 'failed') {
@@ -2470,6 +2543,7 @@ app.post('/api/v1/sync/push', async (request, reply) => {
     let failureMsg = '';
     for (const item of batchParsed.data.items) {
       const resolvedBizId = await resolveBusinessIdForSync(request, item.businessId);
+      if (await planRefused(resolvedBizId)) return refuseIfPlanLacks(reply, resolvedBizId, 'sync').then(() => reply);
       if (staffSkips(request, item)) { records.push(skippedRecord(item)); continue; }
       const rec = await enqueueSync({ ...item, businessId: resolvedBizId });
       if (rec.status === 'failed') {
@@ -2491,6 +2565,7 @@ app.post('/api/v1/sync/push', async (request, reply) => {
   }
 
   const resolvedBizId = await resolveBusinessIdForSync(request, parsed.data.businessId);
+  if (await refuseIfPlanLacks(reply, resolvedBizId, 'sync')) return reply;
   if (staffSkips(request, parsed.data)) {
     const skipped = skippedRecord(parsed.data);
     return reply.code(202).send({ accepted: true, record: skipped, records: [skipped] });
@@ -2509,10 +2584,32 @@ app.post('/api/v1/sync/push', async (request, reply) => {
   }
 
   return reply.code(202).send({ accepted: true, record, records: [record] });
-});
+}
 
 
 // Sync Pull (Delta cursor)
+// Each phone bills in its own series (first phone: INV-0001, others INV-B-0001,
+// INV-C-0001 ...). Asked once per phone; the answer never changes for that phone.
+app.post('/api/v1/sync/invoice-series', async (request, reply) => {
+  const rawBusinessId = String(request.headers['x-business-id'] ?? (request.body as any)?.businessId ?? '');
+  let businessId: string;
+  try {
+    businessId = await resolveBusinessIdForSync(request, rawBusinessId);
+  } catch {
+    return reply.code(400).send({ error: 'Missing or unresolvable business ID' });
+  }
+  if (await refuseIfPlanLacks(reply, businessId, 'sync')) return reply;
+  const parsed = z.object({ deviceId: z.string().min(8).max(128) }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: 'deviceId is required' });
+  try {
+    const code = await assignInvoiceSeries(businessId, parsed.data.deviceId);
+    return reply.send({ code });
+  } catch (err) {
+    request.log.error({ err }, 'invoice series assignment failed');
+    return reply.code(500).send({ error: 'Could not assign an invoice series' });
+  }
+});
+
 app.get('/api/v1/sync/pull', async (request, reply) => {
   const rawBusinessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
   let businessId: string;
@@ -2521,6 +2618,8 @@ app.get('/api/v1/sync/pull', async (request, reply) => {
   } catch (err: any) {
     return reply.code(400).send({ error: 'Missing or unresolvable business ID' });
   }
+  // Downloading your own data is allowed on every plan (also after a plan
+  // ends): a customer who signs in again months later gets the same data.
 
   const since = (request.query as any)?.since as string | undefined;
   const limit = Math.min(Number((request.query as any)?.limit ?? 100), 500);
@@ -2560,6 +2659,7 @@ app.post('/api/v1/backup/upload', {
   } catch {
     return reply.code(400).send({ error: 'Missing businessId in request headers or body' });
   }
+  if (await refuseIfPlanLacks(reply, businessId, 'backup')) return reply;
 
   const uploadSchema = z.object({
     base64Data: z.string()
@@ -2614,6 +2714,7 @@ app.get('/api/v1/backup/list', async (request, reply) => {
   } catch {
     return reply.code(400).send({ error: 'Missing businessId' });
   }
+  // Listing / restoring your own existing backups works on every plan.
 
   try {
     const backups = await listTenantBackups(businessId);
@@ -3018,7 +3119,14 @@ const verifyPaymentSchema = z.object({
 
 app.get('/api/v1/subscription/plans', async (_request, reply) => {
   return reply.send({
-    plans: Object.values(SUBSCRIPTION_PLANS),
+    // Prices are before GST; 18% GST is added to every subscription payment.
+    gstRatePercent: SUBSCRIPTION_GST_RATE_PERCENT,
+    plans: Object.values(SUBSCRIPTION_PLANS).map((p) => ({
+      ...p,
+      gstRatePercent: SUBSCRIPTION_GST_RATE_PERCENT,
+      gstInPaise: subscriptionGstInPaise(p.amountInPaise),
+      priceWithGstInPaise: p.amountInPaise + subscriptionGstInPaise(p.amountInPaise),
+    })),
   });
 });
 
@@ -3094,7 +3202,21 @@ app.post('/api/v1/subscription/verify-payment', async (request, reply) => {
     });
     return reply.send(verification);
   } catch (err: any) {
-    return reply.code(400).send({ error: err.message || 'Payment verification failed' });
+    // A definite refusal is 400 (the app stops). Anything temporary — Razorpay
+    // unreachable, payment not captured yet, a database hiccup — is 503 so the
+    // app keeps the confirmation and tries again (never charging twice).
+    const msg = String(err?.message || '');
+    const definite = new Set([
+      'MISSING_VERIFICATION_PARAMETERS', 'ORDER_NOT_FOUND', 'BUSINESS_MISMATCH',
+      'SIGNATURE_VERIFICATION_FAILED', 'PAYMENT_ORDER_MISMATCH', 'PAYMENT_AMOUNT_OR_CURRENCY_MISMATCH',
+      'PAYMENT_HAS_REFUND', 'ORDER_ALREADY_PAID_WITH_DIFFERENT_PAYMENT', 'ORDER_NOT_PAYABLE',
+      'PAYMENT_ALREADY_USED', 'INVALID_SUBSCRIPTION_TIER',
+    ]);
+    if (definite.has(msg)) {
+      return reply.code(400).send({ error: msg || 'Payment verification failed' });
+    }
+    request.log.warn({ err }, 'payment verification could not finish; the app will retry');
+    return reply.code(503).send({ error: 'Payment confirmation is temporarily unavailable. It will be retried.', code: msg || 'TEMPORARY' });
   }
 });
 
@@ -3138,6 +3260,15 @@ const start = async () => {
     backfillStaffAccounts()
       .then((r) => app.log.info({ staffBackfill: r }, 'staff sign-in records checked'))
       .catch((err) => app.log.warn({ err }, 'staff sign-in backfill skipped'));
+
+    // Payments whose confirmation never arrived (phone lost internet after
+    // paying) are checked with Razorpay every 10 minutes and activated.
+    const reconcilePayments = () =>
+      reconcilePendingSubscriptionOrders()
+        .then((r) => { if (r.activated || r.errors) app.log.info({ paymentReconcile: r }, 'pending payments checked'); })
+        .catch((err) => app.log.warn({ err }, 'pending payment check skipped'));
+    setTimeout(reconcilePayments, 60_000).unref();
+    setInterval(reconcilePayments, 10 * 60_000).unref();
   } catch (error) {
     app.log.error(error);
     process.exit(1);

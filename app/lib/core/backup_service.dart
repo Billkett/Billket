@@ -78,6 +78,13 @@ class BackupService {
       throw Exception('DATABASE_NOT_FOUND: No local database exists to back up.');
     }
 
+    // Recent changes can still be in the "-wal" journal file; fold them into
+    // the main file first so the copy holds every bill.
+    try {
+      final db = await AppDatabase.instance.database;
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (_) {}
+
     final tempDir = await getTemporaryDirectory();
     final timestamp = DateTime.now().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
     final prefix = customPrefix ?? 'billket_vault';
@@ -111,12 +118,26 @@ class BackupService {
 
     final filename = file.path.split(Platform.pathSeparator).last;
 
-    final res = await client.uploadBackup(
-      base64Data: base64String,
-      filename: filename,
-      deviceName: deviceName ?? defaultDeviceName,
-      notes: notes,
-    );
+    // A dropped connection is retried twice (2 s, then 4 s). A plan or
+    // permission refusal is not retried. The worst case is one extra copy.
+    late Map<String, dynamic> res;
+    for (var attempt = 0;; attempt++) {
+      try {
+        res = await client.uploadBackup(
+          base64Data: base64String,
+          filename: filename,
+          deviceName: deviceName ?? defaultDeviceName,
+          notes: notes,
+        );
+        break;
+      } catch (e) {
+        final msg = e.toString();
+        final refused = msg.contains('402') || msg.contains('403') || msg.contains('PLAN_REQUIRED') || msg.contains(' plan') ||
+            msg.contains('400') || msg.contains('413');
+        if (refused || attempt >= 2) rethrow;
+        await Future<void>.delayed(Duration(seconds: 2 << attempt));
+      }
+    }
 
     final backupData = res['backup'] as Map<String, dynamic>? ?? {};
     final info = BackupInfo.fromMap(backupData);
@@ -147,19 +168,45 @@ class BackupService {
     }
 
     final rawBytes = base64Decode(base64String);
-
-    // Close existing connection safely
-    AppDatabase.instance.resetConnection();
-
-    final targetDbFile = await getLocalDatabaseFile();
-    if (await targetDbFile.exists()) {
-      // Create a safety failover copy before replacing
-      final tempDir = await getTemporaryDirectory();
-      await targetDbFile.copy('${tempDir.path}/pre_restore_safety.bak');
+    // Never replace the data on this phone with something that is not a
+    // database (a damaged or partial download).
+    const header = 'SQLite format 3';
+    if (rawBytes.length < 100 || String.fromCharCodes(rawBytes.take(header.length)) != header) {
+      throw Exception('RESTORE_FAILED: The backup file is damaged, so nothing was changed on this phone.');
     }
 
-    // Atomically overwrite database file
-    await targetDbFile.writeAsBytes(rawBytes, flush: true);
+    // Fold recent changes into the main file, then close the database.
+    try {
+      final db = await AppDatabase.instance.database;
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (_) {}
+    await AppDatabase.instance.closeConnection();
+
+    final targetDbFile = await getLocalDatabaseFile();
+    // A permanent copy of everything on this phone before the restore (kept in
+    // the app's own storage, never overwritten or deleted), so data made after
+    // the backup can always be recovered.
+    final docs = await getApplicationDocumentsDirectory();
+    final safetyDir = Directory('${docs.path}/pre_restore');
+    await safetyDir.create(recursive: true);
+    final stamp = DateTime.now().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
+    if (await targetDbFile.exists()) {
+      await targetDbFile.copy('${safetyDir.path}/before_restore_$stamp.db');
+    }
+    // Old journal files belong to the old database; moved aside (not deleted)
+    // so they can never be applied on top of the restored one.
+    for (final suffix in ['-wal', '-shm', '-journal']) {
+      final f = File('${targetDbFile.path}$suffix');
+      if (await f.exists()) {
+        await f.rename('${safetyDir.path}/before_restore_$stamp.db$suffix');
+      }
+    }
+
+    // Write to a new file first, then swap it in, so a crash mid-way never
+    // leaves a half-written database.
+    final incoming = File('${targetDbFile.path}.restoring');
+    await incoming.writeAsBytes(rawBytes, flush: true);
+    await incoming.rename(targetDbFile.path);
 
     // Re-initialize database
     await AppDatabase.instance.database;

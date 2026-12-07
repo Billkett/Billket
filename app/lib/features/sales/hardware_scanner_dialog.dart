@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/barcode_match.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/models.dart';
@@ -86,16 +87,7 @@ class _HardwareScannerDialogState extends State<HardwareScannerDialog> {
     setState(() => _searchingProduct = true);
     try {
       final all = await Repository.instance.products(bizId);
-      Product? found;
-      final clean = barcode.trim().toLowerCase();
-      for (final p in all) {
-        if ((p.barcode?.trim().toLowerCase() ?? '') == clean ||
-            (p.sku?.trim().toLowerCase() ?? '') == clean ||
-            (p.itemCode?.trim().toLowerCase() ?? '') == clean) {
-          found = p;
-          break;
-        }
-      }
+      final Product? found = BarcodeMatch.find(all, barcode);
       if (mounted) {
         setState(() {
           _matchedProduct = found;

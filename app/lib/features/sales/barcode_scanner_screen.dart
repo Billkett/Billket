@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/barcode_match.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:provider/provider.dart';
@@ -15,8 +16,22 @@ import '../inventory/product_form.dart';
 import 'hardware_scanner_dialog.dart';
 
 /// Camera barcode scanner for rapid counter POS item lookup.
+/// What the scanner does with a code.
+enum BarcodeScanMode {
+  /// Billing: look the code up and return the matching product (or offer to
+  /// add a new one).
+  findProduct,
+
+  /// Filling a barcode field (e.g. Add product): return the scanned code as a
+  /// String straight away. No lookup, no "Unrecognized barcode" sheet, so it
+  /// can never loop back into another Add product form.
+  captureCode,
+}
+
 class BarcodeScannerScreen extends StatefulWidget {
-  const BarcodeScannerScreen({super.key});
+  const BarcodeScannerScreen({super.key, this.mode = BarcodeScanMode.findProduct});
+
+  final BarcodeScanMode mode;
 
   @override
   State<BarcodeScannerScreen> createState() => _BarcodeScannerScreenState();
@@ -79,6 +94,14 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen>
     HapticFeedback.mediumImpact();
 
     final cleanCode = rawCode.trim();
+    if (widget.mode == BarcodeScanMode.captureCode) {
+      if (cleanCode.isEmpty) {
+        setState(() => _isProcessing = false);
+        return;
+      }
+      Navigator.pop(context, cleanCode);
+      return;
+    }
     final session = context.read<Session>();
     final bizId = session.businessId;
 
@@ -89,15 +112,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen>
 
     try {
       final all = await Repository.instance.products(bizId);
-      Product? found;
-      for (final p in all) {
-        if (p.barcode?.trim() == cleanCode ||
-            p.sku?.trim() == cleanCode ||
-            p.itemCode?.trim() == cleanCode) {
-          found = p;
-          break;
-        }
-      }
+      final Product? found = BarcodeMatch.find(all, cleanCode);
 
       if (!mounted) return;
 
@@ -216,8 +231,8 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen>
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         iconTheme: const IconThemeData(color: Colors.white),
-        title: const Text(
-          'Barcode Scanner',
+        title: Text(
+          widget.mode == BarcodeScanMode.captureCode ? 'Scan barcode for this product' : 'Barcode Scanner',
           style: TextStyle(
             color: Colors.white,
             fontWeight: FontWeight.w700,
@@ -434,7 +449,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen>
                           style: const TextStyle(color: Colors.white),
                           keyboardType: TextInputType.text,
                           decoration: InputDecoration(
-                            hintText: 'Enter barcode or SKU manually',
+                            hintText: widget.mode == BarcodeScanMode.captureCode ? 'Or type the barcode' : 'Enter barcode or SKU manually',
                             hintStyle: TextStyle(color: Colors.grey.shade400, fontSize: 13),
                             prefixIcon: const Icon(Icons.keyboard_outlined, color: Colors.white70, size: 20),
                             isDense: true,

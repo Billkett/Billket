@@ -25,11 +25,11 @@ void main() {
       expect(SubscriptionTier.free.annualPriceInInr, 0);
       expect(SubscriptionTier.free.amountInPaise, 0);
 
-      expect(SubscriptionTier.starter.annualPriceInInr, 579);
-      expect(SubscriptionTier.starter.amountInPaise, 57900);
+      expect(SubscriptionTier.starter.annualPriceInInr, 799);
+      expect(SubscriptionTier.starter.amountInPaise, 79900);
 
-      expect(SubscriptionTier.silver.annualPriceInInr, 1499);
-      expect(SubscriptionTier.silver.amountInPaise, 149900);
+      expect(SubscriptionTier.silver.annualPriceInInr, 1699);
+      expect(SubscriptionTier.silver.amountInPaise, 169900);
 
       expect(SubscriptionTier.gold.annualPriceInInr, 2999);
       expect(SubscriptionTier.gold.amountInPaise, 299900);

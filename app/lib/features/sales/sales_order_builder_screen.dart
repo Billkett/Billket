@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/barcode_match.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/dates.dart';
@@ -194,13 +195,7 @@ class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> with 
     final trimmed = rawCode.trim();
     if (trimmed.isEmpty) return;
     final allProds = products ?? const <Product>[];
-    final lower = trimmed.toLowerCase();
-    final match = allProds.cast<Product?>().firstWhere(
-          (p) => (p?.barcode?.trim().toLowerCase() == lower) ||
-              (p?.sku?.trim().toLowerCase() == lower) ||
-              (p?.itemCode?.trim().toLowerCase() == lower),
-          orElse: () => null,
-        );
+    final match = BarcodeMatch.find(allProds, trimmed);
 
     if (match == null) {
       if (mounted) showAppMessage(context, 'No product with barcode "$trimmed" found', error: true);

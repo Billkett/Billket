@@ -1,4 +1,5 @@
 import '../subscription/plan_gate.dart';
+import '../../core/barcode_match.dart';
 import '../../core/reminder_notifications.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -127,10 +128,47 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     return v == null ? 0 : (v * 100).round();
   }
 
+  /// The other product that already uses [code] as its barcode / SKU /
+  /// item code, if any (this product itself does not count).
+  Future<Product?> _barcodeOwner(String code) async {
+    final clean = code.trim();
+    if (clean.isEmpty) return null;
+    final all = await Repository.instance.products(widget.businessId, includeInactive: true);
+    return BarcodeMatch.find(all, clean, excludeId: widget.product?.id);
+  }
+
+  /// Puts a scanned code in the barcode box, unless another product already
+  /// has it (two products with one barcode would bill the wrong item).
+  Future<void> _useScannedCode(String raw) async {
+    final code = raw.trim();
+    if (code.isEmpty) return;
+    final owner = await _barcodeOwner(code);
+    if (!mounted) return;
+    if (owner != null) {
+      showAppMessage(context, 'Barcode $code already belongs to "${owner.name}". Each product needs its own barcode.',
+          error: true);
+      return;
+    }
+    setState(() => _barcode.text = code);
+    showAppMessage(context, 'Barcode scanned: $code');
+  }
+
   Future<void> _save() async {
     if (_name.text.trim().isEmpty) {
       showAppMessage(context, 'Product name is required', error: true);
       return;
+    }
+    // A typed barcode gets the same check as a scanned one. An existing
+    // product keeping the barcode it already had is never blocked.
+    final typedBarcode = _barcode.text.trim();
+    if (barcodeEnabled && typedBarcode.isNotEmpty && !BarcodeMatch.same(typedBarcode, widget.product?.barcode)) {
+      final owner = await _barcodeOwner(typedBarcode);
+      if (!mounted) return;
+      if (owner != null) {
+        showAppMessage(context, 'Barcode $typedBarcode already belongs to "${owner.name}". Each product needs its own barcode.',
+            error: true);
+        return;
+      }
     }
     final canViewCosts = context.read<Session>().canViewCosts;
     setState(() => saving = true);
@@ -265,8 +303,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
         // Typing in another box (price, stock ...): the keys belong to that
         // box, never to the barcode.
         if (PhysicalBarcodeScanner.isEditableFocused() && !_barcodeFocus.hasFocus) return;
-        setState(() => _barcode.text = code);
-        showAppMessage(context, 'Barcode scanned: $code');
+        _useScannedCode(code);
       },
       child: Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
@@ -391,16 +428,15 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                           tooltip: 'Scan Barcode',
                           icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
                           onPressed: () async {
-                            final res = await Navigator.push<dynamic>(
+                            // Only read the code: never look it up or offer
+                            // to add another product from here.
+                            final res = await Navigator.push<String>(
                               context,
-                              MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
+                              MaterialPageRoute(
+                                  builder: (_) => const BarcodeScannerScreen(mode: BarcodeScanMode.captureCode)),
                             );
                             if (res == null || !mounted) return;
-                            if (res is Product) {
-                              setState(() => _barcode.text = res.barcode ?? res.sku ?? '');
-                            } else if (res is String) {
-                              setState(() => _barcode.text = res.trim());
-                            }
+                            await _useScannedCode(res);
                           },
                         ),
                       ),

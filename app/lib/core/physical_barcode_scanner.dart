@@ -87,10 +87,24 @@ class PhysicalBarcodeScanner {
     _buffer.clear();
   }
 
+  /// Whether each listener may take a scan right now (e.g. its screen is the
+  /// one on top). Listeners added without a check always may.
+  final Map<ValueChanged<BarcodeScanResult>, bool Function()> _canReceive = {};
+
   /// Adds a listener for barcode scan events.
-  void addListener(ValueChanged<BarcodeScanResult> listener) {
+  ///
+  /// A scan is delivered to ONE listener only: the most recently added one
+  /// whose [canReceive] is true. So a screen underneath another (the bill
+  /// behind an open product form, a form behind the camera scanner) never
+  /// receives it too, and a product is never added twice by one scan.
+  void addListener(ValueChanged<BarcodeScanResult> listener, {bool Function()? canReceive}) {
     if (!_listeners.contains(listener)) {
       _listeners.add(listener);
+    }
+    if (canReceive != null) {
+      _canReceive[listener] = canReceive;
+    } else {
+      _canReceive.remove(listener);
     }
     if (!_isListening) {
       start();
@@ -100,6 +114,7 @@ class PhysicalBarcodeScanner {
   /// Removes an active listener.
   void removeListener(ValueChanged<BarcodeScanResult> listener) {
     _listeners.remove(listener);
+    _canReceive.remove(listener);
     if (_listeners.isEmpty) {
       stop();
     }
@@ -270,10 +285,20 @@ class PhysicalBarcodeScanner {
     SystemSound.play(SystemSoundType.click);
     HapticFeedback.mediumImpact();
 
-    // Copy to avoid concurrent modification
+    // Exactly one receiver: the newest listener that may receive now.
     final listenersCopy = List<ValueChanged<BarcodeScanResult>>.from(_listeners);
-    for (final listener in listenersCopy) {
-      listener(result);
+    for (final listener in listenersCopy.reversed) {
+      final check = _canReceive[listener];
+      bool ok;
+      try {
+        ok = check == null || check();
+      } catch (_) {
+        ok = false;
+      }
+      if (ok) {
+        listener(result);
+        return;
+      }
     }
   }
 
@@ -315,12 +340,25 @@ class PhysicalBarcodeScannerListener extends StatefulWidget {
 
 class _PhysicalBarcodeScannerListenerState
     extends State<PhysicalBarcodeScannerListener> {
+  ModalRoute<dynamic>? _route;
+
+  /// Only the screen on top takes scans; one underneath (covered by another
+  /// screen, sheet or dialog) stays quiet.
+  bool _canReceive() =>
+      mounted && widget.enabled && (_route == null || _route!.isCurrent);
+
   @override
   void initState() {
     super.initState();
     if (widget.enabled) {
-      PhysicalBarcodeScanner.instance.addListener(_handleScan);
+      PhysicalBarcodeScanner.instance.addListener(_handleScan, canReceive: _canReceive);
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
   }
 
   @override
@@ -328,7 +366,7 @@ class _PhysicalBarcodeScannerListenerState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.enabled != widget.enabled) {
       if (widget.enabled) {
-        PhysicalBarcodeScanner.instance.addListener(_handleScan);
+        PhysicalBarcodeScanner.instance.addListener(_handleScan, canReceive: _canReceive);
       } else {
         PhysicalBarcodeScanner.instance.removeListener(_handleScan);
       }

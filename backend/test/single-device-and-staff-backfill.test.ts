@@ -75,10 +75,11 @@ test('Upgrade credit is the current plan price (Silver reached by upgrade → Go
   });
   const q = await calculateUpgradeQuote(biz.id, 'gold');
   assert.equal(q.creditInInr, 1499);
-  assert.equal(q.netPayableInInr, 1500);
+  assert.equal(q.baseInInr, 1500);
+  assert.equal(q.netPayableInInr, 1770, '₹1500 + 18% GST');
   const down = await calculateUpgradeQuote(biz.id, 'starter');
   assert.equal(down.creditInInr, 0, 'lower plan: allowed, full price, no credit');
-  assert.equal(down.netPayableInInr, 579);
+  assert.equal(down.netPayableInInr, 942.82, 'new Starter ₹799 + 18% GST');
 });
 
 test('Existing staff (added before staff sign-in) get sign-in records from the sync history', async () => {

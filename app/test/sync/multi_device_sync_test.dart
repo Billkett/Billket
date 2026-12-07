@@ -94,7 +94,7 @@ void main() {
   }
 
   Future<int> sell(Phone phone, {required String number, required int? customerId, required String customerName,
-      required int productId, required double qty, int price = 10000, int amountPaid = 0}) async {
+      required int productId, required double qty, int price = 10000, int amountPaid = 0, String? requestUid}) async {
     phone.activate();
     final quote = BillingEngine.calculateQuote(
       lines: [LineCalcInput(quantity: qty, price: price, gstRate: 0)],
@@ -106,6 +106,7 @@ void main() {
     );
     return repo.finalizeSale(
       businessId: phone.businessId,
+      requestUid: requestUid,
       number: number,
       customerId: customerId,
       customerName: customerName,
@@ -442,7 +443,7 @@ void main() {
     expect(await stockOf(phoneB, 'Oil 1L'), 11.0);
   });
 
-  test('a purchase order received on phone A adds the same stock and price on phone B; edit and delete follow', () async {
+  test('a purchase order adds no stock on any phone until it is converted to a purchase bill, then once everywhere', () async {
     final s = await seedPhones();
     phoneA.activate();
     final poId = await repo.finalizePurchaseOrder(PurchaseOrder(
@@ -453,9 +454,9 @@ void main() {
     Future<num?> price(Phone p) async =>
         (await p.db.query('products', where: 'name = ?', whereArgs: ['Rice 5kg'])).single['purchase_price'] as num?;
     for (final p in [phoneA, phoneB]) {
-      expect(await stockOf(p, 'Rice 5kg'), 60.0, reason: p.name);
-      expect(await price(p), 9000, reason: p.name);
+      expect(await stockOf(p, 'Rice 5kg'), 50.0, reason: '${p.name}: ordered, not arrived');
     }
+    expect((await phoneB.db.query('purchase_orders')).length, 1);
 
     phoneA.activate();
     await repo.updatePurchaseOrder(PurchaseOrder(
@@ -463,15 +464,277 @@ void main() {
       lines: [InvoiceLine(productId: s.rice, name: 'Rice 5kg', quantity: 4, price: 9000, taxable: 36000)],
     ));
     await deliver(phoneB, await phoneA.takeOutgoing());
-    expect(await stockOf(phoneA, 'Rice 5kg'), 54.0);
-    expect(await stockOf(phoneB, 'Rice 5kg'), 54.0);
-
-    phoneA.activate();
-    await repo.deletePurchaseOrder(phoneA.businessId, poId);
-    await deliver(phoneB, await phoneA.takeOutgoing());
     expect(await stockOf(phoneA, 'Rice 5kg'), 50.0);
     expect(await stockOf(phoneB, 'Rice 5kg'), 50.0);
-    expect((await phoneB.db.query('purchase_orders')).length, 0);
+
+    phoneA.activate();
+    await repo.convertPurchaseOrderToPurchase(poId);
+    final changes = await phoneA.takeOutgoing();
+    final bill = changes.firstWhere((c) => c['entity'] == 'purchase');
+    final payload = (bill['payload'] is String ? jsonDecode(bill['payload'] as String) : bill['payload']) as Map;
+    expect(payload['isConvertedFromPO'], isTrue, reason: 'older app versions read this and do not add stock twice');
+    expect(payload['poStockAlreadyAdded'], isFalse);
+    await deliver(phoneB, changes);
+    await deliver(phoneB, changes);
+    for (final p in [phoneA, phoneB]) {
+      expect(await stockOf(p, 'Rice 5kg'), 54.0, reason: '${p.name}: goods arrived, added once');
+      expect(await price(p), 9000, reason: p.name);
+    }
+  });
+
+  test('an order from an older app version (stock added on save) gives the same stock on a new phone, once', () async {
+    final s = await seedPhones();
+    // Strip the marks a new version adds, so the changes look like an old app's.
+    List<Map<String, dynamic>> asOldApp(List<Map<String, dynamic>> changes) => changes.map((c) {
+          final m = Map<String, dynamic>.from(jsonDecode(c['payload'] as String) as Map)
+            ..remove('stockOnConvert')
+            ..remove('poStockAlreadyAdded');
+          return {...c, 'payload': jsonEncode(m)};
+        }).toList();
+
+    phoneA.activate();
+    final poId = await repo.finalizePurchaseOrder(PurchaseOrder(
+      businessId: phoneA.businessId, number: 'PO-OLD', supplierName: 'Wholesaler', date: '2026-12-02', total: 90000,
+      lines: [InvoiceLine(productId: s.rice, name: 'Rice 5kg', quantity: 10, price: 9000, taxable: 90000)],
+    ));
+    final orderChanges = asOldApp(await phoneA.takeOutgoing());
+    await deliver(phoneB, orderChanges);
+    await deliver(phoneB, orderChanges);
+    expect(await stockOf(phoneB, 'Rice 5kg'), 60.0, reason: 'the old app added the stock with the order');
+
+    phoneA.activate();
+    await repo.convertPurchaseOrderToPurchase(poId);
+    final billChanges = asOldApp(await phoneA.takeOutgoing());
+    await deliver(phoneB, billChanges);
+    await deliver(phoneB, billChanges);
+    expect(await stockOf(phoneB, 'Rice 5kg'), 60.0, reason: 'the old app\'s bill does not add it again');
+  });
+
+  group('cancelling a paid bill never makes the money disappear', () {
+    Future<int> money(Phone p) async {
+      final r = await p.db.rawQuery(
+          "SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE account IN ('cash', 'bank')");
+      return (r.single['s'] as num).toInt();
+    }
+
+    Future<int> paidBill(Phone p, int customerId) async {
+      final s = await sell(p, number: 'INV-0001', customerId: customerId, customerName: 'Beta Stores',
+          productId: (await p.db.query('products', where: 'name = ?', whereArgs: ['Rice 5kg'])).single['id'] as int,
+          qty: 2, price: 100000, amountPaid: 100000); // bill ₹2000 (2 x ₹1000), customer paid ₹1000
+      return s;
+    }
+
+    test('default: the ₹1000 stays in cash/bank as the customer\'s advance, on both phones', () async {
+      final s = await seedPhones();
+      final inv = await paidBill(phoneA, s.beta);
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      expect(await money(phoneA), 100000);
+      expect(await balanceOf(phoneA, 'customers', 'Beta Stores'), 100000, reason: 'still owes ₹1000');
+
+      phoneA.activate();
+      await repo.cancelInvoice(phoneA.businessId, inv, reason: 'customer changed mind');
+      final changes = await phoneA.takeOutgoing();
+      await deliver(phoneB, changes);
+      await deliver(phoneB, changes);
+      for (final p in [phoneA, phoneB]) {
+        expect(await money(p), 100000, reason: '${p.name}: the ₹1000 is still in cash/bank');
+        expect(await balanceOf(p, 'customers', 'Beta Stores'), -100000, reason: '${p.name}: ₹1000 advance');
+        expect((await p.db.query('payments', where: "type = 'in'")).length, 1, reason: p.name);
+        expect(await stockOf(p, 'Rice 5kg'), 50.0, reason: '${p.name}: stock back');
+      }
+      phoneA.activate();
+      final toCollect = await repo.receivablesSummary(phoneA.businessId);
+      expect(toCollect.items.where((i) => i.pendingInvoices.isNotEmpty), isEmpty,
+          reason: 'a cancelled bill is never listed as owed');
+    });
+
+    test('refund: the ₹1000 goes back out, customer owes nothing, same on both phones', () async {
+      final s = await seedPhones();
+      final inv = await paidBill(phoneA, s.beta);
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      phoneA.activate();
+      await repo.cancelInvoice(phoneA.businessId, inv, paidMoney: 'refund', refundMode: 'Cash');
+      final changes = await phoneA.takeOutgoing();
+      await deliver(phoneB, changes);
+      await deliver(phoneB, changes);
+      for (final p in [phoneA, phoneB]) {
+        expect(await money(p), 0, reason: '${p.name}: paid in ₹1000, refunded ₹1000');
+        expect(await balanceOf(p, 'customers', 'Beta Stores'), 0, reason: p.name);
+        expect((await p.db.query('payments', where: "reference = 'cancel_refund'")).length, 1, reason: p.name);
+      }
+    });
+
+    test('a cancellation sent by an older app version is applied the old way, so phones agree', () async {
+      final s = await seedPhones();
+      final inv = await paidBill(phoneA, s.beta);
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      phoneA.activate();
+      await repo.cancelInvoice(phoneA.businessId, inv, paidMoney: 'legacyRemove');
+      final changes = (await phoneA.takeOutgoing()).map((c) {
+        final m = Map<String, dynamic>.from(jsonDecode(c['payload'] as String) as Map)
+          ..remove('paidMoneyOnCancel')
+          ..remove('refundMode')
+          ..remove('paidOnCancel');
+        return {...c, 'payload': jsonEncode(m)};
+      }).toList();
+      await deliver(phoneB, changes);
+      expect(await money(phoneB), await money(phoneA));
+      expect(await balanceOf(phoneB, 'customers', 'Beta Stores'), await balanceOf(phoneA, 'customers', 'Beta Stores'));
+    });
+
+    test('a phone that first sees the bill already cancelled still keeps the advance', () async {
+      final s = await seedPhones();
+      final inv = await paidBill(phoneA, s.beta);
+      phoneA.activate();
+      await repo.cancelInvoice(phoneA.businessId, inv);
+      final all = await phoneA.takeOutgoing();
+      // Only the latest state of the bill arrives (e.g. phone B was offline).
+      final latest = all.lastWhere((c) => c['entity'] == 'invoice');
+      await deliver(phoneB, [...all.where((c) => c['entity'] != 'invoice'), latest]);
+      expect(await money(phoneB), 100000);
+      expect(await balanceOf(phoneB, 'customers', 'Beta Stores'), -100000);
+    });
+  });
+
+  group('purchase bills and payments are cancelled, never deleted', () {
+    Future<int> money(Phone p) async {
+      final r = await p.db.rawQuery(
+          "SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE account IN ('cash', 'bank')");
+      return (r.single['s'] as num).toInt();
+    }
+
+    test('cancelling a purchase bill keeps it on record on both phones; stock and GST input go back', () async {
+      final s = await seedPhones();
+      phoneA.activate();
+      final supId = await repo.upsertSupplier(Supplier(name: 'Agro Supplies', phone: '9333333333'));
+      final purId = await repo.createPurchase(
+        businessId: phoneA.businessId, supplierId: supId, supplierName: 'Agro Supplies', date: '2026-12-02',
+        items: [(s.rice, 'Rice 5kg', 10, 9000, 5)], amountPaid: 0, purchaseNumber: 'PUR-0001');
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      expect(await stockOf(phoneB, 'Rice 5kg'), 60.0);
+
+      phoneA.activate();
+      await repo.cancelPurchase(phoneA.businessId, purId, reason: 'wrong supplier');
+      final changes = await phoneA.takeOutgoing();
+      await deliver(phoneB, changes);
+      await deliver(phoneB, changes);
+      for (final p in [phoneA, phoneB]) {
+        p.activate();
+        expect(await stockOf(p, 'Rice 5kg'), 50.0, reason: '${p.name}: stock taken back out');
+        final rows = await p.db.query('expenses', where: "category = 'Purchase'");
+        expect(rows.length, 1, reason: '${p.name}: the bill is kept');
+        expect(rows.single['cancelled_at'], isNotNull, reason: p.name);
+        expect(rows.single['cancel_reason'], 'wrong supplier', reason: p.name);
+        expect(await p.db.query('purchase_items'), isNotEmpty, reason: '${p.name}: items kept');
+        expect(await balanceOf(p, 'suppliers', 'Agro Supplies'), 0, reason: '${p.name}: nothing owed');
+        expect(await repo.getGstr2bData(p.businessId), isEmpty, reason: '${p.name}: no GST input claimed');
+        final bill = await repo.purchase(p.businessId, rows.single['id'] as int);
+        expect(bill!.isCancelled, isTrue);
+      }
+      phoneA.activate();
+      await expectLater(repo.cancelPurchase(phoneA.businessId, purId), throwsStateError);
+    });
+
+    test('cancelling a payment keeps it on record; cash and the bill go back, on both phones', () async {
+      final s = await seedPhones();
+      final invId = await sell(phoneA, number: 'INV-0001', customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 5);
+      phoneA.activate();
+      final payId = await repo.recordPayment(
+        businessId: phoneA.businessId, partyType: 'customer', amount: 20000, date: '2026-12-01',
+        mode: 'Cash', invoiceIds: [invId], partyId: s.beta, partyName: 'Beta Stores');
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      expect(await money(phoneB), 20000);
+
+      phoneA.activate();
+      await repo.cancelPayment(phoneA.businessId, payId, reason: 'entered twice');
+      final changes = await phoneA.takeOutgoing();
+      await deliver(phoneB, changes);
+      await deliver(phoneB, changes);
+      for (final p in [phoneA, phoneB]) {
+        expect(await money(p), 0, reason: '${p.name}: removed from cash');
+        expect((await invoiceByNumber(p, 'INV-0001'))['amount_paid'], 0, reason: p.name);
+        final pay = await p.db.query('payments', where: "reference = 'receipt'");
+        expect(pay.length, 1, reason: '${p.name}: the payment is kept');
+        expect(pay.single['cancel_reason'], 'entered twice', reason: p.name);
+        p.activate();
+        expect(await repo.payments(p.businessId), isEmpty, reason: '${p.name}: not in exports/totals');
+        final tx = await repo.recentTransactions(p.businessId);
+        expect(tx.where((t) => t.type == TransactionType.paymentIn).single.status, 'Cancelled', reason: p.name);
+      }
+    });
+
+    test('an older phone\'s plain delete is still applied as a delete', () async {
+      final s = await seedPhones();
+      final invId = await sell(phoneA, number: 'INV-0001', customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 5);
+      phoneA.activate();
+      final payId = await repo.recordPayment(
+        businessId: phoneA.businessId, partyType: 'customer', amount: 20000, date: '2026-12-01',
+        invoiceIds: [invId], partyId: s.beta, partyName: 'Beta Stores');
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      phoneA.activate();
+      await repo.deletePayment(phoneA.businessId, payId);
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      expect(await phoneB.db.query('payments', where: "reference = 'receipt'"), isEmpty);
+    });
+  });
+
+  group('each phone bills in its own series: numbers never clash or change', () {
+    Future<String> nextNumber(Phone p) async {
+      p.activate();
+      return repo.nextInvoiceNumber(p.businessId, 'INV');
+    }
+
+    test('two phones billing offline at the same time keep every number as issued', () async {
+      final s = await seedPhones();
+      phoneA.activate();
+      await repo.setInvoiceSeriesCode(phoneA.businessId, ''); // first phone: plain series
+      phoneB.activate();
+      await repo.setInvoiceSeriesCode(phoneB.businessId, 'B');
+
+      // Both offline: each issues two bills.
+      final a1 = await nextNumber(phoneA);
+      await sell(phoneA, number: a1, customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 1);
+      final a2 = await nextNumber(phoneA);
+      await sell(phoneA, number: a2, customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 1);
+      final riceB = (await phoneB.db.query('products', where: 'name = ?', whereArgs: ['Rice 5kg']));
+      final b1 = await nextNumber(phoneB);
+      expect(b1, 'INV-B-0001');
+      expect([a1, a2], ['INV-0001', 'INV-0002']);
+
+      // Back online: they exchange bills.
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      await deliver(phoneA, await phoneB.takeOutgoing());
+
+      for (final p in [phoneA, phoneB]) {
+        final numbers = (await p.db.query('invoices', columns: ['number'])).map((r) => r['number']).toSet();
+        expect(numbers.containsAll([a1, a2]), isTrue, reason: '${p.name}: $numbers');
+        expect((await p.db.query('audit_log', where: "action = 'renumber_duplicate'")), isEmpty,
+            reason: '${p.name}: no bill was renumbered');
+      }
+      // Each phone continues its own series, ignoring the other's bills.
+      expect(await nextNumber(phoneA), 'INV-0003');
+      expect(await nextNumber(phoneB), 'INV-B-0001');
+      expect(riceB, isNotEmpty);
+    });
+
+    test('a phone with no series yet (before the server answers) uses the plain series as before', () async {
+      await seedPhones();
+      phoneA.activate();
+      expect(await repo.invoiceSeriesCode(phoneA.businessId), isNull);
+      expect(await nextNumber(phoneA), 'INV-0001');
+    });
+
+    test('series B ignores plain-series bills and vice versa', () async {
+      final s = await seedPhones();
+      phoneA.activate();
+      await repo.setInvoiceSeriesCode(phoneA.businessId, 'C');
+      for (final n in ['INV-0007', 'INV-C-0003']) {
+        await sell(phoneA, number: n, customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 1);
+      }
+      expect(await nextNumber(phoneA), 'INV-C-0004');
+      await repo.setInvoiceSeriesCode(phoneA.businessId, '');
+      expect(await nextNumber(phoneA), 'INV-0008');
+    });
   });
 
   test('a cheque cleared on phone A lowers To Collect on phone B too, once', () async {
@@ -874,6 +1137,120 @@ void main() {
       expect(e.entity, 'payment');
       await repo.restoreFromRecycleBin(phoneA.businessId, e);
       expect((await invoiceByNumber(phoneA, 'INV-0009'))['amount_paid'], 4000);
+    });
+  });
+
+  group('crash safety: bills always reach the cloud', () {
+    Future<int> rice(Phone p) async {
+      p.activate();
+      return repo.upsertProduct(Product(name: 'Rice 5kg', salePrice: 10000, stock: 50), businessIdOverride: p.businessId);
+    }
+
+    test('a bill and its sync entry are saved together', () async {
+      final pid = await rice(phoneA);
+      await phoneA.takeOutgoing();
+      final id = await sell(phoneA, number: 'INV-C1', customerId: null, customerName: 'Walk-in', productId: pid, qty: 2);
+      final uid = (await phoneA.db.query('invoices', where: 'id = ?', whereArgs: [id])).single['uid'];
+      final out = await phoneA.takeOutgoing();
+      final inv = out.where((c) => c['entity'] == 'invoice').toList();
+      expect(inv.length, 1);
+      expect(inv.single['entityId'], uid);
+      expect((jsonDecode(inv.single['payload'] as String)['items'] as List).length, 1);
+    });
+
+    test('if the sync entry cannot be written, the bill is still saved and is sent later', () async {
+      final pid = await rice(phoneA);
+      await phoneA.takeOutgoing();
+      // Simulate the outbox failing (e.g. storage error) during the sale.
+      await phoneA.db.execute(
+          "CREATE TRIGGER fail_outbox BEFORE INSERT ON sync_queue BEGIN SELECT RAISE(ABORT, 'disk error'); END");
+      final id = await sell(phoneA, number: 'INV-C2', customerId: null, customerName: 'Walk-in', productId: pid, qty: 1);
+      await phoneA.db.execute('DROP TRIGGER fail_outbox');
+      final row = (await phoneA.db.query('invoices', where: 'id = ?', whereArgs: [id])).single;
+      expect(row['number'], 'INV-C2', reason: 'the sale itself is never lost');
+      expect(await phoneA.takeOutgoing(), isEmpty);
+
+      phoneA.activate();
+      expect(await repo.repairUnsentRecords(phoneA.businessId), 1);
+      final out = await phoneA.takeOutgoing();
+      expect(out.single['entity'], 'invoice');
+      expect(out.single['op'], 'create');
+      await deliver(phoneB, out);
+      expect((await invoiceByNumber(phoneB, 'INV-C2'))['number'], 'INV-C2', reason: 'reaches the other phone');
+
+      phoneA.activate();
+      expect(await repo.repairUnsentRecords(phoneA.businessId), 0, reason: 'only once');
+    });
+
+    test('a bill left without a sync entry by an old version is found and sent; bills from other phones are not sent back', () async {
+      final pid = await rice(phoneA);
+      await deliver(phoneB, await phoneA.takeOutgoing());
+      await sell(phoneB, number: 'INV-FROM-B', customerId: null, customerName: 'Walk-in', productId: pid, qty: 1);
+      await deliver(phoneA, await phoneB.takeOutgoing());
+
+      // Old app: bill saved, then the app crashed before the sync entry.
+      phoneA.activate();
+      final orphan = await phoneA.db.insert('invoices', {
+        'business_id': phoneA.businessId, 'number': 'INV-ORPHAN', 'customer_name': 'Walk-in',
+        'date': '2026-12-01', 'total': 5000, 'amount_paid': 5000, 'status': 'paid',
+      });
+      await phoneA.db.insert('invoice_items', {'invoice_id': orphan, 'name': 'Rice 5kg', 'quantity': 1, 'price': 5000});
+
+      expect(await repo.repairUnsentRecords(phoneA.businessId), 1);
+      final out = await phoneA.takeOutgoing();
+      final numbers = out.map((c) => (jsonDecode(c['payload'] as String) as Map)['number']).toList();
+      expect(numbers, ['INV-ORPHAN']);
+      expect((jsonDecode(out.single['payload'] as String)['items'] as List).length, 1);
+    });
+
+    test('payments, purchases and returns are also saved with their sync entry', () async {
+      final pid = await rice(phoneA);
+      phoneA.activate();
+      final cust = await repo.upsertCustomer(Customer(name: 'Ravi'), businessIdOverride: phoneA.businessId);
+      await phoneA.takeOutgoing();
+      final inv = await sell(phoneA, number: 'INV-C3', customerId: cust, customerName: 'Ravi', productId: pid, qty: 1);
+      await repo.recordPayment(businessId: phoneA.businessId, partyType: 'customer', partyId: cust, partyName: 'Ravi',
+          amount: 5000, date: '2026-12-01', invoiceIds: [inv]);
+      final out = await phoneA.takeOutgoing();
+      expect(out.map((c) => c['entity']).toSet(), containsAll(['invoice', 'payment']));
+      for (final c in out) {
+        expect((jsonDecode(c['payload'] as String) as Map)['uid'], isNotNull);
+      }
+    });
+  });
+
+  group('stable ids: saving twice never makes a duplicate', () {
+    test('the same bill form saved twice (double tap / retry) gives one bill, one sync entry, stock taken once', () async {
+      phoneA.activate();
+      final pid = await repo.upsertProduct(Product(name: 'Sugar 1kg', salePrice: 5000, stock: 20), businessIdOverride: phoneA.businessId);
+      await phoneA.takeOutgoing();
+      final formId = Repository.newSyncUid();
+      final a = await sell(phoneA, number: 'INV-D1', customerId: null, customerName: 'Walk-in', productId: pid, qty: 2, requestUid: formId);
+      final b = await sell(phoneA, number: 'INV-D1', customerId: null, customerName: 'Walk-in', productId: pid, qty: 2, requestUid: formId);
+      expect(b, a);
+      expect((await phoneA.db.query('invoices', where: 'business_id = ?', whereArgs: [phoneA.businessId])).length, 1);
+      final out = await phoneA.takeOutgoing();
+      expect(out.where((c) => c['entity'] == 'invoice').length, 1);
+      expect(out.where((c) => c['entity'] == 'invoice').single['entityId'], formId, reason: 'the bill keeps the form id for life');
+      final stock = (await phoneA.db.query('products', where: 'id = ?', whereArgs: [pid])).single['stock'];
+      expect((stock as num).toDouble(), 18);
+
+      // A new form (new id) is a genuinely new bill.
+      await sell(phoneA, number: 'INV-D2', customerId: null, customerName: 'Walk-in', productId: pid, qty: 1, requestUid: Repository.newSyncUid());
+      expect((await phoneA.db.query('invoices', where: 'business_id = ?', whereArgs: [phoneA.businessId])).length, 2);
+    });
+
+    test('the same payment saved twice is recorded once', () async {
+      phoneA.activate();
+      final cust = await repo.upsertCustomer(Customer(name: 'Asha'), businessIdOverride: phoneA.businessId);
+      await phoneA.takeOutgoing();
+      final formId = Repository.newSyncUid();
+      Future<int> pay() => repo.recordPayment(businessId: phoneA.businessId, partyType: 'customer', partyId: cust,
+          partyName: 'Asha', amount: 3000, date: '2026-12-07', requestUid: formId);
+      final results = await Future.wait([pay(), pay()]); // two taps at once
+      expect(results[0], results[1]);
+      expect((await phoneA.db.query('payments', where: 'business_id = ? AND amount = 3000', whereArgs: [phoneA.businessId])).length, 1);
+      expect((await phoneA.takeOutgoing()).where((c) => c['entity'] == 'payment').length, 1);
     });
   });
 }

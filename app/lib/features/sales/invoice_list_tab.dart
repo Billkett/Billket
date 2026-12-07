@@ -19,6 +19,7 @@ import '../purchases/purchase_detail_screen.dart';
 import '../purchases/purchase_order_detail_screen.dart';
 import '../returns/note_detail_screen.dart';
 import '../../core/subscription_service.dart';
+import '../../core/staff_permissions.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
 import '../compliance/ewaybill_sheet.dart';
 import '../compliance/einvoice_details_sheet.dart';
@@ -116,6 +117,48 @@ class _TransactionListTabState extends State<TransactionListTab> {
 
       return matchType && matchQuery;
     }).toList();
+  }
+
+  /// Payments are cancelled, never deleted: the record stays with its reason
+  /// and its effect on cash / bank, the party and the bill is reversed.
+  Future<void> _cancelPayment(TransactionRecord tx) async {
+    final reasonCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Cancel payment of ${formatPaise(tx.amount)}?'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text(
+            'The payment stays on record, marked Cancelled. It is removed from cash/bank, '
+            'the party\'s balance and the bill it paid.',
+            style: TextStyle(fontSize: 12.5, height: 1.35, color: StitchColors.textSecondary),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: reasonCtrl,
+            decoration: const InputDecoration(labelText: 'Reason (optional)', hintText: 'e.g. Entered twice, cheque bounced'),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: StitchColors.error),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Cancel payment'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final bizId = context.read<Session>().businessId!;
+      await Repository.instance.cancelPayment(bizId, tx.id, reason: reasonCtrl.text.trim());
+      if (!mounted) return;
+      showAppMessage(context, 'Payment cancelled ✓ (kept on record)');
+      _load();
+    } catch (e) {
+      if (mounted) showAppMessage(context, 'Cancel failed: $e', error: true);
+    }
   }
 
   void _showDetails(TransactionRecord tx) {
@@ -262,6 +305,23 @@ class _TransactionListTabState extends State<TransactionListTab> {
                 ),
               ),
               const SizedBox(height: 20),
+              if ((tx.type == TransactionType.paymentIn || tx.type == TransactionType.paymentOut) &&
+                  tx.status != 'Cancelled' &&
+                  context.read<Session>().has(StaffPermission.salesDelete)) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(foregroundColor: StitchColors.error),
+                    icon: const Icon(Icons.block_rounded, size: 18),
+                    label: const Text('Cancel payment'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _cancelPayment(tx);
+                    },
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               if (tx.type == TransactionType.sale && tx.refId != null) ...[
                 Row(
                   children: [

@@ -179,6 +179,7 @@ class _AppGateState extends State<AppGate> {
               await session.completeOnboarding(existingBiz.id!);
             }
             await session.setCloudBusinessId(dto.id);
+            if (existingBiz.id != null) await Repository.instance.linkCloudBusiness(existingBiz.id!, dto.id);
           } else if (normalized.isNotEmpty) {
             final created = Business(
               name: dto.name,
@@ -206,6 +207,7 @@ class _AppGateState extends State<AppGate> {
               await session.completeOnboarding(businessId);
             }
             await session.setCloudBusinessId(dto.id);
+            await Repository.instance.linkCloudBusiness(businessId, dto.id);
             existing.add(created);
           }
         }

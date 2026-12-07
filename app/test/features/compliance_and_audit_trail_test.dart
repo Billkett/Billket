@@ -132,10 +132,15 @@ void main() {
           whereArgs: [bizId, 'invoice', invId]);
       expect(ledgerRows.isEmpty, isTrue);
 
-      // Verify linked payment was voided
+      // The ₹1000 paid is never lost: the payment stays (cash/bank unchanged)
+      // and becomes the customer's advance.
       final paymentRows = await db.query('payments',
           where: 'business_id = ? AND invoice_id = ?', whereArgs: [bizId, invId]);
-      expect(paymentRows.isEmpty, isTrue);
+      expect(paymentRows.length, 1);
+      expect(paymentRows.single['notes'], contains('kept as advance'));
+      final paymentLedger = await db.query('ledger',
+          where: "business_id = ? AND ref_type = 'payment' AND ref_id = ?", whereArgs: [bizId, paymentRows.single['id']]);
+      expect(paymentLedger, isNotEmpty);
 
       // 6. Verify MCA Audit Trail entry was written
       final auditEntries = await repo.auditLog(bizId, entity: 'invoice', action: 'cancel');

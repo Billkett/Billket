@@ -159,6 +159,7 @@ class _BusinessSetupScreenState extends State<BusinessSetupScreen> {
         taxRegistered: taxRegistered,
       );
 
+      String? createdCloudId;
       if (session.token != null && session.token!.isNotEmpty) {
         final client = ApiClient()..setToken(session.token!);
         try {
@@ -177,6 +178,7 @@ class _BusinessSetupScreenState extends State<BusinessSetupScreen> {
             invoicePrefix: business.invoicePrefix,
           ).timeout(const Duration(seconds: 4));
           await session.setCloudBusinessId(cloudBiz.id);
+          createdCloudId = cloudBiz.id;
         } catch (_) {
           if (kDebugMode) {
             debugPrint('Backend business creation unavailable; local flow continues.');
@@ -185,6 +187,7 @@ class _BusinessSetupScreenState extends State<BusinessSetupScreen> {
       }
 
       final businessId = await Repository.instance.createBusiness(business);
+      if (createdCloudId != null) await Repository.instance.linkCloudBusiness(businessId, createdCloudId);
 
       if (loadSample) {
         try {

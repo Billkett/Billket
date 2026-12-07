@@ -11,6 +11,8 @@ import '../../theme/stitch_theme.dart';
 import '../../utils/pdf_invoice.dart';
 import '../../utils/widgets.dart';
 import 'purchase_order_builder_screen.dart';
+import '../inventory/restock_price_update_sheet.dart';
+import '../../core/restock_notification_service.dart';
 
 class PurchaseOrderDetailScreen extends StatefulWidget {
   const PurchaseOrderDetailScreen({super.key, required this.orderId, this.autoPreview = false});
@@ -128,6 +130,38 @@ class _PurchaseOrderDetailScreenState extends State<PurchaseOrderDetailScreen> {
       await repo.convertPurchaseOrderToPurchase(po.id!);
       if (!mounted) return;
       showAppMessage(context, 'Purchase Order converted to Purchase successfully ✓ (Inventory updated)');
+      // The goods have arrived: this is when the restock alert and the
+      // price check belong (not when the order was placed).
+      final bizId = po.businessId ?? context.read<Session>().businessId;
+      if (bizId != null) {
+        final byId = {for (final p in await repo.products(bizId, includeInactive: true)) p.id: p};
+        final reviewItems = <RestockReviewItem>[];
+        for (final l in po.lines) {
+          final prod = byId[l.productId];
+          if (prod?.id == null) continue;
+          reviewItems.add(RestockReviewItem(
+            productId: prod!.id!,
+            productName: prod.name,
+            restockedQty: l.quantity,
+            unit: prod.unit,
+            oldPurchasePrice: prod.purchasePrice,
+            newPurchasePrice: l.price,
+            currentSalePrice: prod.salePrice,
+            hasBatch: prod.hasBatch,
+            currentExpiryDate: prod.expiryDate,
+            sourceRef: po.number,
+            date: todayIso(),
+          ));
+        }
+        if (reviewItems.isNotEmpty) {
+          await RestockNotificationService.instance
+              .recordRestock(businessId: bizId, sourceRef: po.number, items: reviewItems);
+          if (mounted) {
+            await RestockPriceUpdateSheet.show(context, businessId: bizId, items: reviewItems, sourceRef: po.number);
+          }
+        }
+      }
+      if (!mounted) return;
       await _load();
     } catch (e) {
       if (mounted && showIfQuotaError(context, e)) { return; }

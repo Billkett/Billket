@@ -437,9 +437,15 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     }
 
     final reasonCtrl = TextEditingController();
+    final paid = inv.amountPaid;
+    final hasCustomer = (inv.customerId ?? 0) != 0;
+    // Money already paid is never lost: kept as the customer's advance, or
+    // refunded. A walk-in sale has no customer to hold an advance.
+    var paidMoney = hasCustomer ? 'advance' : 'refund';
+    var refundMode = 'Cash';
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
@@ -456,7 +462,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
               'Under Ministry of Corporate Affairs (MCA) compliance rules:\n\n'
               '• Invoice will be permanently marked Cancelled\n'
               '• Deducted inventory stock will be restored\n'
-              '• Ledger debits and credits will be voided\n'
+              '• The bill amount is removed from the customer\'s balance\n'
               '• An immutable entry will be logged into MCA Audit Trail\n\n'
               'This action cannot be undone.',
               style: TextStyle(fontSize: 12.5, height: 1.35, color: StitchColors.textSecondary),
@@ -471,6 +477,39 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
               ),
               maxLines: 2,
             ),
+            if (paid > 0) ...[
+              const SizedBox(height: 14),
+              Text('${formatPaise(paid)} was paid on this bill. What should happen to it?',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+              if (hasCustomer)
+                RadioListTile<String>(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: 'advance',
+                  groupValue: paidMoney,
+                  onChanged: (v) => setDialog(() => paidMoney = v!),
+                  title: const Text('Keep as customer advance'),
+                  subtitle: const Text('Stays in cash/bank; used against their next bills'),
+                ),
+              RadioListTile<String>(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: 'refund',
+                groupValue: paidMoney,
+                onChanged: (v) => setDialog(() => paidMoney = v!),
+                title: const Text('Refund to customer'),
+                subtitle: const Text('Records a refund paid out of cash/bank'),
+              ),
+              if (paidMoney == 'refund')
+                Wrap(spacing: 8, children: [
+                  for (final m in const ['Cash', 'Bank'])
+                    ChoiceChip(
+                      label: Text('Refund by $m'),
+                      selected: refundMode == m,
+                      onSelected: (_) => setDialog(() => refundMode = m),
+                    ),
+                ]),
+            ],
           ],
         ),
         actions: [
@@ -484,7 +523,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
             child: const Text('Confirm Cancellation'),
           ),
         ],
-      ),
+      )),
     );
 
     if (confirmed == true && mounted) {
@@ -494,9 +533,16 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
           biz.id!,
           inv.id!,
           reason: reasonCtrl.text.trim(),
+          paidMoney: paidMoney,
+          refundMode: refundMode,
         );
         if (mounted) {
-          showAppMessage(context, 'Invoice ${inv.number} cancelled & MCA audit trail updated.');
+          final moneyNote = paid <= 0
+              ? ''
+              : paidMoney == 'refund'
+                  ? ' ${formatPaise(paid)} refunded by $refundMode.'
+                  : ' ${formatPaise(paid)} kept as customer advance.';
+          showAppMessage(context, 'Invoice ${inv.number} cancelled.$moneyNote');
           _load();
         }
       } catch (e) {

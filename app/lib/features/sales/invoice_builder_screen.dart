@@ -1,4 +1,5 @@
 import '../subscription/plan_gate.dart';
+import '../../core/barcode_match.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -78,6 +79,10 @@ String? productExpiryWarning(Product p, {DateTime? now}) {
 
 
 class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
+  /// Stable id for this save: tapping Save twice, or retrying after an
+  /// error, can never create a second record.
+  String _saveUid = Repository.newSyncUid();
+
   List<_LineEdit> lines = [];
   List<InvoiceCharge> charges = [];
   Business? business;
@@ -1006,16 +1011,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
     if (!mounted) return;
 
     final allProds = products ?? await Repository.instance.products(bizId);
-    Product? found;
-    final lower = clean.toLowerCase();
-    for (final p in allProds) {
-      if ((p.barcode?.trim().toLowerCase() == lower) ||
-          (p.sku?.trim().toLowerCase() == lower) ||
-          (p.itemCode?.trim().toLowerCase() == lower)) {
-        found = p;
-        break;
-      }
-    }
+    final Product? found = BarcodeMatch.find(allProds, clean);
 
     if (!mounted) return;
 
@@ -1805,7 +1801,9 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
           ewayBillNumber: ewayBillNoController.text.trim().isEmpty ? null : ewayBillNoController.text.trim(),
           lrRrNumber: lrRrNoController.text.trim().isEmpty ? null : lrRrNoController.text.trim(),
           reverseCharge: reverseCharge,
+          requestUid: _saveUid,
         );
+        _saveUid = Repository.newSyncUid(); // next save is a new record
 
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove(_draftKey(businessId));

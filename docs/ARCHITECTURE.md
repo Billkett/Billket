@@ -59,7 +59,7 @@ Outside services: Razorpay (subscriptions), 2Factor (SMS OTP), Sandbox.co.in
 - Multi-device sync (Silver and above) through a sync queue with global record ids
 - Cloud backup and restore; 12-hour recycle bin for deleted bills, parties, staff, payments and purchases
 
-**Plans** (per year): Free ₹0 · Starter ₹579 · Silver ₹1,499 · Gold ₹2,999 · Business Pro ₹4,999.
+**Plans** (per year, before GST): Free ₹0 · Starter ₹799 · Silver ₹1,699 · Gold ₹2,999 · Business Pro ₹4,999. 18% GST is added to every subscription payment (e.g. Starter ₹799 + ₹143.82 = ₹942.82). Subscribers who bought before Dec 2026 keep their plan; an upgrade credits their plan at the price they paid (old Starter ₹579, old Silver ₹1,499). Cloud: Free none (phone only) · Starter backup & restore, one phone · Silver+ sync between phones & backup.
 Upgrades pay only the difference (Starter → Silver = ₹920). Free/Starter: one
 phone at a time; Silver and above: many phones.
 

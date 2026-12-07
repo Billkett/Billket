@@ -83,8 +83,8 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
     const gold = body.plans.find((p: any) => p.tier === 'gold');
     const businessPro = body.plans.find((p: any) => p.tier === 'business_pro');
 
-    assert.equal(starter.priceInInr, 579);
-    assert.equal(silver.priceInInr, 1499);
+    assert.equal(starter.priceInInr, 799);
+    assert.equal(silver.priceInInr, 1699);
     assert.equal(gold.priceInInr, 2999);
     assert.equal(businessPro.priceInInr, 4999);
   });
@@ -124,7 +124,7 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
     assert.equal(res.statusCode, 201);
     const body = JSON.parse(res.body);
     assert.ok(body.orderId);
-    assert.equal(body.amount, 149900); // 1,499 INR in paise
+    assert.equal(body.amount, 200482); // Silver ₹1,699 + 18% GST, in paise
     assert.equal(body.currency, 'INR');
     assert.equal(body.plan.tier, 'silver');
   });
@@ -287,7 +287,7 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
     );
   });
 
-  await t.test('Upgrade Quote: Starter -> Silver credits 579, payable is 920', async () => {
+  await t.test('Upgrade Quote: an existing ₹579 Starter -> Silver credits 579, pays 1120 + 18% GST', async () => {
     // Put business on active paid Starter plan
     const oneYearLater = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000); // 6 months remaining
     await prisma.business.update({
@@ -322,10 +322,11 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
     const quote = JSON.parse(quoteRes.body);
     assert.equal(quote.currentTier, 'starter');
     assert.equal(quote.targetTier, 'silver');
-    assert.equal(quote.targetPriceInInr, 1499);
+    assert.equal(quote.targetPriceInInr, 1699);
     assert.equal(quote.creditInInr, 579);
-    assert.equal(quote.netPayableInInr, 920); // 1,499 - 579 = 920
-    assert.equal(quote.netPayableInPaise, 92000);
+    assert.equal(quote.baseInInr, 1120); // 1,699 - 579
+    assert.equal(quote.gstInInr, 201.6);
+    assert.equal(quote.netPayableInPaise, 132160); // 1,120 + 18% GST
     assert.equal(quote.isUpgrade, true);
     assert.equal(quote.validityDays, 365);
 
@@ -340,8 +341,8 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
     const goldQuote = JSON.parse(goldQuoteRes.body);
     assert.equal(goldQuote.targetPriceInInr, 2999);
     assert.equal(goldQuote.creditInInr, 579);
-    assert.equal(goldQuote.netPayableInInr, 2420); // 2,999 - 579 = 2,420
-    assert.equal(goldQuote.netPayableInPaise, 242000);
+    assert.equal(goldQuote.baseInInr, 2420); // 2,999 - 579
+    assert.equal(goldQuote.netPayableInPaise, 285560); // + 18% GST
   });
 
   await t.test('Upgrade Quote: Silver -> Gold credits 1,499, payable is 1,500', async () => {
@@ -379,9 +380,9 @@ test('Subscription & Razorpay Engine Suite', async (t) => {
     assert.equal(quote.currentTier, 'silver');
     assert.equal(quote.targetTier, 'gold');
     assert.equal(quote.targetPriceInInr, 2999);
-    assert.equal(quote.creditInInr, 1499);
-    assert.equal(quote.netPayableInInr, 1500); // 2,999 - 1,499 = 1,500
-    assert.equal(quote.netPayableInPaise, 150000);
+    assert.equal(quote.creditInInr, 1499); // existing Silver keeps its ₹1499 credit
+    assert.equal(quote.baseInInr, 1500);
+    assert.equal(quote.netPayableInPaise, 177000); // 1,500 + 18% GST
     assert.equal(quote.isUpgrade, true);
   });
 

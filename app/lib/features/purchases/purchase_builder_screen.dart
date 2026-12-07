@@ -35,6 +35,10 @@ class PurchaseBuilderScreen extends StatefulWidget {
 }
 
 class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
+  /// Stable id for this save: tapping Save twice, or retrying after an
+  /// error, can never create a second record.
+  String _saveUid = Repository.newSyncUid();
+
   List<_PurchaseLine> lines = [];
   List<Product>? products;
   List<Supplier>? suppliers;
@@ -471,7 +475,20 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
     );
   }
 
+  bool _saveInFlight = false;
+
+  /// Ignores a second tap while a save is still running.
   void _checkout() async {
+    if (_saveInFlight) return;
+    _saveInFlight = true;
+    try {
+      await _checkoutOnce();
+    } finally {
+      _saveInFlight = false;
+    }
+  }
+
+  Future<void> _checkoutOnce() async {
     if (lines.isEmpty) {
       showAppMessage(context, 'Add at least one item', error: true);
       return;
@@ -1090,7 +1107,9 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
           paymentMode: paidAmount > 0 ? (mode ?? 'Cash') : 'Credit',
           notes: notes.text.trim().isEmpty ? null : notes.text.trim(),
           purchaseNumber: billNumber,
+          requestUid: _saveUid,
         );
+        _saveUid = Repository.newSyncUid(); // next save is a new record
 
         final reviewItems = <RestockReviewItem>[];
         for (final l in lines) {

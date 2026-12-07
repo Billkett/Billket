@@ -1367,10 +1367,17 @@ class PurchaseBill {
     this.paymentMode = 'Cash',
     this.notes,
     this.lines = const [],
+    this.cancelledAt,
+    this.cancelReason,
   });
 
   final int? id;
   final int? businessId;
+  /// Set when the bill was cancelled (kept for GST / audit, no effect on
+  /// stock, cash or the supplier's balance).
+  final String? cancelledAt;
+  final String? cancelReason;
+  bool get isCancelled => cancelledAt != null && cancelledAt!.isNotEmpty;
   String number;
   int? supplierId;
   String? supplierName;

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'api_client.dart';
 import 'subscription_service.dart';
 
@@ -71,60 +72,148 @@ class RazorpayService {
       return;
     }
 
-    try {
-      // Cryptographic verification on backend server
-      final res = await ApiClient.instance.post(
-        '/api/v1/subscription/verify-payment',
-        {
-          'businessId': _activeBusinessId ?? '',
-          'orderId': orderId,
-          'paymentId': paymentId,
-          'signature': signature,
-        },
-        token: _activeAuthToken,
-      );
+    final pending = <String, dynamic>{
+      'businessId': _activeBusinessId ?? '',
+      'orderId': orderId,
+      'paymentId': paymentId,
+      'signature': signature,
+      'tier': (_activeTier ?? SubscriptionTier.silver).name,
+      'localBusinessId': _activeLocalBusinessId,
+      'savedAt': DateTime.now().toIso8601String(),
+    };
+    // Remembered first: if the app closes or the internet drops now, the
+    // confirmation is finished on the next start (the server also checks
+    // Razorpay by itself). A payment is never applied or charged twice.
+    await _savePending(pending);
 
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        final tier = _activeTier ?? SubscriptionTier.silver;
-        final expiresAt = data['expiresAt'] != null
-            ? (DateTime.tryParse(data['expiresAt']) ??
-                DateTime.now().add(const Duration(days: 365)))
-            : DateTime.now().add(const Duration(days: 365));
-
-        await SubscriptionService.instance.setSubscription(
+    final outcome = await _confirmWithRetry(pending, _activeAuthToken);
+    final tier = _activeTier ?? SubscriptionTier.silver;
+    if (outcome == _ConfirmOutcome.activated) {
+      _pendingCompleter?.complete(
+        RazorpayCheckoutResult(
+          success: true,
+          orderId: orderId,
+          paymentId: paymentId,
+          signature: signature,
           tier: tier,
-          expiresAt: expiresAt,
-          status: 'active',
-          businessId: _activeLocalBusinessId,
-        );
-
-        _pendingCompleter?.complete(
-          RazorpayCheckoutResult(
-            success: true,
-            orderId: orderId,
-            paymentId: paymentId,
-            signature: signature,
-            tier: tier,
-            message: 'Subscription successfully upgraded to ${tier.displayName}!',
-          ),
-        );
-      } else {
-        final err = jsonDecode(res.body)['error'] ?? 'Payment verification failed.';
-        _pendingCompleter?.complete(
-          RazorpayCheckoutResult(
-            success: false,
-            message: 'Server verification rejected: $err',
-          ),
-        );
-      }
-    } catch (e) {
+          message: 'Subscription successfully upgraded to ${tier.displayName}!',
+        ),
+      );
+    } else if (outcome == _ConfirmOutcome.rejected) {
       _pendingCompleter?.complete(
         RazorpayCheckoutResult(
           success: false,
-          message: 'Network error during verification: $e',
+          message: 'Server verification rejected: $_lastRejection',
         ),
       );
+    } else {
+      _pendingCompleter?.complete(
+        RazorpayCheckoutResult(
+          success: false,
+          message: 'Payment received. We could not confirm it yet because of the internet connection. '
+              'Your ${tier.displayName} plan will be activated automatically as soon as the connection is back. '
+              'You will not be charged again.',
+        ),
+      );
+    }
+  }
+
+  static const _kPending = 'razorpay.pending_confirmations';
+  String _lastRejection = '';
+
+  Future<List<Map<String, dynamic>>> _loadPending() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kPending);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      return (jsonDecode(raw) as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _writePending(List<Map<String, dynamic>> list) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kPending, jsonEncode(list));
+  }
+
+  Future<void> _savePending(Map<String, dynamic> p) async {
+    final list = await _loadPending();
+    list.removeWhere((e) => e['paymentId'] == p['paymentId']);
+    list.add(p);
+    await _writePending(list);
+  }
+
+  Future<void> _removePending(String paymentId) async {
+    final list = await _loadPending();
+    list.removeWhere((e) => e['paymentId'] == paymentId);
+    await _writePending(list);
+  }
+
+  /// Sends the confirmation, retrying network failures and server hiccups
+  /// with growing waits (2, 4, 8, 16 s). A clear refusal is not retried.
+  Future<_ConfirmOutcome> _confirmWithRetry(Map<String, dynamic> p, String? token,
+      {int attempts = 5}) async {
+    for (var i = 0; i < attempts; i++) {
+      if (i > 0) await Future<void>.delayed(Duration(seconds: 1 << i));
+      try {
+        final res = await ApiClient.instance.post(
+          '/api/v1/subscription/verify-payment',
+          {
+            'businessId': p['businessId'] ?? '',
+            'orderId': p['orderId'],
+            'paymentId': p['paymentId'],
+            'signature': p['signature'],
+          },
+          token: token,
+        );
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body);
+          final tier = SubscriptionTier.values.firstWhere(
+            (t) => t.name == p['tier'],
+            orElse: () => SubscriptionTier.silver,
+          );
+          final expiresAt = (data is Map && data['expiresAt'] != null)
+              ? (DateTime.tryParse(data['expiresAt'].toString()) ?? DateTime.now().add(const Duration(days: 365)))
+              : DateTime.now().add(const Duration(days: 365));
+          await SubscriptionService.instance.setSubscription(
+            tier: tier,
+            expiresAt: expiresAt,
+            status: 'active',
+            businessId: p['localBusinessId'] as int?,
+          );
+          await _removePending(p['paymentId'].toString());
+          return _ConfirmOutcome.activated;
+        }
+        if (res.statusCode >= 500 || res.statusCode == 401 || res.statusCode == 408 || res.statusCode == 429) {
+          continue; // temporary: try again
+        }
+        try {
+          _lastRejection = (jsonDecode(res.body)['error'] ?? 'Payment verification failed.').toString();
+        } catch (_) {
+          _lastRejection = 'Payment verification failed.';
+        }
+        await _removePending(p['paymentId'].toString());
+        return _ConfirmOutcome.rejected;
+      } catch (_) {
+        // No internet / timeout: try again.
+      }
+    }
+    return _ConfirmOutcome.pending;
+  }
+
+  /// Finishes payment confirmations that could not be sent earlier. Called when
+  /// the app opens. Kept for 30 days; the server also activates paid orders.
+  Future<void> retryPendingConfirmations(String? token) async {
+    if (token == null || token.isEmpty) return;
+    final list = await _loadPending();
+    for (final p in list) {
+      final saved = DateTime.tryParse(p['savedAt']?.toString() ?? '');
+      if (saved != null && DateTime.now().difference(saved).inDays > 30) {
+        await _removePending(p['paymentId'].toString());
+        continue;
+      }
+      await _confirmWithRetry(p, token, attempts: 2);
     }
   }
 
@@ -299,3 +388,5 @@ class RazorpayService {
     _razorpay?.clear();
   }
 }
+
+enum _ConfirmOutcome { activated, rejected, pending }

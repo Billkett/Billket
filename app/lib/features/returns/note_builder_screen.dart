@@ -61,6 +61,10 @@ class NoteBuilderScreen extends StatefulWidget {
 }
 
 class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPlanChange {
+  /// Stable id for this save: tapping Save twice, or retrying after an
+  /// error, can never create a second record.
+  String _saveUid = Repository.newSyncUid();
+
   late String _partyType;
   final List<_NoteLine> _lines = [];
 
@@ -801,7 +805,8 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
             .toList(),
       );
 
-      final noteId = await repo.finalizeReturn(ret);
+      final noteId = await repo.finalizeReturn(ret, requestUid: _saveUid);
+      _saveUid = Repository.newSyncUid(); // next save is a new record
 
       if (mounted) {
         final label = _isCredit ? 'Credit Note' : 'Debit Note';

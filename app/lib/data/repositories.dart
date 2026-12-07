@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' hide Batch;
 
+import '../core/barcode_match.dart';
 import '../core/billing_engine.dart';
 import '../core/dates.dart';
 import '../core/models.dart';
@@ -268,6 +269,15 @@ class Repository {
     return (again.isEmpty ? null : again.first['uid'] as String?) ?? uid;
   }
 
+  /// The row already saved under [uid] in this business, if any. Used to make
+  /// saves safe to repeat: the same form saved twice gives one record.
+  Future<int?> _existingIdByUid(DatabaseExecutor db, String table, int businessId, String? uid) async {
+    if (uid == null || uid.isEmpty) return null;
+    final rows = await db.query(table,
+        columns: ['id'], where: 'business_id = ? AND uid = ?', whereArgs: [businessId, uid], limit: 1);
+    return rows.isEmpty ? null : rows.first['id'] as int;
+  }
+
   /// Uid of a referenced row, if it has one. Never assigns a uid: giving an old
   /// record a fresh uid only because something points at it would make other
   /// phones treat it as a different record.
@@ -371,7 +381,51 @@ class Repository {
     if (_isRemoteApply) return;
     final db = await _database;
     await AppDatabase.ensureSyncSchema(db);
+    await _writeSyncRecord(db, businessId, entity: entity, entityId: entityId, op: op, payload: payload, uid: uid);
+    SyncEngine.instance.triggerSync();
+  }
 
+  /// Writes one change to the outbox (sync_queue). Pass the open transaction
+  /// so the record and its sync entry are saved together: after a crash or a
+  /// dead battery either both exist or neither does, never a bill that the
+  /// cloud and the other phones never hear about.
+  ///
+  /// If the outbox write itself fails, the record's uid is cleared again, so
+  /// [repairUnsentRecords] finds and sends it later; the sale is never blocked.
+  Future<void> _writeSyncRecord(DatabaseExecutor db, int businessId, {
+    required String entity,
+    required int entityId,
+    required String op,
+    String? payload,
+    String? uid,
+  }) async {
+    if (_isRemoteApply) return;
+    String? assignedUid;
+    final table0 = syncTableFor(entity);
+    try {
+      if (uid == null && table0 != null && op != 'delete') {
+        final before = await db.query(table0, columns: ['uid'], where: 'id = ?', whereArgs: [entityId], limit: 1);
+        final had = before.isNotEmpty ? (before.first['uid'] as String?) : null;
+        if (had == null || had.isEmpty) assignedUid = '';
+      }
+      await _writeSyncRecordInner(db, businessId, entity: entity, entityId: entityId, op: op, payload: payload, uid: uid);
+    } catch (e) {
+      debugPrint('[Sync] outbox write failed for $entity#$entityId: $e');
+      if (assignedUid != null && table0 != null) {
+        try {
+          await db.update(table0, {'uid': null}, where: 'id = ?', whereArgs: [entityId]);
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _writeSyncRecordInner(DatabaseExecutor db, int businessId, {
+    required String entity,
+    required int entityId,
+    required String op,
+    String? payload,
+    String? uid,
+  }) async {
     var map = <String, dynamic>{};
     if (payload != null && payload.isNotEmpty) {
       try {
@@ -400,6 +454,10 @@ class Repository {
       }
     }
     if (rowUid != null) map['uid'] = rowUid;
+    // Orders from this version add stock only when converted to a bill. Older
+    // versions added it when the order was saved and send no such mark, so the
+    // receiving phone can follow whichever rule the sending phone used.
+    if (entity == 'txn_purchase_order' && op != 'delete') map['stockOnConvert'] = true;
     map.putIfAbsent('id', () => entityId);
     map['originDevice'] = await syncDeviceId();
 
@@ -414,7 +472,47 @@ class Repository {
       'attempts': 0,
       'created_at': timestampNow(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    SyncEngine.instance.triggerSync();
+  }
+
+  /// Safety net for records saved before the bill/sync-entry save was made
+  /// atomic (app ≤ 1.0.20), or by any path that still saves in two steps:
+  /// a record of this phone that never got a sync entry (no uid yet, and newer
+  /// than the data that existed before sync was turned on) is queued now.
+  /// Records that came from other phones always have a uid, so they are never
+  /// sent back. Returns how many were queued.
+  Future<int> repairUnsentRecords(int businessId) async {
+    if (session.isStaff) return 0;
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    const plan = <(String, String, String)>[
+      ('customers', 'customer', 'upsert'),
+      ('suppliers', 'supplier', 'upsert'),
+      ('products', 'product', 'upsert'),
+      ('invoices', 'invoice', 'create'),
+    ];
+    var queued = 0;
+    for (final (table, entity, op) in plan) {
+      try {
+        final watermark = await _legacyWatermark(db, table);
+        final rows = await db.query(table,
+            columns: ['id'],
+            where: "business_id = ? AND id > ? AND (uid IS NULL OR uid = '')",
+            whereArgs: [businessId, watermark],
+            orderBy: 'id ASC');
+        for (final r in rows) {
+          final id = r['id'] as int;
+          await db.transaction((txn) => _writeSyncRecord(txn, businessId, entity: entity, entityId: id, op: op));
+          queued++;
+        }
+      } catch (e) {
+        debugPrint('[Sync] repair skipped $table: $e');
+      }
+    }
+    if (queued > 0) {
+      debugPrint('[Sync] queued $queued record(s) that had missed their sync entry');
+      SyncEngine.instance.triggerSync();
+    }
+    return queued;
   }
 
   Future<void> _syncOpeningBalance(Database db, int businessId, {
@@ -479,43 +577,140 @@ class Repository {
     await db.update('businesses', map, where: 'id = ?', whereArgs: [id]);
   }
 
-  Future<int> _resolveHighestInvoiceSequence(DatabaseExecutor db, int businessId, String prefix) async {
-    final rows = await db.query('businesses',
-        columns: ['invoice_sequence'], where: 'id = ?', whereArgs: [businessId]);
-    int highest = rows.isNotEmpty ? (rows.first['invoice_sequence'] as int? ?? 0) : 0;
+  // ---- Which cloud business each local business syncs to ------------------
+  // One link per local business (a phone can hold several businesses). Sync
+  // only ever sends a business's records to its own linked cloud business;
+  // it never guesses (e.g. "the first business of the account").
 
-    final pfx = prefix.trim().isEmpty ? 'INV' : prefix.trim().toUpperCase();
+  Future<String?> cloudBusinessIdFor(int localBusinessId) async {
+    final db = await _database;
+    try {
+      await AppDatabase.ensureSyncSchema(db);
+      final rows = await db.query('sync_meta',
+          columns: ['value'], where: 'key = ?', whereArgs: ['cloud_business.$localBusinessId'], limit: 1);
+      final v = rows.isEmpty ? '' : (rows.first['value']?.toString() ?? '');
+      return v.isEmpty ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Links [localBusinessId] to [cloudId]. An existing link is never replaced
+  /// and one cloud business is never linked to two local businesses; returns
+  /// whether the business is now linked to [cloudId].
+  Future<bool> linkCloudBusiness(int localBusinessId, String cloudId) async {
+    final id = cloudId.trim();
+    if (id.isEmpty) return false;
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    return db.transaction((txn) async {
+      final mine = await txn.query('sync_meta',
+          columns: ['value'], where: 'key = ?', whereArgs: ['cloud_business.$localBusinessId'], limit: 1);
+      if (mine.isNotEmpty && (mine.first['value']?.toString() ?? '').isNotEmpty) {
+        return mine.first['value'].toString() == id;
+      }
+      final taken = await txn.query('sync_meta',
+          columns: ['key'], where: "key LIKE 'cloud_business.%' AND value = ?", whereArgs: [id], limit: 1);
+      if (taken.isNotEmpty) return false;
+      await txn.insert('sync_meta', {'key': 'cloud_business.$localBusinessId', 'value': id},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      return true;
+    });
+  }
+
+  /// Local businesses already linked to a cloud business (cloud id -> local id).
+  Future<Map<String, int>> linkedCloudBusinesses() async {
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    final rows = await db.query('sync_meta', where: "key LIKE 'cloud_business.%'");
+    final out = <String, int>{};
+    for (final r in rows) {
+      final local = int.tryParse((r['key'] as String).substring('cloud_business.'.length));
+      final v = r['value']?.toString() ?? '';
+      if (local != null && v.isNotEmpty) out[v] = local;
+    }
+    return out;
+  }
+
+  // ---- Bill numbers: one series per phone ----------------------------------
+  // Each phone of a business bills in its own series, handed out once by the
+  // server: the first phone keeps the plain series (INV-0001), others get a
+  // letter (INV-B-0001, INV-C-0001 ...). Two phones can then never issue the
+  // same number, even offline, so a bill's number never changes after issue.
+
+  /// This phone's series letter for [businessId]: '' = plain series, null =
+  /// not received from the server yet (the plain series is used meanwhile).
+  Future<String?> invoiceSeriesCode(int businessId) async {
+    final db = await _database;
+    try {
+      await AppDatabase.ensureSyncSchema(db);
+      final rows = await db.query('sync_meta',
+          columns: ['value'], where: 'key = ?', whereArgs: ['invoice_series.$businessId'], limit: 1);
+      if (rows.isEmpty) return null;
+      final v = rows.first['value']?.toString() ?? '';
+      return v.startsWith('=') ? v.substring(1) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setInvoiceSeriesCode(int businessId, String code) async {
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    await db.insert('sync_meta', {'key': 'invoice_series.$businessId', 'value': '=${code.trim().toUpperCase()}'},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static String _billPrefix(String prefix) => prefix.trim().isEmpty ? 'INV' : prefix.trim().toUpperCase();
+
+  /// The prefix this phone numbers bills with: INV, or INV-B for series B.
+  static String seriesPrefix(String prefix, String? code) =>
+      (code == null || code.isEmpty) ? _billPrefix(prefix) : '${_billPrefix(prefix)}-${code.toUpperCase()}';
+
+  Future<int> _resolveHighestInvoiceSequence(DatabaseExecutor db, int businessId, String prefix, String? code) async {
+    final pfx = _billPrefix(prefix);
+    final plain = code == null || code.isEmpty;
+    var highest = 0;
+    if (plain) {
+      final rows = await db.query('businesses',
+          columns: ['invoice_sequence'], where: 'id = ?', whereArgs: [businessId]);
+      highest = rows.isNotEmpty ? (rows.first['invoice_sequence'] as int? ?? 0) : 0;
+    }
+    final esc = RegExp.escape(pfx);
+    final own = plain
+        ? RegExp('^$esc-?(\\d+)\$', caseSensitive: false)
+        : RegExp('^$esc-${RegExp.escape(code)}-(\\d+)\$', caseSensitive: false);
     final invRows = await db.rawQuery(
-      "SELECT number FROM invoices WHERE business_id = ? AND (number LIKE ? OR number LIKE ?)",
-      [businessId, '$pfx-%', '$pfx%'],
+      "SELECT number FROM invoices WHERE business_id = ? AND number LIKE ?",
+      [businessId, '$pfx%'],
     );
     for (final r in invRows) {
-      final numStr = r['number'] as String?;
-      if (numStr != null) {
-        final seq = InvoiceNumbering.extractSequence(numStr);
-        if (seq != null && seq > highest) {
-          highest = seq;
-        }
-      }
+      final m = own.firstMatch((r['number'] as String? ?? '').trim());
+      final seq = m == null ? null : int.tryParse(m.group(1)!);
+      if (seq != null && seq > highest) highest = seq;
     }
     return highest;
   }
 
   Future<String> nextInvoiceNumber(int businessId, String prefix) async {
     final db = await _database;
+    final code = await invoiceSeriesCode(businessId);
+    final effective = seriesPrefix(prefix, code);
     return db.transaction((txn) async {
-      final highest = await _resolveHighestInvoiceSequence(txn, businessId, prefix);
+      final highest = await _resolveHighestInvoiceSequence(txn, businessId, prefix, code);
       int candidateSeq = highest + 1;
       while (true) {
-        final candidate = InvoiceNumbering.format(prefix, candidateSeq);
+        final candidate = InvoiceNumbering.format(effective, candidateSeq);
         final exists = await txn.query('invoices',
             columns: ['id'],
             where: 'business_id = ? AND LOWER(TRIM(number)) = ?',
             whereArgs: [businessId, candidate.trim().toLowerCase()],
             limit: 1);
         if (exists.isEmpty) {
-          await txn.update('businesses', {'invoice_sequence': candidateSeq},
-              where: 'id = ?', whereArgs: [businessId]);
+          if (code == null || code.isEmpty) {
+            await txn.update('businesses', {'invoice_sequence': candidateSeq},
+                where: 'id = ?', whereArgs: [businessId]);
+          }
           return candidate;
         }
         candidateSeq++;
@@ -525,10 +720,12 @@ class Repository {
 
   Future<String> peekNextInvoiceNumber(int businessId, String prefix) async {
     final db = await _database;
-    final highest = await _resolveHighestInvoiceSequence(db, businessId, prefix);
+    final code = await invoiceSeriesCode(businessId);
+    final effective = seriesPrefix(prefix, code);
+    final highest = await _resolveHighestInvoiceSequence(db, businessId, prefix, code);
     int candidateSeq = highest + 1;
     while (true) {
-      final candidate = InvoiceNumbering.format(prefix, candidateSeq);
+      final candidate = InvoiceNumbering.format(effective, candidateSeq);
       final exists = await db.query('invoices',
           columns: ['id'],
           where: 'business_id = ? AND LOWER(TRIM(number)) = ?',
@@ -540,6 +737,7 @@ class Repository {
       candidateSeq++;
     }
   }
+
 
   Future<bool> isInvoiceNumberAvailable(int businessId, String number, {int? excludeInvoiceId}) async {
     final db = await _database;
@@ -1100,16 +1298,23 @@ class Repository {
         clauses.add('sku = ?');
         args.add(sku);
       }
-      if (barcode.isNotEmpty) {
-        clauses.add('barcode = ?');
-        args.add(barcode);
-      }
       if (clauses.isNotEmpty) {
         final check = await db.query('products',
             where: 'business_id = ? AND (${clauses.join(' OR ')})',
             whereArgs: args,
             limit: 1);
         if (check.isNotEmpty) {
+          throw StateError('Product with same SKU/barcode exists');
+        }
+      }
+      // Barcodes are compared the way scanning compares them (case, UPC-A /
+      // EAN-13), so a second product can never take an existing code.
+      if (barcode.isNotEmpty) {
+        final rows = await db.query('products',
+            columns: ['barcode'],
+            where: "business_id = ? AND barcode IS NOT NULL AND TRIM(barcode) <> ''",
+            whereArgs: [businessId]);
+        if (rows.any((r) => BarcodeMatch.same(r['barcode'] as String?, barcode))) {
           throw StateError('Product with same SKU/barcode exists');
         }
       }
@@ -1174,6 +1379,9 @@ class Repository {
 
   Future<Product?> productBySku(int businessId, String query) async {
     final db = await _database;
+    final all = await db.query('products', where: 'business_id = ?', whereArgs: [businessId]);
+    final byCode = BarcodeMatch.find(all.map(Product.fromMap), query);
+    if (byCode != null) return byCode;
     final rows = await db.query('products',
         where: 'business_id = ? AND (sku = ? OR barcode = ? OR name LIKE ?)',
         whereArgs: [businessId, query, query, '%$query%'],
@@ -1340,12 +1548,23 @@ class Repository {
     bool reverseCharge = false,
     String? customFieldsJson,
     List<InvoiceCharge> charges = const [],
+    /// Stable id of this save, made once when the form opened. Saving again
+    /// with the same id (double tap, retry) returns the record already saved.
+    String? requestUid,
   }) async {
     _requirePermission(StaffPermission.salesCreate);
     final db = await _database;
     await _assertQuota(db, businessId, 'invoice');
     String finalNumber = number;
+    await AppDatabase.ensureSyncSchema(db);
+    var replayed = false;
+    final seriesCode = _isRemoteApply ? null : await invoiceSeriesCode(businessId);
     final invoiceId = await db.transaction<int>((txn) async {
+      final already = await _existingIdByUid(txn, 'invoices', businessId, requestUid);
+      if (already != null) {
+        replayed = true;
+        return already;
+      }
       final total = quote.total.paise;
       final status = resolveInvoiceStatus(total: total, amountPaid: amountPaid);
 
@@ -1363,10 +1582,12 @@ class Repository {
         final bizRows = await txn.query('businesses',
             columns: ['invoice_prefix'], where: 'id = ?', whereArgs: [businessId], limit: 1);
         final pfx = bizRows.isNotEmpty ? (bizRows.first['invoice_prefix'] as String? ?? 'INV') : 'INV';
-        final highest = await _resolveHighestInvoiceSequence(txn, businessId, pfx);
+        // Not issued yet (it is being saved now): take the next number in this
+        // phone's own series.
+        final highest = await _resolveHighestInvoiceSequence(txn, businessId, pfx, seriesCode);
         int cand = highest + 1;
         while (true) {
-          final testNum = InvoiceNumbering.format(pfx, cand);
+          final testNum = InvoiceNumbering.format(seriesPrefix(pfx, seriesCode), cand);
           final clash = await txn.query(
             'invoices',
             columns: ['id'],
@@ -1400,6 +1621,7 @@ class Repository {
       }
 
       final invoiceId = await txn.insert('invoices', {
+        if (requestUid != null && requestUid.isNotEmpty) 'uid': requestUid,
         'business_id': businessId,
         'number': finalNumber,
         'customer_id': customerId,
@@ -1637,48 +1859,50 @@ class Repository {
           'note': 'Receipt $finalNumber',
         });
       }
+      final invoicePayload = {
+        'id': invoiceId,
+        'businessId': businessId.toString(),
+        'number': finalNumber,
+        'customerId': customerId?.toString(),
+        'customerName': customerName,
+        'date': date,
+        'dueDate': dueDate,
+        'gstType': gstType,
+        'subtotal': quote.subtotal.paise,
+        'discount': quote.itemDiscount.paise + quote.invoiceDiscount.paise,
+        'taxable': quote.taxable.paise,
+        'cgst': quote.cgst.paise,
+        'sgst': quote.sgst.paise,
+        'igst': quote.igst.paise,
+        'roundOff': quote.roundOff.paise,
+        'total': quote.total.paise,
+        'amountPaid': amountPaid,
+        'tcsTotal': quote.tcsTotal.paise,
+        'chargesSubtotal': quote.chargesSubtotal.paise,
+        'chargesTax': quote.chargesTax.paise,
+        'paymentMode': paymentMode,
+        'status': resolveInvoiceStatus(total: quote.total.paise, amountPaid: amountPaid),
+        'notes': notes,
+        'items': lines.map((l) => {
+          'productId': l.productId?.toString(),
+          'name': l.name,
+          'hsn': l.hsn,
+          'quantity': l.quantity,
+          'price': l.price,
+          'discount': l.discount,
+          'gstRate': l.gstRate,
+          'taxable': l.taxable,
+          'tax': l.tax,
+        }).toList(),
+        'updatedAt': DateTime.now().toIso8601String(),
+      };
+      await _writeSyncRecord(txn, businessId, entity: 'invoice', entityId: invoiceId, op: 'create', payload: jsonEncode(invoicePayload));
       return invoiceId;
     });
+    if (replayed) return invoiceId;
     await _audit(businessId,
         action: 'create', entity: 'invoice', entityId: invoiceId, after: {'number': finalNumber, 'total': quote.total.paise});
-    final invoicePayload = {
-      'id': invoiceId,
-      'businessId': businessId.toString(),
-      'number': finalNumber,
-      'customerId': customerId?.toString(),
-      'customerName': customerName,
-      'date': date,
-      'dueDate': dueDate,
-      'gstType': gstType,
-      'subtotal': quote.subtotal.paise,
-      'discount': quote.itemDiscount.paise + quote.invoiceDiscount.paise,
-      'taxable': quote.taxable.paise,
-      'cgst': quote.cgst.paise,
-      'sgst': quote.sgst.paise,
-      'igst': quote.igst.paise,
-      'roundOff': quote.roundOff.paise,
-      'total': quote.total.paise,
-      'amountPaid': amountPaid,
-      'tcsTotal': quote.tcsTotal.paise,
-      'chargesSubtotal': quote.chargesSubtotal.paise,
-      'chargesTax': quote.chargesTax.paise,
-      'paymentMode': paymentMode,
-      'status': resolveInvoiceStatus(total: quote.total.paise, amountPaid: amountPaid),
-      'notes': notes,
-      'items': lines.map((l) => {
-        'productId': l.productId?.toString(),
-        'name': l.name,
-        'hsn': l.hsn,
-        'quantity': l.quantity,
-        'price': l.price,
-        'discount': l.discount,
-        'gstRate': l.gstRate,
-        'taxable': l.taxable,
-        'tax': l.tax,
-      }).toList(),
-      'updatedAt': DateTime.now().toIso8601String(),
-    };
-    await _enqueueSync(businessId, entity: 'invoice', entityId: invoiceId, op: 'create', payload: jsonEncode(invoicePayload));
+    SyncEngine.instance.triggerSync();
     return invoiceId;
   }
 
@@ -1785,7 +2009,7 @@ class Repository {
 
       // 4. Remove previous linked payment records and payment ledger entries
       final linkedPayments = await txn.query('payments',
-          where: 'invoice_id = ? AND type = ?', whereArgs: [invoiceId, 'in']);
+          where: "invoice_id = ? AND type = ? AND (cancelled_at IS NULL OR cancelled_at = '')", whereArgs: [invoiceId, 'in']);
       for (final p in linkedPayments) {
         final pId = p['id'] as int;
         await txn.delete('ledger',
@@ -2158,15 +2382,27 @@ class Repository {
   /// Reverts stock moves, restores inventory quantities, restores sold serial numbers,
   /// voids ledger entries and initial payments, updates invoice status to 'Cancelled',
   /// and writes an immutable entry into `audit_log` with before and after state.
+  /// What happens to money the customer already paid on a bill being cancelled.
+  /// [paidMoney]:
+  /// * `advance` (default): the payment stays in cash / bank and becomes the
+  ///   customer's advance (credit), usable against their next bills;
+  /// * `refund`: the money is given back (a refund is recorded, paid out of
+  ///   [refundMode] cash or bank), so the customer owes / holds nothing;
+  /// * `legacyRemove`: the payment is removed, as app versions up to 1.0.20
+  ///   did. Only used to apply a cancellation sent by such an older phone, so
+  ///   every phone ends with the same figures.
   Future<void> cancelInvoice(
     int businessId,
     int invoiceId, {
     String? reason,
+    String paidMoney = 'advance',
+    String? refundMode,
   }) async {
     _requirePermission(StaffPermission.salesDelete);
     final db = await _database;
     String invoiceNumber = '';
     Map<String, Object?>? beforeAudit;
+    var paidOnBill = 0;
     final binSnapshot = await _invoiceSnapshot(db, businessId, invoiceId);
 
     await db.transaction<void>((txn) async {
@@ -2237,15 +2473,69 @@ class Repository {
           where: 'business_id = ? AND ref_type = ? AND ref_id = ?',
           whereArgs: [businessId, 'invoice', invoiceId]);
 
-      // 5. Void/delete linked payment records and payment ledger entries
+      // 5. Money already paid on this bill. It is never lost: the payments
+      // stay in cash / bank and the customer's ledger, so with the bill's
+      // charge removed above it becomes the customer's advance. A refund then
+      // pays it back out.
+      paidOnBill = (inv['amount_paid'] as num?)?.toInt() ?? 0;
       final linkedPayments = await txn.query('payments',
-          where: 'invoice_id = ? AND type = ?', whereArgs: [invoiceId, 'in']);
-      for (final p in linkedPayments) {
-        final pId = p['id'] as int;
-        await txn.delete('ledger',
-            where: 'business_id = ? AND ref_type = ? AND ref_id = ?',
-            whereArgs: [businessId, 'payment', pId]);
-        await txn.delete('payments', where: 'id = ?', whereArgs: [pId]);
+          where: "invoice_id = ? AND type = ? AND (cancelled_at IS NULL OR cancelled_at = '')", whereArgs: [invoiceId, 'in']);
+      if (paidMoney == 'legacyRemove') {
+        for (final p in linkedPayments) {
+          final pId = p['id'] as int;
+          await txn.delete('ledger',
+              where: 'business_id = ? AND ref_type = ? AND ref_id = ?',
+              whereArgs: [businessId, 'payment', pId]);
+          await txn.delete('payments', where: 'id = ?', whereArgs: [pId]);
+        }
+      } else {
+        for (final p in linkedPayments) {
+          final pId = p['id'] as int;
+          await txn.update('payments', {
+            'notes': 'Bill $invoiceNumber cancelled — kept as advance',
+          }, where: 'id = ?', whereArgs: [pId]);
+          await txn.rawUpdate(
+              "UPDATE ledger SET note = ? WHERE business_id = ? AND ref_type = 'payment' AND ref_id = ? AND account LIKE 'customer:%'",
+              ['Advance (bill $invoiceNumber cancelled)', businessId, pId]);
+        }
+        if (paidMoney == 'refund' && paidOnBill > 0) {
+          final customerId = inv['customer_id'] as int?;
+          final mode = refundMode ?? (linkedPayments.isNotEmpty ? linkedPayments.first['mode'] as String? : null) ?? 'Cash';
+          final today = todayIso();
+          final refundId = await txn.insert('payments', {
+            'business_id': businessId,
+            'party_type': 'customer',
+            'party_id': customerId,
+            'party_name': inv['customer_name'],
+            'invoice_number': invoiceNumber,
+            'amount': paidOnBill,
+            'mode': mode,
+            'date': today,
+            'type': 'out',
+            'reference': 'cancel_refund',
+            'notes': 'Refund — bill $invoiceNumber cancelled',
+          });
+          await txn.insert('ledger', {
+            'business_id': businessId,
+            'date': today,
+            'account': mode == 'Cash' ? 'cash' : 'bank',
+            'debit': 0,
+            'credit': paidOnBill,
+            'ref_type': 'payment',
+            'ref_id': refundId,
+            'note': 'Refund $invoiceNumber (cancelled)',
+          });
+          await txn.insert('ledger', {
+            'business_id': businessId,
+            'date': today,
+            'account': 'customer:${customerId ?? 0}',
+            'debit': paidOnBill,
+            'credit': 0,
+            'ref_type': 'payment',
+            'ref_id': refundId,
+            'note': 'Refund $invoiceNumber (cancelled)',
+          });
+        }
       }
 
       // 6. Update invoice status to 'Cancelled'
@@ -2299,6 +2589,11 @@ class Repository {
         'number': invoiceNumber,
         'status': 'Cancelled',
         'notes': reason ?? '',
+        // Other phones (1.0.21+) do the same with the paid money. Older
+        // versions ignore these and remove the payment as they always did.
+        'paidMoneyOnCancel': paidMoney == 'legacyRemove' ? 'legacyRemove' : paidMoney,
+        if (paidMoney == 'refund') 'refundMode': refundMode ?? 'Cash',
+        'paidOnCancel': paidOnBill,
         'updatedAt': DateTime.now().toIso8601String(),
       }),
     );
@@ -2315,13 +2610,27 @@ class Repository {
     String? notes,
     String? purchaseNumber,
     bool isConvertedFromPO = false,
+    /// For a bill converted from an order: true when that order already added
+    /// the stock (orders saved by older app versions), so it is not added twice.
+    /// New orders add no stock, so their bill adds it.
+    bool poStockAlreadyAdded = true,
+    /// Stable id of this save, made once when the form opened. Saving again
+    /// with the same id (double tap, retry) returns the record already saved.
+    String? requestUid,
   }) async {
     _requirePermission(StaffPermission.purchases);
     final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
     await _assertQuota(db, businessId, 'purchase');
     var resolvedTotal = 0;
     String resolvedNumber = '';
+    var replayed = false;
     final purchaseId = await db.transaction<int>((txn) async {
+      final already = await _existingIdByUid(txn, 'expenses', businessId, requestUid);
+      if (already != null) {
+        replayed = true;
+        return already;
+      }
       final bizRows = await txn.query('businesses',
           columns: ['purchase_prefix', 'purchase_sequence'], where: 'id = ?', whereArgs: [businessId]);
       final pfx = bizRows.isNotEmpty ? (bizRows.first['purchase_prefix'] as String? ?? 'PUR') : 'PUR';
@@ -2342,6 +2651,7 @@ class Repository {
       }
 
       final purchaseId = await txn.insert('expenses', {
+        if (requestUid != null && requestUid.isNotEmpty) 'uid': requestUid,
         'business_id': businessId,
         'category': 'Purchase',
         'amount': 0,
@@ -2363,7 +2673,7 @@ class Repository {
             : (await txn.query('products',
                 where: 'id = ?', whereArgs: [productId], limit: 1)).firstOrNull;
         if (product != null) {
-          if (!isConvertedFromPO) {
+          if (!isConvertedFromPO || !poStockAlreadyAdded) {
             final stock = (product['stock'] as num?)?.toDouble() ?? 0;
             final costAvg = (product['cost_average'] as int? ?? 0);
             final oldStock = stock > 0 ? stock : 0.0;
@@ -2465,42 +2775,49 @@ class Repository {
           'note': 'Paid $supplierName',
         });
       }
+      final purchasePayload = {
+        'id': purchaseId,
+        'businessId': businessId.toString(),
+        'number': resolvedNumber,
+        'vendor': supplierName,
+        'supplierId': supplierId?.toString(),
+        'supplierName': supplierName,
+        'amount': resolvedTotal,
+        'amountPaid': amountPaid,
+        'mode': paymentMode ?? 'Credit',
+        'date': date,
+        'description': notes == null || notes.isEmpty
+            ? 'Purchase $resolvedNumber from $supplierName'
+            : 'Purchase $resolvedNumber from $supplierName — $notes',
+        'notes': notes,
+        'items': items.map((it) => {
+          'productId': it.$1,
+          'name': it.$2,
+          'quantity': it.$3,
+          'price': it.$4,
+          'tax': it.$5,
+          'gstRate': it.$5,
+          'unit': 'pc',
+        }).toList(),
+        // Older app versions read only isConvertedFromPO (true = do not add
+        // stock, the order already did on their side). poStockAlreadyAdded
+        // tells new versions whether this bill brings the stock in.
+        'isConvertedFromPO': isConvertedFromPO,
+        if (isConvertedFromPO) 'poStockAlreadyAdded': poStockAlreadyAdded,
+        'updatedAt': DateTime.now().toIso8601String(),
+      };
+      await _writeSyncRecord(txn, businessId, entity: 'purchase', entityId: purchaseId, op: 'create', payload: jsonEncode(purchasePayload));
       return purchaseId;
     });
+    if (replayed) return purchaseId;
     await _audit(businessId, action: 'create', entity: 'purchase', entityId: purchaseId);
-    final purchasePayload = {
-      'id': purchaseId,
-      'businessId': businessId.toString(),
-      'number': resolvedNumber,
-      'vendor': supplierName,
-      'supplierId': supplierId?.toString(),
-      'supplierName': supplierName,
-      'amount': resolvedTotal,
-      'amountPaid': amountPaid,
-      'mode': paymentMode ?? 'Credit',
-      'date': date,
-      'description': notes == null || notes.isEmpty
-          ? 'Purchase $resolvedNumber from $supplierName'
-          : 'Purchase $resolvedNumber from $supplierName — $notes',
-      'notes': notes,
-      'items': items.map((it) => {
-        'productId': it.$1,
-        'name': it.$2,
-        'quantity': it.$3,
-        'price': it.$4,
-        'tax': it.$5,
-        'gstRate': it.$5,
-        'unit': 'pc',
-      }).toList(),
-      'isConvertedFromPO': isConvertedFromPO,
-      'updatedAt': DateTime.now().toIso8601String(),
-    };
-    await _enqueueSync(businessId, entity: 'purchase', entityId: purchaseId, op: 'create', payload: jsonEncode(purchasePayload));
+    SyncEngine.instance.triggerSync();
     return purchaseId;
   }
 
   Future<PurchaseBill?> purchase(int businessId, int purchaseId) async {
     final db = await _database;
+    await AppDatabase.ensureVoidColumns(db);
     final expRows = await db.query(
       'expenses',
       where: 'id = ? AND business_id = ? AND category = ?',
@@ -2659,6 +2976,8 @@ class Repository {
       paymentMode: mode,
       notes: notes,
       lines: lines,
+      cancelledAt: r['cancelled_at'] as String?,
+      cancelReason: r['cancel_reason'] as String?,
     );
   }
 
@@ -2694,6 +3013,12 @@ class Repository {
           }
         }
       }
+      // A bill that had products but brought in no stock was converted from
+      // an order that had already added it (older app versions). Editing it
+      // must not add that stock a second time.
+      final oldProductLines = await txn.query('purchase_items',
+          columns: ['id'], where: 'purchase_id = ? AND product_id IS NOT NULL', whereArgs: [purchaseId], limit: 1);
+      final billAddsStock = prevMoves.isNotEmpty || oldProductLines.isEmpty;
       await txn.delete('stock_moves', where: "business_id = ? AND ref_type = 'purchase' AND ref_id = ?", whereArgs: [businessId, purchaseId]);
       await txn.delete('ledger', where: "business_id = ? AND ref_type = 'purchase' AND ref_id = ?", whereArgs: [businessId, purchaseId]);
       await txn.delete('purchase_items', where: 'purchase_id = ?', whereArgs: [purchaseId]);
@@ -2707,7 +3032,10 @@ class Repository {
         Map<String, Object?>? prodMap;
         if (productId != null) {
           final pRows = await txn.query('products', where: 'id = ?', whereArgs: [productId], limit: 1);
-          if (pRows.isNotEmpty) {
+          if (pRows.isNotEmpty && !billAddsStock) {
+            prodMap = pRows.first;
+            await txn.update('products', {'purchase_price': price}, where: 'id = ?', whereArgs: [productId]);
+          } else if (pRows.isNotEmpty) {
             prodMap = pRows.first;
             final stock = (prodMap['stock'] as num?)?.toDouble() ?? 0;
             final costAvg = (prodMap['cost_average'] as int? ?? 0);
@@ -2810,6 +3138,144 @@ class Repository {
       'updatedAt': DateTime.now().toIso8601String(),
     };
     await _enqueueSync(businessId, entity: 'purchase', entityId: purchaseId, op: 'upsert', payload: jsonEncode(purchasePayload));
+  }
+
+  /// Cancels a purchase bill. Unlike a delete, the bill stays on record (its
+  /// number, items, GST and amount, with when and why it was cancelled) for
+  /// GST and the audit trail. Its effect is removed: the stock it brought in
+  /// is taken back out and its charge leaves the supplier's balance. Money
+  /// already paid to the supplier is not lost: it stays as an advance with
+  /// that supplier.
+  Future<void> cancelPurchase(int businessId, int purchaseId, {String? reason}) async {
+    _requirePermission(StaffPermission.purchases);
+    final db = await _database;
+    await AppDatabase.ensureVoidColumns(db);
+    await AppDatabase.ensureSyncSchema(db);
+    final rows = await db.query('expenses',
+        where: "id = ? AND business_id = ? AND category = 'Purchase'", whereArgs: [purchaseId, businessId], limit: 1);
+    if (rows.isEmpty) throw StateError('Purchase $purchaseId not found');
+    final before = rows.first;
+    if ((before['cancelled_at'] as String?)?.isNotEmpty == true) {
+      throw StateError('Purchase is already cancelled');
+    }
+    final number = _purchaseNumberOf(before);
+    final cleanReason = (reason ?? '').trim();
+    final now = timestampNow();
+    await db.transaction((txn) async {
+      // 1. Take the stock back out, leaving the original moves for the trail.
+      final moves = await txn.query('stock_moves',
+          where: "business_id = ? AND ref_type = 'purchase' AND ref_id = ?", whereArgs: [businessId, purchaseId]);
+      for (final m in moves) {
+        final pid = m['product_id'] as int?;
+        final qty = (m['change_qty'] as num?)?.toDouble() ?? 0.0;
+        if (pid == null || qty <= 0) continue;
+        final pRows = await txn.query('products', where: 'id = ?', whereArgs: [pid], limit: 1);
+        if (pRows.isEmpty) continue;
+        final newStock = ((pRows.first['stock'] as num?)?.toDouble() ?? 0) - qty;
+        await txn.update('products', {'stock': newStock}, where: 'id = ?', whereArgs: [pid]);
+        await txn.insert('stock_moves', {
+          'business_id': businessId,
+          'product_id': pid,
+          'change_qty': -qty,
+          'qty_after': newStock,
+          'move_type': 'cancel',
+          'ref_type': 'purchase_cancel',
+          'ref_id': purchaseId,
+          'date': todayIso(),
+        });
+      }
+      // 2. Remove the bill's charge from the books (as a cancelled sale does).
+      await txn.delete('ledger',
+          where: "business_id = ? AND ref_type = 'purchase' AND ref_id = ?", whereArgs: [businessId, purchaseId]);
+      // 3. Money paid with the bill stays with the supplier as an advance.
+      await txn.update('payments', {'notes': 'Bill $number cancelled — kept as supplier advance'},
+          where: "business_id = ? AND reference = 'initial_purchase' AND notes = ? AND cancelled_at IS NULL",
+          whereArgs: [businessId, 'Payment for $number']);
+      // 4. Mark the bill cancelled; it is never deleted.
+      final desc = (before['description'] as String?) ?? '';
+      await txn.update('expenses', {
+        'cancelled_at': now,
+        'cancel_reason': cleanReason.isEmpty ? null : cleanReason,
+        'description': '$desc [CANCELLED${cleanReason.isEmpty ? '' : ': $cleanReason'}]'.trim(),
+      }, where: 'id = ?', whereArgs: [purchaseId]);
+    });
+    await _audit(businessId,
+        action: 'cancel',
+        entity: 'purchase',
+        entityId: purchaseId,
+        before: {'number': number, 'vendor': before['vendor'], 'amount': before['amount'], 'date': before['date']},
+        after: {'number': number, 'status': 'Cancelled', 'reason': cleanReason.isEmpty ? 'Cancelled by user' : cleanReason, 'cancelled_at': now});
+    await _enqueueVoid(db, businessId, entity: 'purchase', table: 'expenses', id: purchaseId, reason: cleanReason, at: now);
+  }
+
+  /// Cancels a payment. The record stays (amount, party, date, mode, with when
+  /// and why it was cancelled); its effect is removed from cash / bank, the
+  /// party's balance and the bill it paid.
+  Future<void> cancelPayment(int businessId, int paymentId, {String? reason}) async {
+    _requirePermission(StaffPermission.salesDelete);
+    final db = await _database;
+    await AppDatabase.ensureVoidColumns(db);
+    await AppDatabase.ensureSyncSchema(db);
+    final rows = await db.query('payments', where: 'id = ? AND business_id = ?', whereArgs: [paymentId, businessId], limit: 1);
+    if (rows.isEmpty) throw StateError('Payment $paymentId not found');
+    final p = rows.first;
+    if ((p['cancelled_at'] as String?)?.isNotEmpty == true) throw StateError('Payment is already cancelled');
+    final cleanReason = (reason ?? '').trim();
+    final now = timestampNow();
+    await db.transaction((txn) async {
+      final invId = p['invoice_id'] as int?;
+      final amt = _safeInt(p['amount']) ?? 0;
+      if (invId != null && amt > 0 && p['type'] == 'in') {
+        final invRows = await txn.query('invoices', where: 'id = ?', whereArgs: [invId], limit: 1);
+        if (invRows.isNotEmpty && (invRows.first['status'] as String?)?.toLowerCase() != 'cancelled') {
+          final curPaid = invRows.first['amount_paid'] as int? ?? 0;
+          final invTotal = invRows.first['total'] as int? ?? 0;
+          final newPaid = (curPaid - amt).clamp(0, invTotal);
+          await txn.update('invoices', {
+            'amount_paid': newPaid,
+            'status': resolveInvoiceStatus(total: invTotal, amountPaid: newPaid),
+          }, where: 'id = ?', whereArgs: [invId]);
+        }
+      }
+      await txn.delete('ledger',
+          where: "business_id = ? AND ref_type = 'payment' AND ref_id = ?", whereArgs: [businessId, paymentId]);
+      final oldNotes = (p['notes'] as String?) ?? '';
+      await txn.update('payments', {
+        'cancelled_at': now,
+        'cancel_reason': cleanReason.isEmpty ? null : cleanReason,
+        'notes': '${oldNotes.isEmpty ? '' : '$oldNotes '}[CANCELLED${cleanReason.isEmpty ? '' : ': $cleanReason'}]'.trim(),
+      }, where: 'id = ?', whereArgs: [paymentId]);
+    });
+    await _audit(businessId,
+        action: 'cancel',
+        entity: 'payment',
+        entityId: paymentId,
+        before: {'amount': p['amount'], 'party_name': p['party_name'], 'date': p['date'], 'mode': p['mode'], 'type': p['type']},
+        after: {'status': 'Cancelled', 'reason': cleanReason.isEmpty ? 'Cancelled by user' : cleanReason, 'cancelled_at': now});
+    await _enqueueVoid(db, businessId, entity: 'payment', table: 'payments', id: paymentId, reason: cleanReason, at: now);
+  }
+
+  /// Sent as a delete carrying `cancelled: true`. Phones on 1.0.21+ cancel the
+  /// record and keep it; older versions delete it as before, which leaves the
+  /// same cash, stock and balances. The server's log keeps the full record.
+  Future<void> _enqueueVoid(Database db, int businessId,
+      {required String entity, required String table, required int id, required String reason, required String at}) async {
+    if (_isRemoteApply) return;
+    final uid = await _ensureRowUid(db, table, id);
+    final snap = await _syncSnapshot(db, table, id) ?? <String, dynamic>{};
+    try {
+      await _attachRefUids(db, snap);
+    } catch (_) {}
+    snap['cancelled'] = true;
+    snap['cancelReason'] = reason;
+    snap['cancelledAt'] = at;
+    await _enqueueSync(businessId, entity: entity, entityId: id, op: 'delete', uid: uid, payload: jsonEncode(snap));
+  }
+
+  String _purchaseNumberOf(Map<String, Object?> row) {
+    final desc = (row['description'] as String?) ?? '';
+    final m = RegExp(r'^Purchase (\S+)').firstMatch(desc);
+    return m?.group(1) ?? 'PUR-${row['id']}';
   }
 
   Future<void> deletePurchase(int businessId, int purchaseId) async {
@@ -2934,13 +3400,24 @@ class Repository {
     List<int>? invoiceIds,
     int? partyId,
     String? partyName,
+    /// Stable id of this save, made once when the form opened. Saving again
+    /// with the same id (double tap, retry) returns the record already saved.
+    String? requestUid,
   }) async {
     _requirePermission(partyType == 'supplier' ? StaffPermission.purchases : StaffPermission.paymentsIn);
     final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
     final allocations = <Map<String, Object?>>[];
+    var replayed = false;
     final id = await db.transaction<int>((txn) async {
+      final already = await _existingIdByUid(txn, 'payments', businessId, requestUid);
+      if (already != null) {
+        replayed = true;
+        return already;
+      }
       final isIn = partyType == 'customer';
       final paymentId = await txn.insert('payments', {
+        if (requestUid != null && requestUid.isNotEmpty) 'uid': requestUid,
         'business_id': businessId,
         'party_type': partyType,
         'party_id': partyId ?? 0,
@@ -3026,32 +3503,35 @@ class Repository {
           'note': '${advanceOnly ? 'Advance' : 'Payment'} $date',
         });
       }
+      // Payment and its sync entry are saved together.
+      final payRows = await txn.query('payments', where: 'id = ?', whereArgs: [paymentId], limit: 1);
+      final payMap = payRows.isNotEmpty ? Map<String, dynamic>.from(payRows.first) : <String, dynamic>{
+        'id': paymentId,
+        'business_id': businessId,
+        'party_type': partyType,
+        'party_id': partyId,
+        'party_name': partyName,
+        'amount': amount,
+        'mode': mode ?? 'Cash',
+        'date': date,
+        'type': partyType == 'customer' ? 'in' : 'out',
+        'reference': 'receipt',
+      };
+      payMap['businessId'] = businessId.toString();
+      payMap['partyType'] = payMap['party_type'] ?? partyType;
+      payMap['partyId'] = payMap['party_id']?.toString() ?? partyId?.toString();
+      payMap['partyName'] = payMap['party_name'] ?? partyName;
+      payMap['invoiceId'] = payMap['invoice_id']?.toString();
+      payMap['invoiceNumber'] = payMap['invoice_number'];
+      // How the amount was split across bills, so other phones apply it identically.
+      payMap['allocations'] = allocations;
+      payMap['updatedAt'] = DateTime.now().toIso8601String();
+      await _writeSyncRecord(txn, businessId, entity: 'payment', entityId: paymentId, op: 'create', payload: jsonEncode(payMap));
       return paymentId;
     });
+    if (replayed) return id;
     await _audit(businessId, action: 'create', entity: 'payment', entityId: id);
-    final payRows = await db.query('payments', where: 'id = ?', whereArgs: [id], limit: 1);
-    final payMap = payRows.isNotEmpty ? Map<String, dynamic>.from(payRows.first) : <String, dynamic>{
-      'id': id,
-      'business_id': businessId,
-      'party_type': partyType,
-      'party_id': partyId,
-      'party_name': partyName,
-      'amount': amount,
-      'mode': mode ?? 'Cash',
-      'date': date,
-      'type': partyType == 'customer' ? 'in' : 'out',
-      'reference': 'receipt',
-    };
-    payMap['businessId'] = businessId.toString();
-    payMap['partyType'] = payMap['party_type'] ?? partyType;
-    payMap['partyId'] = payMap['party_id']?.toString() ?? partyId?.toString();
-    payMap['partyName'] = payMap['party_name'] ?? partyName;
-    payMap['invoiceId'] = payMap['invoice_id']?.toString();
-    payMap['invoiceNumber'] = payMap['invoice_number'];
-    // How the amount was split across bills, so other phones apply it identically.
-    payMap['allocations'] = allocations;
-    payMap['updatedAt'] = DateTime.now().toIso8601String();
-    await _enqueueSync(businessId, entity: 'payment', entityId: id, op: 'create', payload: jsonEncode(payMap));
+    SyncEngine.instance.triggerSync();
     return id;
   }
 
@@ -3454,12 +3934,21 @@ class Repository {
     }
   }
 
-  Future<int> finalizeReturn(TransactionReturn ret) async {
+  Future<int> finalizeReturn(TransactionReturn ret, {String? requestUid}) async {
     _requirePermission(ret.partyType == 'supplier' ? StaffPermission.purchases : StaffPermission.returns);
     final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    var replayed = false;
     final id = await db.transaction<int>((txn) async {
       final bizId = ret.businessId ?? session.businessId!;
-      final retId = await txn.insert('returns', ret.toMap()..['business_id'] = bizId);
+      final already = await _existingIdByUid(txn, 'returns', bizId, requestUid);
+      if (already != null) {
+        replayed = true;
+        return already;
+      }
+      final retId = await txn.insert('returns', ret.toMap()
+        ..['business_id'] = bizId
+        ..addAll({if (requestUid != null && requestUid.isNotEmpty) 'uid': requestUid}));
 
       for (final line in ret.lines) {
         await txn.insert('return_items', {
@@ -3582,12 +4071,15 @@ class Repository {
         });
       }
 
+      // Returns change stock and the party's balance, so every phone needs
+      // them: the return and its sync entry are saved together.
+      await _writeSyncRecord(txn, ret.businessId ?? session.businessId!, entity: 'txn_return', entityId: retId, op: 'create');
       return retId;
     });
+    if (replayed) return id;
     await _audit(ret.businessId ?? session.businessId!,
         action: 'create', entity: 'return', entityId: id);
-    // Returns change stock and the party's balance, so every phone needs them.
-    await _enqueueSync(ret.businessId ?? session.businessId!, entity: 'txn_return', entityId: id, op: 'create');
+    SyncEngine.instance.triggerSync();
     return id;
   }
 
@@ -3672,45 +4164,12 @@ class Repository {
           'hsn': line.hsn,
         });
 
-        // Restock inventory & update product purchase price
-        if (line.productId != null) {
-          final prodRows = await txn.query('products', where: 'id = ?', whereArgs: [line.productId], limit: 1);
-          if (prodRows.isNotEmpty) {
-            final product = prodRows.first;
-            final stock = (product['stock'] as num?)?.toDouble() ?? 0;
-            final costAvg = (product['cost_average'] as int? ?? 0);
-            final oldStock = stock > 0 ? stock : 0.0;
-            final purchasePrice = (product['purchase_price'] as num?)?.toInt() ?? line.price;
-            final effectiveCostAvg = costAvg > 0 ? costAvg : purchasePrice;
-            final totalQty = oldStock + line.quantity;
-            final newAvg = totalQty > 0
-                ? ((effectiveCostAvg * oldStock + line.price * line.quantity) / totalQty).round()
-                : line.price;
-            final newStock = stock + line.quantity;
-
-            await txn.update('products', {
-              'stock': newStock,
-              'purchase_price': line.price,
-              'cost_average': newAvg,
-            }, where: 'id = ?', whereArgs: [line.productId]);
-
-            await txn.insert('stock_moves', {
-              'business_id': bizId,
-              'product_id': line.productId,
-              'change_qty': line.quantity,
-              'qty_after': newStock,
-              'move_type': 'purchase_order',
-              'ref_type': 'purchase_order',
-              'ref_id': orderId,
-              'date': order.date,
-            });
-          }
-        }
       }
       return orderId;
     });
     await _audit(bizId, action: 'create', entity: 'purchase_order', entityId: id);
-    // Receiving a PO adds stock and sets the purchase price on every phone.
+    // An order is only a plan: stock and purchase price change when it is
+    // converted to a purchase bill (the goods have arrived), never here.
     await _enqueueSync(bizId, entity: 'txn_purchase_order', entityId: id, op: 'create');
     return id;
   }
@@ -3798,7 +4257,10 @@ class Repository {
     await _enqueueSync(bizId, entity: 'txn_sales_order', entityId: order.id!, op: 'upsert');
   }
 
-  Future<void> updatePurchaseOrder(PurchaseOrder order) async {
+  /// [legacyStock] forces the old "an order adds stock" rule (an edit sent by
+  /// an older app version); by default it applies only to orders that already
+  /// added stock when they were saved.
+  Future<void> updatePurchaseOrder(PurchaseOrder order, {bool? legacyStock}) async {
     _requirePermission(StaffPermission.purchases);
     final db = await _database;
     final bizId = order.businessId ?? session.businessId!;
@@ -3810,7 +4272,8 @@ class Repository {
         whereArgs: [order.id, bizId],
       );
 
-      // Revert previous stock moves for this PO
+      // Orders saved by older app versions added stock when saved. Those keep
+      // their stock in step with the edited lines; new orders never add stock.
       final prevMoves = await txn.query('stock_moves',
           where: "business_id = ? AND ref_type = 'purchase_order' AND ref_id = ?",
           whereArgs: [bizId, order.id]);
@@ -3825,6 +4288,7 @@ class Repository {
           }
         }
       }
+      final applyLegacyStock = legacyStock ?? prevMoves.isNotEmpty;
       await txn.delete('stock_moves',
           where: "business_id = ? AND ref_type = 'purchase_order' AND ref_id = ?",
           whereArgs: [bizId, order.id]);
@@ -3847,8 +4311,8 @@ class Repository {
           'hsn': line.hsn,
         });
 
-        // Apply updated stock and purchase price
-        if (line.productId != null) {
+        // Older order that already added stock: keep it in step.
+        if (applyLegacyStock && line.productId != null) {
           final prodRows = await txn.query('products', where: 'id = ?', whereArgs: [line.productId], limit: 1);
           if (prodRows.isNotEmpty) {
             final product = prodRows.first;
@@ -4393,10 +4857,17 @@ class Repository {
       syncedUid = await _existingUid(db, 'purchase_orders', orderId);
     } catch (_) {}
     await db.transaction((txn) async {
-      // Revert stock moves for this PO
-      final prevMoves = await txn.query('stock_moves',
-          where: "business_id = ? AND ref_type = 'purchase_order' AND ref_id = ?",
-          whereArgs: [businessId, orderId]);
+      // Older orders added stock when saved. Deleting one that was never
+      // converted takes that stock back; once converted to a bill the goods
+      // have arrived, so the stock stays.
+      final statusRows = await txn.query('purchase_orders',
+          columns: ['status'], where: 'business_id = ? AND id = ?', whereArgs: [businessId, orderId], limit: 1);
+      final converted = statusRows.isNotEmpty && (statusRows.first['status'] as String?) == 'Converted';
+      final prevMoves = converted
+          ? const <Map<String, Object?>>[]
+          : await txn.query('stock_moves',
+              where: "business_id = ? AND ref_type = 'purchase_order' AND ref_id = ?",
+              whereArgs: [businessId, orderId]);
       for (final m in prevMoves) {
         final pid = m['product_id'] as int?;
         final change = (m['change_qty'] as num?)?.toDouble() ?? 0.0;
@@ -4805,6 +5276,16 @@ class Repository {
     final bizId = session.businessId!;
     final po = await purchaseOrder(bizId, orderId);
     if (po == null) throw StateError('Purchase order not found');
+    if (po.status == 'Converted') throw StateError('Purchase order has already been converted to a purchase bill.');
+    // Orders saved by older app versions already added their stock.
+    final oldMoves = await db.query('stock_moves',
+        columns: ['id'],
+        where: "business_id = ? AND ref_type = 'purchase_order' AND ref_id = ?",
+        whereArgs: [bizId, orderId],
+        limit: 1);
+    final stockAlreadyAdded = oldMoves.isNotEmpty;
+    await AppDatabase.ensureSyncSchema(db);
+    final poUid = await _ensureRowUid(db, 'purchase_orders', orderId);
 
     final items = <(int?, String, double, int, int)>[];
     for (final l in po.lines) {
@@ -4827,6 +5308,9 @@ class Repository {
       amountPaid: 0,
       notes: 'Converted from Purchase Order ${po.number}',
       isConvertedFromPO: true,
+      poStockAlreadyAdded: stockAlreadyAdded,
+      // One order makes one bill, even if Convert runs twice.
+      requestUid: poUid == null ? null : '$poUid-bill',
     );
 
     await db.update('purchase_orders', {
@@ -5008,16 +5492,18 @@ class Repository {
 
   Future<List<Payment>> payments(int businessId) async {
     final db = await _database;
+    await AppDatabase.ensureVoidColumns(db);
     final rows = await db.query('payments',
-        where: 'business_id = ?', whereArgs: [businessId],
+        where: "business_id = ? AND (cancelled_at IS NULL OR cancelled_at = '')", whereArgs: [businessId],
         orderBy: 'date DESC, id DESC');
     return rows.map(Payment.fromMap).toList();
   }
 
   Future<List<Expense>> expenses(int businessId) async {
     final db = await _database;
+    await AppDatabase.ensureVoidColumns(db);
     final rows = await db.query('expenses',
-        where: 'business_id = ?', whereArgs: [businessId],
+        where: "business_id = ? AND (cancelled_at IS NULL OR cancelled_at = '')", whereArgs: [businessId],
         orderBy: 'date DESC, id DESC');
     return rows.map(Expense.fromMap).toList();
   }
@@ -5776,6 +6262,13 @@ class Repository {
 
     final status = (data['status'] ?? '').toString();
     final remoteCancelled = status.toLowerCase() == 'cancelled';
+    // How the sending phone treated money already paid on the cancelled bill.
+    // Missing: an older app version, which removed the payment.
+    final remoteCancelMoney = switch ((data['paidMoneyOnCancel'] ?? '').toString()) {
+      'advance' => 'advance',
+      'refund' => 'refund',
+      _ => 'legacyRemove',
+    };
     final items = data['items'] is List ? data['items'] as List : const [];
     final customerId = await _localParty(db, 'customers', bizId, data['customer_uid'] ?? data['customerUid'], customerName);
     final amountPaid = _safeInt(data['amount_paid'] ?? data['amountPaid']) ?? 0;
@@ -5798,7 +6291,13 @@ class Repository {
         lines: await _linesFromRemote(db, bizId, items),
         paymentMode: s('payment_mode', 'paymentMode'),
         notes: s('notes'),
-        amountPaid: remoteCancelled ? 0 : amountPaid,
+        // A bill cancelled on a 1.0.21+ phone keeps its payment as an advance
+        // (or refund), so it is created with that payment first.
+        amountPaid: !remoteCancelled
+            ? amountPaid
+            : remoteCancelMoney == 'legacyRemove'
+                ? 0
+                : (_safeInt(data['paidOnCancel']) ?? amountPaid),
         shipToName: s('ship_to_name'),
         shipToAddress: s('ship_to_address'),
         shipToState: s('ship_to_state'),
@@ -5812,7 +6311,10 @@ class Repository {
         reverseCharge: (_safeInt(data['reverse_charge']) ?? 0) == 1,
         customFieldsJson: s('custom_fields_json'),
       );
-      if (remoteCancelled) await cancelInvoice(bizId, invoiceId);
+      if (remoteCancelled) {
+        await cancelInvoice(bizId, invoiceId,
+            paidMoney: remoteCancelMoney, refundMode: data['refundMode']?.toString());
+      }
     } else {
       invoiceId = row['id'] as int;
       // Audit trail: this phone's version of the bill is replaced by another device's.
@@ -5828,7 +6330,10 @@ class Repository {
       });
       final localCancelled = (row['status']?.toString().toLowerCase() ?? '') == 'cancelled';
       if (remoteCancelled) {
-        if (!localCancelled) await cancelInvoice(bizId, invoiceId);
+        if (!localCancelled) {
+          await cancelInvoice(bizId, invoiceId,
+              paidMoney: remoteCancelMoney, refundMode: data['refundMode']?.toString());
+        }
       } else if (items.isNotEmpty) {
         await updateSale(
           businessId: bizId,
@@ -5895,7 +6400,14 @@ class Repository {
     }
 
     if (op == 'delete') {
-      if (row != null) await deletePayment(bizId, row['id'] as int);
+      if (row == null) return;
+      if (data['cancelled'] == true) {
+        if ((row['cancelled_at'] as String?)?.isNotEmpty != true) {
+          await cancelPayment(bizId, row['id'] as int, reason: data['cancelReason']?.toString());
+        }
+      } else {
+        await deletePayment(bizId, row['id'] as int);
+      }
       return;
     }
     if (row != null) {
@@ -5904,7 +6416,7 @@ class Repository {
     }
     // Payments made inside a bill, purchase or expense arrive with that record.
     final reference = (data['reference'] ?? '').toString();
-    if (type == 'expense' || reference == 'initial_sale' || reference == 'initial_purchase') return;
+    if (type == 'expense' || reference == 'initial_sale' || reference == 'initial_purchase' || reference == 'cancel_refund') return;
     if (amount <= 0) return;
 
     final partyType = (data['party_type'] ?? data['partyType'] ?? 'customer').toString();
@@ -6002,7 +6514,14 @@ class Repository {
     }
 
     if (op == 'delete') {
-      if (row != null) await deletePurchase(bizId, row['id'] as int);
+      if (row == null) return;
+      if (data['cancelled'] == true) {
+        if ((row['cancelled_at'] as String?)?.isNotEmpty != true) {
+          await cancelPurchase(bizId, row['id'] as int, reason: data['cancelReason']?.toString());
+        }
+      } else {
+        await deletePurchase(bizId, row['id'] as int);
+      }
       return;
     }
 
@@ -6061,6 +6580,7 @@ class Repository {
         notes: notes,
         purchaseNumber: number.isEmpty ? null : number,
         isConvertedFromPO: data['isConvertedFromPO'] == true,
+        poStockAlreadyAdded: data['poStockAlreadyAdded'] != false,
       );
       if (uid != null) await db.update('expenses', {'uid': uid}, where: 'id = ?', whereArgs: [newId]);
     }
@@ -6432,11 +6952,31 @@ class Repository {
       notes: data['notes']?.toString(),
       lines: await _remoteLines(db, bizId, data),
     );
+    // Sent by an older app version: that phone added the stock when the order
+    // was saved (and its bill will not add it), so this phone does the same.
+    final fromOlderApp = data['stockOnConvert'] != true;
     if (row != null) {
-      await updatePurchaseOrder(order);
+      await updatePurchaseOrder(order, legacyStock: fromOlderApp ? true : null);
     } else {
       final id = await finalizePurchaseOrder(order);
       await db.update('purchase_orders', {'uid': uid}, where: 'id = ?', whereArgs: [id]);
+      if (fromOlderApp) {
+        await updatePurchaseOrder(
+            PurchaseOrder(
+              id: id,
+              businessId: order.businessId,
+              number: order.number,
+              supplierId: order.supplierId,
+              supplierName: order.supplierName,
+              date: order.date,
+              expectedDate: order.expectedDate,
+              status: order.status,
+              total: order.total,
+              notes: order.notes,
+              lines: order.lines,
+            ),
+            legacyStock: true);
+      }
     }
   }
 
@@ -6544,7 +7084,7 @@ class Repository {
     final salesToday = await sumOf('invoices', 'total', "business_id = ? AND $dateFilter AND status != 'Cancelled'", [businessId, ...dateArgs]);
     final taxableToday = await sumOf('invoices', 'CASE WHEN taxable > 0 THEN taxable ELSE total END', "business_id = ? AND $dateFilter AND status != 'Cancelled'", [businessId, ...dateArgs]);
     final returnsToday = await sumOf('returns', 'taxable', "business_id = ? AND $dateFilter AND party_type = 'customer'", [businessId, ...dateArgs]);
-    final purchasesToday = await sumOf('expenses', 'amount', "business_id = ? AND $dateFilter AND category = 'Purchase'", [businessId, ...dateArgs]);
+    final purchasesToday = await sumOf('expenses', 'amount', "business_id = ? AND $dateFilter AND category = 'Purchase' AND (cancelled_at IS NULL OR cancelled_at = '')", [businessId, ...dateArgs]);
     final expensesToday = await sumOf('expenses', 'amount', "business_id = ? AND $dateFilter AND category != 'Purchase'", [businessId, ...dateArgs]);
     final cogsToday = await sumOf('ledger', 'debit - credit', "business_id = ? AND $dateFilter AND account = 'cogs'", [businessId, ...dateArgs]);
     final receivables = await db.rawQuery(
@@ -6658,7 +7198,7 @@ class Repository {
     final prevSales = await sumOf('invoices', 'total', "business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled'", [businessId, prevFrom, prevTo]);
     final prevTaxable = await sumOf('invoices', 'CASE WHEN taxable > 0 THEN taxable ELSE total END', "business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled'", [businessId, prevFrom, prevTo]);
     final prevReturns = await sumOf('returns', 'taxable', "business_id = ? AND date >= ? AND date <= ? AND party_type = 'customer'", [businessId, prevFrom, prevTo]);
-    final prevPurchases = await sumOf('expenses', 'amount', "business_id = ? AND date >= ? AND date <= ? AND category = 'Purchase'", [businessId, prevFrom, prevTo]);
+    final prevPurchases = await sumOf('expenses', 'amount', "business_id = ? AND date >= ? AND date <= ? AND category = 'Purchase' AND (cancelled_at IS NULL OR cancelled_at = '')", [businessId, prevFrom, prevTo]);
     final prevExpenses = await sumOf('expenses', 'amount', "business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase'", [businessId, prevFrom, prevTo]);
     final prevCogs = await sumOf('ledger', 'debit - credit', "business_id = ? AND date >= ? AND date <= ? AND account = 'cogs'", [businessId, prevFrom, prevTo]);
 
@@ -6943,7 +7483,7 @@ class Repository {
     final today = todayIso();
     final rows = await db.rawQuery(
       "SELECT COUNT(*) AS c, COALESCE(SUM(total - amount_paid), 0) AS s "
-      "FROM invoices WHERE business_id = ? AND status != 'Paid' AND due_date IS NOT NULL AND due_date < ?",
+      "FROM invoices WHERE business_id = ? AND status != 'Paid' AND status != 'Cancelled' AND due_date IS NOT NULL AND due_date < ?",
       [businessId, today],
     );
     if (rows.isEmpty) return (0, 0);
@@ -6970,7 +7510,7 @@ class Repository {
     final today = todayIso();
     final rows = await db.query(
       'invoices',
-      where: "business_id = ? AND status != 'Paid' AND due_date IS NOT NULL AND due_date < ?",
+      where: "business_id = ? AND status != 'Paid' AND status != 'Cancelled' AND due_date IS NOT NULL AND due_date < ?",
       whereArgs: [businessId, today],
       orderBy: 'due_date ASC',
     );
@@ -6980,7 +7520,7 @@ class Repository {
   Future<List<Invoice>> overdueOrUnpaidInvoices(int businessId) async {
     final db = await _database;
     final rows = await db.query('invoices',
-        where: "business_id = ? AND status != 'Paid'", whereArgs: [businessId],
+        where: "business_id = ? AND status != 'Paid' AND status != 'Cancelled'", whereArgs: [businessId],
         orderBy: 'date ASC', limit: 30);
     return rows.map(Invoice.fromMap).toList();
   }
@@ -7005,7 +7545,7 @@ class Repository {
 
       final invRows = await db.query(
         'invoices',
-        where: "business_id = ? AND customer_id = ? AND status != 'Paid'",
+        where: "business_id = ? AND customer_id = ? AND status != 'Paid' AND status != 'Cancelled'",
         whereArgs: [businessId, c.id],
         orderBy: 'due_date ASC, date ASC',
       );
@@ -7070,7 +7610,7 @@ class Repository {
     // Include walk-in/unassigned unpaid invoices if any
     final walkInRows = await db.query(
       'invoices',
-      where: "business_id = ? AND (customer_id IS NULL OR customer_id = 0) AND status != 'Paid'",
+      where: "business_id = ? AND (customer_id IS NULL OR customer_id = 0) AND status != 'Paid' AND status != 'Cancelled'",
       whereArgs: [businessId],
       orderBy: 'due_date ASC, date ASC',
     );
@@ -7227,10 +7767,10 @@ class Repository {
 
     final sales = await sumOf('invoices', 'total', 'business_id = ? AND $dateClause', [businessId, ...dateArgs]);
     final taxable = await sumOf('invoices', 'taxable', 'business_id = ? AND $dateClause', [businessId, ...dateArgs]);
-    final purchases = await sumOf('expenses', 'amount', "business_id = ? AND $dateClause AND category = 'Purchase'", [businessId, ...dateArgs]);
+    final purchases = await sumOf('expenses', 'amount', "business_id = ? AND $dateClause AND category = 'Purchase' AND (cancelled_at IS NULL OR cancelled_at = '')", [businessId, ...dateArgs]);
     final expenses = await sumOf('expenses', 'amount', "business_id = ? AND $dateClause AND category != 'Purchase'", [businessId, ...dateArgs]);
     final cogs = await sumOf('ledger', 'debit', "business_id = ? AND $dateClause AND account = 'cogs'", [businessId, ...dateArgs]);
-    final collected = await sumOf('payments', 'amount', "business_id = ? AND $dateClause AND type = 'in'", [businessId, ...dateArgs]);
+    final collected = await sumOf('payments', 'amount', "business_id = ? AND $dateClause AND type = 'in' AND (cancelled_at IS NULL OR cancelled_at = '')", [businessId, ...dateArgs]);
     return {
       'sales': sales,
       'taxable': taxable,
@@ -7327,7 +7867,7 @@ class Repository {
 
     final totalOutputTax = totalOutputCgst + totalOutputSgst + totalOutputIgst;
 
-    final expWhere = <String>["business_id = ? AND category = 'Purchase'"];
+    final expWhere = <String>["business_id = ? AND category = 'Purchase' AND (cancelled_at IS NULL OR cancelled_at = '')"];
     final expArgs = <Object?>[businessId];
     if (fromDate != null) {
       expWhere.add('date >= ?');
@@ -7360,7 +7900,7 @@ class Repository {
         ), 0) AS real_itc
         FROM purchase_items pi
         JOIN expenses e ON pi.purchase_id = e.id
-        WHERE e.business_id = ? AND e.category = 'Purchase'
+        WHERE e.business_id = ? AND e.category = 'Purchase' AND (e.cancelled_at IS NULL OR e.cancelled_at = '')
         ${fromDate != null ? "AND e.date >= '$fromDate'" : ''}
         ${toDate != null ? "AND e.date <= '$toDate'" : ''}
       ''', [businessId]);
@@ -7610,7 +8150,7 @@ class Repository {
 
   Future<List<Gstr2bEntry>> getGstr2bData(int businessId, {DateTime? from, DateTime? to}) async {
     final db = await _database;
-    final where = <String>['business_id = ?', "category = 'Purchase'"];
+    final where = <String>['business_id = ?', "category = 'Purchase'", "(cancelled_at IS NULL OR cancelled_at = '')"];
     final args = <Object?>[businessId];
     if (from != null) {
       where.add('date >= ?');
@@ -7804,7 +8344,8 @@ class Repository {
         amount: amt,
         paidAmount: amt,
         outstandingAmount: 0,
-        status: 'Paid',
+        // Cancelled bills stay listed (like cancelled sales bills), marked.
+        status: (r['cancelled_at'] as String?)?.isNotEmpty == true ? 'Cancelled' : 'Paid',
         paymentMode: r['mode'] as String?,
         notes: r['description'] as String?,
         refId: r['id'] as int,
@@ -7850,7 +8391,7 @@ class Repository {
         amount: amt,
         paidAmount: amt,
         outstandingAmount: 0,
-        status: 'Completed',
+        status: (r['cancelled_at'] as String?)?.isNotEmpty == true ? 'Cancelled' : 'Completed',
         paymentMode: r['mode'] as String?,
         notes: note,
         refId: r['invoice_id'] as int?,

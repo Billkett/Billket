@@ -16,6 +16,47 @@ const SINGLE_DEVICE_TIERS = new Set(['free', 'starter']);
  * Never restricted: the superuser 999999999, the Play Store test / demo store
  * (9999999999, "Billket Superstore") and admins.
  */
+/** Plans with continuous multi-phone cloud sync. */
+const SYNC_TIERS = new Set(['silver', 'gold', 'business_pro']);
+/** Plans with cloud backup & restore (Starter: cloud save, no sync). */
+const BACKUP_TIERS = new Set(['starter', 'silver', 'gold', 'business_pro']);
+
+function isExemptAccount(
+  user: { email?: string | null; role?: string | null },
+  business: { name?: string | null; phone?: string | null; email?: string | null },
+): boolean {
+  if (user.role === 'admin' || user.role === 'superadmin') return true;
+  const digits = (v: unknown) => String(v ?? '').replace(/\D/g, '');
+  const userDigits = digits(String(user.email ?? '').split('@')[0]);
+  if (userDigits === '999999999' || userDigits.endsWith('9999999999')) return true;
+  if (digits(business.phone).endsWith('9999999999') || digits(business.phone) === '999999999') return true;
+  if ((business.name ?? '').trim().toLowerCase() === 'billket superstore') return true;
+  return business.email === 'playstore.test@billapp.in' || user.email === 'playstore.test@billapp.in';
+}
+
+/**
+ * Does this business's plan include [feature]?
+ *  - Free: nothing in the cloud (everything stays on the phone).
+ *  - Starter: cloud backup & restore, no sync.
+ *  - Silver and above: backup and multi-phone sync.
+ * Exempt accounts (999999999, demo store, admins) always may. Nothing is ever
+ * deleted when a plan does not include a feature; the request is just refused.
+ */
+export async function planAllowsCloud(businessId: string, feature: 'sync' | 'backup'): Promise<boolean> {
+  try {
+    const business = await prisma.business.findUnique({
+      where: { id: businessId },
+      select: { id: true, name: true, phone: true, email: true, owner: { select: { email: true, role: true } } },
+    });
+    if (!business) return false;
+    if (isExemptAccount(business.owner ?? {}, business)) return true;
+    const status = await getBusinessSubscriptionStatus(business.id);
+    return (feature === 'sync' ? SYNC_TIERS : BACKUP_TIERS).has(String(status.tier));
+  } catch {
+    return true; // never lock anyone out because of a lookup problem
+  }
+}
+
 export async function allowsManyPhones(
   user: { email?: string | null; role?: string | null },
   business: { id: string; name?: string | null; phone?: string | null; email?: string | null },

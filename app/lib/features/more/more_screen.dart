@@ -255,21 +255,8 @@ class _MoreTabState extends State<MoreTab> {
         ],
         visible: session.canManageBusinessSettings,
         onTap: () {
-          if (!SubscriptionService.instance.canAccessBackup) {
-            UpgradePaywallSheet.show(
-              context,
-              featureName: 'Cloud & Local Data Backup',
-              description: 'Encrypted automatic data backup and device restore is available on Starter and higher plans.',
-              requiredTier: SubscriptionTier.starter,
-              bulletPoints: const [
-                'Encrypted Daily Data Backup',
-                'Export backups to Google Drive or Local Storage',
-                'Seamless device-to-device restore',
-                'Zero data loss guarantee',
-              ],
-            );
-            return;
-          }
+          // Everyone can open it: a customer whose plan ended can still see and
+          // restore their own backups. Making a new backup needs Starter or above.
           CloudBackupSheet.show(context);
         },
         trailing: Container(
@@ -1665,21 +1652,8 @@ class _BackupExportScreenState extends State<BackupExportScreen> {
                   icon: const Icon(Icons.cloud_upload_rounded, size: 18),
                   label: const Text('Open Cloud Backup Vault'),
                   onPressed: () {
-                    if (!SubscriptionService.instance.canAccessBackup) {
-                      UpgradePaywallSheet.show(
-                        context,
-                        featureName: 'Cloud & Local Data Backup',
-                        description: 'Encrypted automatic data backup and device restore is available on Starter and higher plans.',
-                        requiredTier: SubscriptionTier.starter,
-                        bulletPoints: const [
-                          'Encrypted Daily Data Backup',
-                          'Export backups to Google Drive or Local Storage',
-                          'Seamless device-to-device restore',
-                          'Zero data loss guarantee',
-                        ],
-                      );
-                      return;
-                    }
+                    // Everyone can open it: a customer whose plan ended can still see and
+                    // restore their own backups. Making a new backup needs Starter or above.
                     CloudBackupSheet.show(context);
                   },
                 ),

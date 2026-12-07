@@ -5,7 +5,7 @@ import Razorpay from 'razorpay';
 
 import { config } from '../src/config.js';
 import { prisma } from '../src/services/db.js';
-import {
+import { reconcilePendingSubscriptionOrders,
   createSubscriptionOrder,
   verifySubscriptionPayment,
   handleRazorpayWebhook,
@@ -111,6 +111,9 @@ test('Isolated payment hardening tests with mocked Razorpay', async (t) => {
           mockOrderSequence += 1;
           return { id: `order_mock_${mockOrderSequence}` };
         },
+        fetchPayments: async (orderId: string) => ({
+          items: [...payments.values()].filter((p: any) => p.order_id === orderId),
+        }),
       };
 
       this.payments = {
@@ -134,7 +137,10 @@ test('Isolated payment hardening tests with mocked Razorpay', async (t) => {
       });
 
       assert.equal(result.orderId, 'order_mock_1');
-      assert.equal(result.amount, 149900);
+      // Silver ₹1699 + 18% GST ₹305.82 = ₹2004.82
+      assert.equal(result.amount, 200482);
+      assert.equal(result.baseAmount, 169900);
+      assert.equal(result.gstAmount, 30582);
       assert.equal(result.currency, 'INR');
       assert.equal(orderRequests.length, 1);
 
@@ -143,7 +149,7 @@ test('Isolated payment hardening tests with mocked Razorpay', async (t) => {
       });
 
       assert.equal(saved?.status, 'created');
-      assert.equal(saved?.amount, 149900);
+      assert.equal(saved?.amount, 200482);
       assert.equal(saved?.businessId, business.id);
 
       orderIds.push(result.orderId);
@@ -424,8 +430,75 @@ test('Isolated payment hardening tests with mocked Razorpay', async (t) => {
 
       assert.equal(quote.targetPriceInPaise, 499900);
       assert.equal(quote.creditInPaise, 299900);
-      assert.equal(quote.netPayableInPaise, 200000);
+      assert.equal(quote.baseInPaise, 200000);
+      assert.equal(quote.gstInPaise, 36000);
+      assert.equal(quote.netPayableInPaise, 236000);
       assert.equal(quote.isUpgrade, true);
+    });
+
+    await t.test('new prices with 18% GST; existing subscribers keep the price they bought at', async () => {
+      const expiry = new Date(Date.now() + 100 * 24 * 60 * 60 * 1000);
+
+      // A new customer buying Starter: ₹799 + ₹143.82 GST.
+      const fresh = await makeBusiness();
+      const starterQuote = await calculateUpgradeQuote(fresh.id, 'starter');
+      assert.equal(starterQuote.baseInPaise, 79900);
+      assert.equal(starterQuote.gstInPaise, 14382);
+      assert.equal(starterQuote.netPayableInPaise, 94282);
+
+      // An existing Starter bought at ₹579 (old order, no price recorded):
+      // credit ₹579 → Silver ₹1699 − ₹579 = ₹1120 + ₹201.60 GST.
+      const oldStarter = await makeBusiness('starter', expiry);
+      await prisma.subscriptionOrder.create({
+        data: { orderId: `order_old_starter_${crypto.randomUUID()}`, businessId: oldStarter.id, tier: 'starter',
+          amount: 57900, currency: 'INR', status: 'paid', paidAt: new Date() },
+      });
+      const oldQuote = await calculateUpgradeQuote(oldStarter.id, 'silver');
+      assert.equal(oldQuote.creditInPaise, 57900);
+      assert.equal(oldQuote.baseInPaise, 112000);
+      assert.equal(oldQuote.gstInPaise, 20160);
+      assert.equal(oldQuote.netPayableInPaise, 132160);
+
+      // A Starter bought at the new ₹799 (+GST) credits ₹799 (GST is not credited).
+      const newStarter = await makeBusiness('starter', expiry);
+      await prisma.subscriptionOrder.create({
+        data: { orderId: `order_new_starter_${crypto.randomUUID()}`, businessId: newStarter.id, tier: 'starter',
+          amount: 94282, currency: 'INR', status: 'paid', paidAt: new Date(),
+          notes: JSON.stringify({ planPriceInPaise: 79900, gstInPaise: 14382 }) },
+      });
+      const newQuote = await calculateUpgradeQuote(newStarter.id, 'silver');
+      assert.equal(newQuote.creditInPaise, 79900);
+      assert.equal(newQuote.baseInPaise, 90000);
+      assert.equal(newQuote.netPayableInPaise, 106200);
+
+      // Downgrades are allowed and charged in full (+GST).
+      const down = await calculateUpgradeQuote(newStarter.id, 'starter');
+      assert.equal(down.creditInPaise, 0);
+      assert.equal(down.netPayableInPaise, 94282);
+    });
+
+    await t.test('a paid order whose confirmation never arrived is activated by the server check, once', async () => {
+      const paidBiz = await makeBusiness();
+      const lost = await makeOrder(paidBiz.id, 'silver', 200482);
+      mockPayment(`pay_lost_${crypto.randomUUID()}`, lost.orderId, 200482);
+      const short = await makeBusiness();
+      const wrong = await makeOrder(short.id, 'silver', 200482);
+      mockPayment(`pay_short_${crypto.randomUUID()}`, wrong.orderId, 100);
+      const unpaid = await makeBusiness();
+      await makeOrder(unpaid.id, 'starter', 94282);
+
+      const first = await reconcilePendingSubscriptionOrders();
+      assert.ok(first.activated >= 1);
+      const saved = await prisma.subscriptionOrder.findUnique({ where: { orderId: lost.orderId } });
+      assert.equal(saved?.status, 'paid');
+      assert.equal((await prisma.business.findUnique({ where: { id: paidBiz.id } }))?.subscriptionTier, 'silver');
+      assert.equal((await prisma.subscriptionOrder.findUnique({ where: { orderId: wrong.orderId } }))?.status, 'created',
+        'a payment of the wrong amount is never accepted');
+      assert.equal((await prisma.business.findUnique({ where: { id: unpaid.id } }))?.subscriptionTier, 'free');
+
+      const again = await reconcilePendingSubscriptionOrders();
+      assert.equal((await prisma.subscriptionOrder.count({ where: { orderId: lost.orderId, status: 'paid' } })), 1);
+      assert.ok(again.checked >= 0);
     });
 
     console.log('All payment-hardening test cases completed.');

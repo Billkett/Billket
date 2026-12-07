@@ -88,6 +88,23 @@ class SyncService {
   }
 
 
+  /// This phone's invoice series letter ('' = plain series). Null when the
+  /// server cannot answer yet (offline, or a server without this feature).
+  Future<String?> invoiceSeries(dynamic businessId, String deviceId) async {
+    try {
+      final response = await _client.post(
+        '/api/v1/sync/invoice-series',
+        {'deviceId': deviceId},
+        headers: {'X-Business-Id': businessId.toString()},
+      );
+      if (response.statusCode != 200) return null;
+      final code = (jsonDecode(response.body) as Map)['code'];
+      return code is String ? code : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Map<String, dynamic>> pull(dynamic businessId, {String? since, int limit = 100}) async {
     final query = since != null && since.isNotEmpty ? '?since=$since&limit=$limit' : '?limit=$limit';
     final response = await _client.get(

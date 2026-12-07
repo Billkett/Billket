@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/barcode_match.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/dates.dart';
@@ -401,19 +402,10 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
     final clean = rawCode.trim();
     if (clean.isEmpty) return;
     final allProds = products ?? const <Product>[];
-    final lower = clean.toLowerCase();
-    Product? found;
-    for (final p in allProds) {
-      if ((p.barcode?.trim().toLowerCase() == lower) ||
-          (p.sku?.trim().toLowerCase() == lower) ||
-          (p.itemCode?.trim().toLowerCase() == lower)) {
-        found = p;
-        break;
-      }
-    }
+    final Product? found = BarcodeMatch.find(allProds, clean);
     if (found != null) {
       setState(() {
-        _addOrMergeProduct(found!, quantity: 1);
+        _addOrMergeProduct(found, quantity: 1);
       });
       showAppMessage(context, 'Scanned: ${found.name}');
     } else {

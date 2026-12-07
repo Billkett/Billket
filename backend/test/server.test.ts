@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { app } from '../src/server.js';
+import { givePlan } from './plan-helper.js';
 import { prisma } from '../src/services/db.js';
 
 test('GET /health is public', async () => {
@@ -108,6 +109,7 @@ test('Full Business Flow: Entities, Sync Push & Pull', async () => {
   });
   assert.equal(bizRes.statusCode, 201);
   const business = bizRes.json() as { id: string; name: string };
+  await givePlan(business.id);
   const bizHeaders = { ...authHeaders, 'x-business-id': business.id };
 
   // 3. Create Supplier
@@ -365,6 +367,7 @@ test('Tenant Cloud Backup Engine: Upload, List, Download, and Delete snapshots',
     payload: { name: 'Backup Test Store' },
   });
   const business = bizRes.json() as { id: string };
+  await givePlan(business.id);
   const authHeaders = {
     authorization: `Bearer ${token}`,
     'x-business-id': business.id,
@@ -445,6 +448,7 @@ test('Batch Sync Push & Delta Pull: Process multiple entities and stock moves', 
     payload: { name: 'Batch Store' },
   });
   const business = bizRes.json() as { id: string };
+  await givePlan(business.id);
   const authHeaders = {
     authorization: `Bearer ${token}`,
     'x-business-id': business.id,
@@ -511,6 +515,7 @@ test('Sync Engine: Quotations, Orders, Challans, Returns, Purchases with items a
   assert.equal(regRes.statusCode, 201);
   const { token, business } = regRes.json() as any;
   assert.ok(business?.id, 'Registration should provision the initial business');
+  await givePlan(business.id);
   const authHeaders = {
     authorization: `Bearer ${token}`,
     'x-business-id': business.id,
@@ -678,6 +683,7 @@ test('Sync Engine: accepts op: update, handles business and staff sync payloads 
   });
   const businesses = bizRes.json() as any[];
   const business = businesses[0];
+  await givePlan(business.id);
   const authHeaders = {
     authorization: `Bearer ${token}`,
     'x-business-id': business.id,

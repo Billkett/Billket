@@ -5,18 +5,24 @@ import 'package:billket/core/session.dart';
 
 void main() {
   group('Saved server address upgrade', () {
-    test('this build points at the current server', () {
-      expect(ApiClient.defaultBaseUrl, 'http://13.234.99.66');
+    test('this build points at the secure server', () {
+      expect(ApiClient.defaultBaseUrl, 'https://api.billket.com');
+    });
+
+    test('the old unencrypted address moves to HTTPS', () {
+      for (final old in ['http://13.234.99.66', 'http://13.234.99.66/', 'http://13.234.99.66:4000']) {
+        expect(ApiClient.upgradeSavedBaseUrl(old, ApiClient.defaultBaseUrl), 'https://api.billket.com');
+      }
     });
 
     test('old 43.204.237.49 address moves to the new default', () {
       expect(
-        ApiClient.upgradeSavedBaseUrl('http://43.204.237.49', 'http://13.234.99.66'),
-        'http://13.234.99.66',
+        ApiClient.upgradeSavedBaseUrl('http://43.204.237.49', 'https://api.billket.com'),
+        'https://api.billket.com',
       );
       expect(
-        ApiClient.upgradeSavedBaseUrl('http://43.204.237.49:4000/', 'http://13.234.99.66'),
-        'http://13.234.99.66',
+        ApiClient.upgradeSavedBaseUrl('http://43.204.237.49:4000/', 'https://api.billket.com'),
+        'https://api.billket.com',
       );
       expect(
         ApiClient.upgradeSavedBaseUrl('http://43.204.237.49', 'https://api.example.in/'),
@@ -42,13 +48,20 @@ void main() {
       );
     });
 
+    test('phone on the old unencrypted address moves to HTTPS on load', () async {
+      SharedPreferences.setMockInitialValues({'api.base_url': 'http://13.234.99.66'});
+      final client = ApiClient();
+      await client.ensureReady();
+      expect(client.baseUrl, 'https://api.billket.com');
+    });
+
     test('saved old address is rewritten on load', () async {
       SharedPreferences.setMockInitialValues({'api.base_url': 'http://43.204.237.49'});
       final client = ApiClient();
       await client.ensureReady();
-      expect(client.baseUrl, 'http://13.234.99.66');
+      expect(client.baseUrl, 'https://api.billket.com');
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('api.base_url'), 'http://13.234.99.66');
+      expect(prefs.getString('api.base_url'), 'https://api.billket.com');
     });
   });
 

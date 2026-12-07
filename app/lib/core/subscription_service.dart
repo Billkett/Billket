@@ -46,9 +46,9 @@ enum SubscriptionTier {
       case SubscriptionTier.free:
         return 0;
       case SubscriptionTier.starter:
-        return 579;
+        return 799;
       case SubscriptionTier.silver:
-        return 1499;
+        return 1699;
       case SubscriptionTier.gold:
         return 2999;
       case SubscriptionTier.businessPro:

@@ -17,6 +17,10 @@ class SalesReturnForm extends StatefulWidget {
 }
 
 class _SalesReturnFormState extends State<SalesReturnForm> {
+  /// Stable id for this save: tapping Save twice, or retrying after an
+  /// error, can never create a second record.
+  String _saveUid = Repository.newSyncUid();
+
   late List<InvoiceLine> itemsToReturn;
   bool saving = false;
 
@@ -56,7 +60,8 @@ class _SalesReturnFormState extends State<SalesReturnForm> {
         taxable: t, // Simplified
         lines: itemsToReturn.where((l) => l.quantity > 0).toList(),
       );
-      await Repository.instance.finalizeReturn(ret);
+      await Repository.instance.finalizeReturn(ret, requestUid: _saveUid);
+      _saveUid = Repository.newSyncUid(); // next save is a new record
       if (mounted) {
         showAppMessage(context, 'Sales Return recorded');
         Navigator.pop(context);

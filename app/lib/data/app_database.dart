@@ -57,9 +57,19 @@ class AppDatabase {
     return _db ??= await openDatabase(
       '${await getDatabasesPath()}/ledger_pilot.db',
       version: 1,
+      onConfigure: _configureDurability,
       onCreate: createSchema,
       onOpen: _migrate,
     );
+  }
+
+  /// A saved bill must survive a crash, the app being killed or the battery
+  /// dying right after "Saved". FULL makes SQLite wait until each commit is
+  /// really on the phone's storage before it reports success.
+  static Future<void> _configureDurability(Database db) async {
+    try {
+      await db.rawQuery('PRAGMA synchronous = FULL');
+    } catch (_) {}
   }
 
   Future<Database> _connectFfi() async {
@@ -68,13 +78,14 @@ class AppDatabase {
     final dir = await getApplicationSupportDirectory();
     _db = await ffi.databaseFactoryFfi.openDatabase(
       '${dir.path}/ledger_pilot.db',
-      options: ffi.OpenDatabaseOptions(version: 1, onCreate: createSchema, onOpen: _migrate),
+      options: ffi.OpenDatabaseOptions(
+          version: 1, onConfigure: _configureDurability, onCreate: createSchema, onOpen: _migrate),
     );
     return _db!;
   }
 
   static Future<void> _addColumnIfNotExists(
-    Database db,
+    DatabaseExecutor db,
     String table,
     String column,
     String typeDefinition,
@@ -93,6 +104,16 @@ class AppDatabase {
   /// Adds the multi-device sync columns/tables if missing. Idempotent and cached per
   /// database handle, so sync code can call it before every use regardless of how the
   /// database was opened.
+  /// Purchase bills and payments are cancelled, never deleted: the record
+  /// stays (for GST and the audit trail) with when and why it was cancelled.
+  /// Additive only.
+  static Future<void> ensureVoidColumns(DatabaseExecutor db) async {
+    for (final table in const ['expenses', 'payments']) {
+      await _addColumnIfNotExists(db, table, 'cancelled_at', 'TEXT');
+      await _addColumnIfNotExists(db, table, 'cancel_reason', 'TEXT');
+    }
+  }
+
   static Future<void> ensureSyncSchema(Database db) {
     return _syncSchemaReady[db] ??= _createSyncSchema(db);
   }
@@ -372,6 +393,7 @@ class AppDatabase {
     await _addColumnIfNotExists(db, 'purchase_items', 'discount', 'INTEGER DEFAULT 0');
     await _addColumnIfNotExists(db, 'purchase_items', 'hsn', 'TEXT');
 
+    await ensureVoidColumns(db);
     await ensureSyncSchema(db);
 
     try {
@@ -618,7 +640,9 @@ class AppDatabase {
         date TEXT,
         reference TEXT,
         type TEXT,
-        notes TEXT
+        notes TEXT,
+        cancelled_at TEXT,
+        cancel_reason TEXT
       )
     ''');
 
@@ -631,7 +655,9 @@ class AppDatabase {
         mode TEXT,
         date TEXT,
         description TEXT,
-        vendor TEXT
+        vendor TEXT,
+        cancelled_at TEXT,
+        cancel_reason TEXT
       )
     ''');
 
@@ -1003,6 +1029,13 @@ class AppDatabase {
   void resetConnection() {
     _db?.close();
     _db = null;
+  }
+
+  /// Closes the database and waits until it is fully closed.
+  Future<void> closeConnection() async {
+    final db = _db;
+    _db = null;
+    if (db != null) await db.close();
   }
 
   Future<File> databaseFile() async {

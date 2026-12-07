@@ -8,7 +8,7 @@ import 'client_platform.dart';
 class ApiClient {
   static const String defaultBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://13.234.99.66',
+    defaultValue: 'https://api.billket.com',
   );
 
   static final ApiClient instance = ApiClient();
@@ -16,7 +16,7 @@ class ApiClient {
   ApiClient({String? baseUrl, http.Client? client})
       : _explicitBaseUrl = baseUrl != null,
         _client = client ?? http.Client(),
-        _baseUrl = _sanitizeUrl(baseUrl ?? _cachedBaseUrl ?? defaultBaseUrl) {
+        _ownBaseUrl = _sanitizeUrl(baseUrl ?? _cachedBaseUrl ?? defaultBaseUrl) {
     _ready = _loadBaseUrl();
   }
 
@@ -25,7 +25,16 @@ class ApiClient {
   static const String _kBaseUrlKey = 'api.base_url';
   static String? _cachedBaseUrl;
   final bool _explicitBaseUrl;
-  String _baseUrl;
+  String _ownBaseUrl;
+
+  /// The address in use. Every app-wide client shares one address, so when
+  /// one of them moves back to the built-in server (see [ping]) all follow.
+  String get _baseUrl => _explicitBaseUrl ? _ownBaseUrl : (_cachedBaseUrl ?? _ownBaseUrl);
+  set _baseUrl(String value) {
+    _ownBaseUrl = value;
+    if (!_explicitBaseUrl) _cachedBaseUrl = value;
+  }
+
   String? _token;
   String? _businessId;
   Future<void>? _ready;
@@ -40,6 +49,11 @@ class ApiClient {
     'http://43.204.237.49',
     'http://43.204.237.49:80',
     'http://43.204.237.49:4000',
+    // Unencrypted address used until app 1.0.20 (Dec 2026). From 1.0.21 the
+    // app talks to the server only over HTTPS at api.billket.com.
+    'http://13.234.99.66',
+    'http://13.234.99.66:80',
+    'http://13.234.99.66:4000',
   };
 
   /// Returns the address to use for a saved [saved] URL. A saved legacy
@@ -181,15 +195,32 @@ class ApiClient {
     return headers;
   }
 
-  Future<bool> ping() async {
+  Future<bool> _healthy(String base) async {
     try {
-      await ensureReady();
-      final uri = Uri.parse('$_baseUrl/health');
-      final res = await _client.get(uri).timeout(const Duration(seconds: 5));
+      final res = await _client.get(Uri.parse('$base/health')).timeout(const Duration(seconds: 8));
       return res.statusCode == 200;
     } catch (_) {
       return false;
     }
+  }
+
+  /// Is the server reachable? Tries twice (mobile networks drop single
+  /// requests). If a different address was saved on this phone (typed in by
+  /// hand, or left over from an old build) and it does not answer while the
+  /// built-in server does, the phone moves back to the built-in server so it
+  /// can never stay stuck on a wrong address.
+  Future<bool> ping() async {
+    await ensureReady();
+    if (await _healthy(_baseUrl)) return true;
+    await Future<void>.delayed(const Duration(seconds: 2));
+    if (await _healthy(_baseUrl)) return true;
+    if (_explicitBaseUrl) return false;
+    final builtIn = _sanitizeUrl(defaultBaseUrl);
+    if (builtIn.isNotEmpty && builtIn != _baseUrl && await _healthy(builtIn)) {
+      await setBaseUrl(builtIn);
+      return true;
+    }
+    return false;
   }
 
   String _errorFromResponse(http.Response res, String fallback) {
@@ -326,9 +357,19 @@ class ApiClient {
       effectiveHeaders['Authorization'] = 'Bearer $token';
     }
     final uri = Uri.parse('$_baseUrl$path');
-    var response = await _client
-        .get(uri, headers: effectiveHeaders)
-        .timeout(timeout);
+    // Reading is safe to repeat: a dropped connection or a brief server
+    // restart (502/503/504) is retried twice with a short wait.
+    late http.Response response;
+    for (var attempt = 0;; attempt++) {
+      try {
+        response = await _client.get(uri, headers: effectiveHeaders).timeout(timeout);
+        final temporary = response.statusCode == 502 || response.statusCode == 503 || response.statusCode == 504;
+        if (!temporary || attempt >= 2) break;
+      } catch (e) {
+        if (attempt >= 2) rethrow;
+      }
+      await Future<void>.delayed(Duration(seconds: attempt + 1));
+    }
 
     if (response.statusCode == 401 && _token != null && _token!.isNotEmpty && !path.startsWith('/api/v1/auth/')) {
       final newToken = await refreshToken();

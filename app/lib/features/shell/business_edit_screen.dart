@@ -8,6 +8,7 @@ import '../../core/models.dart';
 import '../../core/session.dart';
 import '../../core/subscription_service.dart';
 import '../../data/repositories.dart';
+import '../../sync/sync_engine.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
@@ -213,6 +214,31 @@ class _BusinessEditScreenState extends State<BusinessEditScreen> {
           currency: 'INR',
         );
         final newId = await Repository.instance.createBusiness(newBiz);
+        // Its own cloud business, so its bills never sync into another one.
+        final session = context.read<Session>();
+        if (session.token != null && session.token!.isNotEmpty) {
+          try {
+            final client = ApiClient()..setToken(session.token!);
+            final created = await BusinessService(client).createBusiness(
+              name: newBiz.name,
+              ownerName: newBiz.ownerName,
+              phone: newBiz.phone,
+              email: newBiz.email,
+              gstin: newBiz.gstin,
+              address: newBiz.address,
+              city: newBiz.city,
+              state: newBiz.state,
+              pinCode: newBiz.pinCode,
+              taxRegistered: newBiz.taxRegistered,
+              invoicePrefix: newBiz.invoicePrefix,
+              upiId: newBiz.upiId,
+            ).timeout(const Duration(seconds: 6));
+            final linked = await Repository.instance.linkCloudBusiness(newId, created.id);
+            if (!linked) debugPrint('Cloud business ${created.id} is already linked to another business');
+          } catch (e) {
+            debugPrint('Cloud business not created yet (it is linked on a later sync if it matches): $e');
+          }
+        }
         if (!mounted) return;
         await context.read<Session>().switchBusiness(newId);
         if (!mounted) return;
@@ -243,7 +269,12 @@ class _BusinessEditScreenState extends State<BusinessEditScreen> {
         if (session.token != null && session.token!.isNotEmpty) {
           final client = ApiClient()..setToken(session.token!);
           try {
-            final cloudBizId = session.cloudBusinessId;
+            // This business's own cloud business (never another business's).
+            // Not linked yet: found the same safe way sync does it.
+            final cloudBizId = b.id == null
+                ? null
+                : (await Repository.instance.cloudBusinessIdFor(b.id!) ??
+                    await SyncEngine.instance.cloudBusinessFor(b.id!));
             if (cloudBizId != null && cloudBizId.isNotEmpty) {
               await BusinessService(client).updateBusiness(
                 cloudBizId,
@@ -263,26 +294,9 @@ class _BusinessEditScreenState extends State<BusinessEditScreen> {
                 invoicePrefix: updated.invoicePrefix,
                 upiId: updated.upiId,
               ).timeout(const Duration(seconds: 4));
-            } else {
-              final created = await BusinessService(client).createBusiness(
-                name: updated.name,
-                ownerName: updated.ownerName,
-                phone: updated.phone,
-                email: updated.email,
-                gstin: updated.gstin,
-                pan: updated.pan,
-                address: updated.address,
-                city: updated.city,
-                state: updated.state,
-                pinCode: updated.pinCode,
-                country: updated.country,
-                industry: updated.industry,
-                taxRegistered: updated.taxRegistered,
-                invoicePrefix: updated.invoicePrefix,
-                upiId: updated.upiId,
-              ).timeout(const Duration(seconds: 4));
-              await session.setCloudBusinessId(created.id);
             }
+            // Not linked and no clear match: nothing is created or changed in the
+            // cloud (a guess could duplicate or overwrite another business).
           } catch (e) {
             debugPrint('Cloud business sync notice: $e');
           }

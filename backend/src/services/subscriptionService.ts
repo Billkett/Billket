@@ -146,8 +146,8 @@ export const SUBSCRIPTION_PLANS: Record<string, PlanFeatureMatrix> = {
     id: 'starter',
     name: 'Starter Plan',
     tier: 'starter',
-    priceInInr: 579,
-    amountInPaise: 57900,
+    priceInInr: 799,
+    amountInPaise: 79900,
     currency: 'INR',
     billingCycle: 'annual',
     limits: {
@@ -217,8 +217,8 @@ export const SUBSCRIPTION_PLANS: Record<string, PlanFeatureMatrix> = {
     id: 'silver',
     name: 'Silver Plan',
     tier: 'silver',
-    priceInInr: 1499,
-    amountInPaise: 149900,
+    priceInInr: 1699,
+    amountInPaise: 169900,
     currency: 'INR',
     billingCycle: 'annual',
     badge: 'Most Popular',
@@ -443,14 +443,53 @@ function getRazorpayClient(): Razorpay {
   });
 }
 
+/** GST charged on every subscription payment, on top of the plan price. */
+export const SUBSCRIPTION_GST_RATE_PERCENT = 18;
+
+/** GST in paise on a pre-tax amount in paise. */
+export function subscriptionGstInPaise(baseInPaise: number): number {
+  return Math.round((baseInPaise * SUBSCRIPTION_GST_RATE_PERCENT) / 100);
+}
+
+/**
+ * Plan prices before the 2026-12 price change. Orders paid before then do not
+ * record the plan price, so an upgrade credits the plan at the price that
+ * subscriber bought it at (existing subscribers' terms never change).
+ */
+const PRICE_BEFORE_DEC_2026_IN_PAISE: Record<string, number> = {
+  starter: 57900,
+  silver: 149900,
+  gold: 299900,
+  business_pro: 499900,
+  pro: 499900,
+};
+
+/** Pre-GST list price of the plan this paid order bought. */
+function planPriceOfOrder(order: { tier: string; amount: number; notes: string | null }): number {
+  try {
+    const notes = JSON.parse(order.notes || '{}');
+    if (Number.isSafeInteger(notes.planPriceInPaise) && notes.planPriceInPaise > 0) return notes.planPriceInPaise;
+  } catch {
+    // older orders: fall through
+  }
+  return PRICE_BEFORE_DEC_2026_IN_PAISE[order.tier] ?? order.amount;
+}
+
 export interface UpgradeQuote {
   currentTier: string;
   targetTier: string;
   targetPriceInPaise: number;
   creditInPaise: number;
+  /** Plan price after credit, before GST. */
+  baseInPaise: number;
+  gstRatePercent: number;
+  gstInPaise: number;
+  /** What is charged: base + GST. */
   netPayableInPaise: number;
   targetPriceInInr: number;
   creditInInr: number;
+  baseInInr: number;
+  gstInInr: number;
   netPayableInInr: number;
   validityDays: number;
   isUpgrade: boolean;
@@ -497,12 +536,17 @@ export async function calculateUpgradeQuote(
     });
 
     // Upgrade credit is granted only when a successful payment is recorded.
-    // The credit is the full price of the plan the business is on now:
-    // Starter (₹579) → Silver (₹1499) pays ₹920; a later Silver → Gold
-    // upgrade credits Silver's ₹1499 (not just the ₹920 last paid).
+    // The credit is the full pre-GST price of the plan the business is on now,
+    // at the price it was bought at: an old Starter (₹579) credits ₹579, a new
+    // one ₹799; a Silver reached by upgrading credits Silver's full price.
     if (lastPaidOrder && lastPaidOrder.amount > 0) {
-      const currentPlan = SUBSCRIPTION_PLANS[currentTier];
-      creditInPaise = currentPlan && currentPlan.amountInPaise > 0 ? currentPlan.amountInPaise : lastPaidOrder.amount;
+      const orderForPlan = await prisma.subscriptionOrder.findFirst({
+        where: { businessId, status: 'paid', tier: currentTier },
+        orderBy: { paidAt: 'desc' },
+      });
+      creditInPaise = orderForPlan
+        ? planPriceOfOrder(orderForPlan)
+        : (PRICE_BEFORE_DEC_2026_IN_PAISE[currentTier] ?? lastPaidOrder.amount);
     }
   }
 
@@ -523,17 +567,24 @@ export async function calculateUpgradeQuote(
   }
 
   creditInPaise = Math.min(creditInPaise, targetPlan.amountInPaise);
-  const netPayableInPaise = Math.max(0, targetPlan.amountInPaise - creditInPaise);
+  const baseInPaise = Math.max(0, targetPlan.amountInPaise - creditInPaise);
+  const gstInPaise = subscriptionGstInPaise(baseInPaise);
+  const netPayableInPaise = baseInPaise + gstInPaise;
 
   return {
     currentTier,
     targetTier: targetPlan.tier,
     targetPriceInPaise: targetPlan.amountInPaise,
     creditInPaise,
+    baseInPaise,
+    gstRatePercent: SUBSCRIPTION_GST_RATE_PERCENT,
+    gstInPaise,
     netPayableInPaise,
     targetPriceInInr: Math.round(targetPlan.amountInPaise / 100),
     creditInInr: Math.round(creditInPaise / 100),
-    netPayableInInr: Math.round(netPayableInPaise / 100),
+    baseInInr: baseInPaise / 100,
+    gstInInr: gstInPaise / 100,
+    netPayableInInr: netPayableInPaise / 100,
     validityDays: 365,
     isUpgrade: creditInPaise > 0,
   };
@@ -814,6 +865,8 @@ export async function createSubscriptionOrder(params: {
         userId: params.userId ?? '',
         originalPrice: String(quote.targetPriceInInr),
         creditApplied: String(quote.creditInInr),
+        taxableAmount: String(quote.baseInInr),
+        gst: `${quote.gstRatePercent}% = ${quote.gstInInr}`,
         netPayable: String(quote.netPayableInInr),
         isUpgrade: String(quote.isUpgrade),
       },
@@ -839,7 +892,11 @@ export async function createSubscriptionOrder(params: {
         tier: plan.tier,
         userId: params.userId,
         targetPriceInInr: quote.targetPriceInInr,
+        planPriceInPaise: quote.targetPriceInPaise,
         creditInInr: quote.creditInInr,
+        baseInPaise: quote.baseInPaise,
+        gstRatePercent: quote.gstRatePercent,
+        gstInPaise: quote.gstInPaise,
         netPayableInInr: quote.netPayableInInr,
         isUpgrade: quote.isUpgrade,
       }),
@@ -851,6 +908,9 @@ export async function createSubscriptionOrder(params: {
     amount: payableAmountInPaise,
     originalAmount: quote.targetPriceInPaise,
     creditApplied: quote.creditInPaise,
+    baseAmount: quote.baseInPaise,
+    gstRatePercent: quote.gstRatePercent,
+    gstAmount: quote.gstInPaise,
     currency: plan.currency,
     keyId: config.razorpay.keyId,
     businessName: business.name,
@@ -921,6 +981,42 @@ export async function verifySubscriptionPayment(params: {
   });
 }
 
+
+/**
+ * Safety net for payments whose confirmation never reached the server (the
+ * phone lost its connection after paying, or the app was closed). Asks
+ * Razorpay directly about recent unconfirmed orders and activates the plan
+ * for any order that was really paid in full. Safe to run repeatedly: an
+ * order is activated at most once.
+ */
+export async function reconcilePendingSubscriptionOrders(opts: { maxAgeDays?: number; limit?: number } = {}) {
+  const result = { checked: 0, activated: 0, errors: 0 };
+  if (!config.razorpay.keyId || !config.razorpay.keySecret) return result;
+  const since = new Date(Date.now() - (opts.maxAgeDays ?? 7) * 24 * 60 * 60 * 1000);
+  const orders = await prisma.subscriptionOrder.findMany({
+    where: { status: 'created', paymentId: null, createdAt: { gte: since } },
+    orderBy: { createdAt: 'asc' },
+    take: opts.limit ?? 200,
+  });
+  for (const order of orders) {
+    result.checked += 1;
+    try {
+      const res: any = await (getRazorpayClient().orders as any).fetchPayments(order.orderId);
+      const paid = (res?.items ?? []).find((p: any) =>
+        p?.order_id === order.orderId &&
+        p?.status === 'captured' && p?.captured === true &&
+        p?.amount === order.amount && p?.currency === order.currency &&
+        !((p?.amount_refunded ?? 0) > 0));
+      if (!paid) continue;
+      await applyCapturedSubscriptionPayment({ order, paymentId: String(paid.id) });
+      result.activated += 1;
+    } catch (err: any) {
+      result.errors += 1;
+      console.warn('[Razorpay] reconcile failed for', order.orderId, err?.message || err);
+    }
+  }
+  return result;
+}
 
 async function recordWebhookEventOnce(params: {
   eventId: string;

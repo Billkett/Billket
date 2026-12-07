@@ -10,6 +10,7 @@ import '../core/session.dart';
 import '../core/subscription_service.dart';
 import '../core/sync_service.dart';
 import '../data/repositories.dart';
+import 'cloud_business_match.dart';
 
 /// Bidirectional cloud sync manager with health ping, exponential backoff,
 /// offline queue dispatch, and local SQLite delta reconciliation.
@@ -63,6 +64,45 @@ class SyncEngine extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Businesses already checked for records that missed their sync entry.
+  final Set<int> _seriesAsked = {};
+  final Set<int?> _restoredThisRun = {};
+
+  /// The cloud business [localId] syncs to, linking it safely if needed.
+  Future<String?> cloudBusinessFor(int localId) => _cloudBusinessFor(localId, Repository.instance.session);
+
+  Future<String?> _cloudBusinessFor(int localId, Session session) async {
+    final repo = Repository.instance;
+    final linked = await repo.cloudBusinessIdFor(localId);
+    if (linked != null) return linked;
+    try {
+      final res = await apiClient.get('/api/v1/businesses');
+      if (res.statusCode != 200) return null;
+      final decoded = jsonDecode(res.body);
+      if (decoded is! List) return null;
+      final cloud = decoded.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+      final local = await repo.getBusiness(localId);
+      if (local == null) return null;
+      final links = await repo.linkedCloudBusinesses();
+      final pick = pickCloudBusiness(
+        localName: local.name,
+        localGstin: local.gstin,
+        localPhone: local.phone,
+        cloud: cloud,
+        linkedToOtherLocal: {for (final e in links.entries) if (e.value != localId) e.key},
+        localBusinessCount: (await repo.allBusinesses()).length,
+        previousLink: session.cloudBusinessId,
+      );
+      if (pick == null) return null;
+      if (!await repo.linkCloudBusiness(localId, pick)) return null;
+      await session.setCloudBusinessId(pick);
+      return pick;
+    } catch (_) {
+      return null;
+    }
+  }
+  final Set<int> _repairedBusinesses = <int>{};
+
   Timer? _debounceTimer;
 
   void startAutoSync({Duration interval = const Duration(seconds: 45)}) {
@@ -104,9 +144,11 @@ class SyncEngine extends ChangeNotifier {
 
   Future<void> syncNow({bool force = false}) async {
     if (syncing) return;
-    if (!SubscriptionService.instance.canAccessMultiDeviceSync) {
-      lastError = 'Multi-device cloud sync requires Silver plan or above';
-      notifyListeners();
+    // Plans without sync (Free, Starter, or a plan that has ended) never upload,
+    // but a business's own data already in the cloud is always downloaded back:
+    // someone who signs in again after months gets the same data and bills.
+    final pullOnly = !SubscriptionService.instance.canAccessMultiDeviceSync;
+    if (pullOnly && !force && _restoredThisRun.contains(Repository.instance.session.businessId)) {
       return;
     }
     syncing = true;
@@ -124,8 +166,10 @@ class SyncEngine extends ChangeNotifier {
       // 1. Verify Reachability
       final online = await checkConnectivity();
       if (!online) {
+        // Usually no internet, or the server is restarting for a minute.
+        // Nothing is lost: changes stay on this phone and sync by themselves.
         lastError =
-            'Cloud server unreachable at ${apiClient.baseUrl}. Start the AWS instance or update the Backend Server URL.';
+            'Cannot reach the Billket server right now. Your work is saved on this phone and will sync automatically when the connection is back.';
         return;
       }
 
@@ -151,28 +195,44 @@ class SyncEngine extends ChangeNotifier {
         apiClient.setToken(currentToken);
       }
 
-      var cloudBizId = session.cloudBusinessId;
-      if ((cloudBizId == null || cloudBizId.isEmpty) && session.token != null) {
+      final activeBizId = session.businessId;
+      if (activeBizId == null) return;
+      // Each local business syncs only to its own cloud business. When the link
+      // is not known yet it is worked out once, safely; if it cannot be told
+      // for sure, nothing is sent (the bills stay on this phone) rather than
+      // risking them landing in another business.
+      final cloudBizId = await _cloudBusinessFor(activeBizId, session);
+      if (cloudBizId == null) {
+        lastError = 'This business is not linked to a cloud business yet, so it is not syncing. '
+            'Your bills are safe on this phone. Check the business name/GSTIN matches the one in your account.';
+        return;
+      }
+      apiClient.setBusinessId(cloudBizId);
+
+      if (!pullOnly) {
+      // This phone's own bill series, asked once (it never changes). Bills made
+      // before the answer arrives use the plain series, as before.
+      if (!_seriesAsked.contains(activeBizId)) {
         try {
-          final res = await apiClient.get('/api/v1/businesses');
-          if (res.statusCode == 200) {
-            final decoded = jsonDecode(res.body);
-            if (decoded is List && decoded.isNotEmpty && decoded.first['id'] != null) {
-              final fetchedId = decoded.first['id'].toString();
-              await session.setCloudBusinessId(fetchedId);
-              cloudBizId = fetchedId;
+          if (await Repository.instance.invoiceSeriesCode(activeBizId) == null) {
+            final code = await _service.invoiceSeries(cloudBizId, await Repository.instance.syncDeviceId());
+            if (code != null) {
+              await Repository.instance.setInvoiceSeriesCode(activeBizId, code);
+              _seriesAsked.add(activeBizId);
             }
+          } else {
+            _seriesAsked.add(activeBizId);
           }
         } catch (_) {}
       }
 
-      if (cloudBizId != null && cloudBizId.isNotEmpty) {
-        apiClient.setBusinessId(cloudBizId);
-      } else if (session.businessId != null) {
-        apiClient.setBusinessId(session.businessId.toString());
+      // Once per app run: queue any record that missed its sync entry (e.g. the
+      // app crashed right after saving it on an older version).
+      if (_repairedBusinesses.add(activeBizId)) {
+        try {
+          await Repository.instance.repairUnsentRecords(activeBizId);
+        } catch (_) {}
       }
-
-      final activeBizId = session.businessId;
 
       // 2. Push Phase: only this business's changes go to this cloud business.
       final queue = await Repository.instance.syncQueue(businessId: activeBizId);
@@ -242,8 +302,10 @@ class SyncEngine extends ChangeNotifier {
         }
       }
 
+      }
+
       // 3. Pull Phase: Fetch cloud changes created or updated since last sync
-      final pullBizId = (cloudBizId != null && cloudBizId.isNotEmpty) ? cloudBizId : session.businessId?.toString();
+      final String? pullBizId = cloudBizId;
       if (pullBizId != null) {
         final prefs = await SharedPreferences.getInstance();
         final businessCursorKey = '$_kLastSyncTimeKey.$pullBizId';
@@ -307,11 +369,17 @@ class SyncEngine extends ChangeNotifier {
 
       lastSyncedAt = DateTime.now();
       lastError = null;
+      if (pullOnly) {
+        _restoredThisRun.add(activeBizId);
+        lastSyncResultSummary = pulledCount > 0
+            ? '$pulledCount restored from cloud'
+            : 'Saved on this phone (sync between phones is on Silver and above)';
+      }
 
       // Once per business, after this phone has the latest changes: send the
       // owner's staff list so every staff member can sign in on their own phone.
       final staffBiz = Repository.instance.session.businessId;
-      if (staffBiz != null && !Repository.instance.session.isStaff) {
+      if (!pullOnly && staffBiz != null && !Repository.instance.session.isStaff) {
         try {
           await Repository.instance.shareStaffWithCloudOnce(staffBiz);
         } catch (_) {}

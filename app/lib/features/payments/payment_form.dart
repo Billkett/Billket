@@ -32,6 +32,10 @@ class PaymentFormScreen extends StatefulWidget {
 }
 
 class _PaymentFormScreenState extends State<PaymentFormScreen> {
+  /// Stable id for this save: tapping Save twice, or retrying after an
+  /// error, can never create a second record.
+  String _saveUid = Repository.newSyncUid();
+
   final _amount = TextEditingController();
   String? mode;
   String date = todayIso();
@@ -162,7 +166,20 @@ class _PaymentFormScreenState extends State<PaymentFormScreen> {
     });
   }
 
+  bool _saveInFlight = false;
+
+  /// Ignores a second tap while a save is still running.
   Future<void> _save() async {
+    if (_saveInFlight) return;
+    _saveInFlight = true;
+    try {
+      await _saveOnce();
+    } finally {
+      _saveInFlight = false;
+    }
+  }
+
+  Future<void> _saveOnce() async {
     final effectivePartyName = partyName?.trim();
     final isWalkIn = isCustomer && (effectivePartyName == 'Walk-in customer' || (partyId == null && effectivePartyName != null && effectivePartyName.isNotEmpty));
     if (partyId == null && !isWalkIn) {
@@ -185,7 +202,9 @@ class _PaymentFormScreenState extends State<PaymentFormScreen> {
         invoiceIds: selected.isEmpty ? null : selected.toList(),
         partyId: partyId,
         partyName: partyName ?? (isWalkIn ? 'Walk-in customer' : null),
+        requestUid: _saveUid,
       );
+      _saveUid = Repository.newSyncUid(); // next save is a new record
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       if (mounted) showAppMessage(context, 'Could not save: $e', error: true);

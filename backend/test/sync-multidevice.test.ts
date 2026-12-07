@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { app } from '../src/server.js';
+import { givePlan } from './plan-helper.js';
 import { prisma } from '../src/services/db.js';
 
 // Reproduces the two-phone sync failures found in production: phone-local ids that
@@ -22,6 +23,7 @@ async function setup(label: string) {
     payload: { name: `${label} Store` },
   });
   const business = biz.json() as { id: string };
+  await givePlan(business.id);
   const headers = { authorization: `Bearer ${token}`, 'x-business-id': business.id };
 
   const push = async (items: Array<{ entity: string; entityId: string; op?: string; payload?: any; idempotencyKey?: string }>) => {
@@ -219,4 +221,32 @@ test('a new bill (plain uid) never merges into an old bill with the same number'
   await push([{ entity: 'invoice', entityId: 'fresh-uid', payload: invoicePayload('fresh-uid', 'INV-0004', 'Ravi', 30000) }]);
   const numbers = (await prisma.invoice.findMany({ where: { businessId } })).map((r) => r.number).sort();
   assert.deepEqual(numbers, ['INV-0004', 'INV-0004-2']);
+});
+
+test('Safe retries: the same upload or the same record never creates a duplicate', async () => {
+  const { businessId, push } = await setup('retry');
+  const uid = `retry-${Date.now()}`;
+  const bill = invoicePayload(uid, 'INV-R1', 'Walk-in', 10000);
+
+  // Phone crashed after the server saved the upload but before it heard "OK":
+  // it sends the identical upload again (same idempotency key).
+  const key = `phone#invoice#1#create#${Date.now()}#abc`;
+  const first = await push([{ entity: 'invoice', entityId: uid, op: 'create', payload: bill, idempotencyKey: key }]);
+  const again = await push([{ entity: 'invoice', entityId: uid, op: 'create', payload: bill, idempotencyKey: key }]);
+  assert.equal(first.statusCode, 202, first.body);
+  assert.equal(again.statusCode, 202, again.body);
+  assert.equal(await prisma.syncQueueItem.count({ where: { businessId, idempotencyKey: { endsWith: encodeURIComponent(key) } } }), 1, 'stored once');
+
+  // The same bill queued twice on the phone (two keys, one stable uid).
+  const twice = await push([{ entity: 'invoice', entityId: uid, op: 'create', payload: bill }]);
+  assert.equal(twice.statusCode, 202, twice.body);
+  assert.equal(await prisma.invoice.count({ where: { businessId, syncUid: uid } }), 1);
+  assert.equal(await prisma.invoice.count({ where: { businessId, number: 'INV-R1' } }), 1);
+
+  // Same for a payment.
+  const payUid = `pay-${Date.now()}`;
+  const pay = { uid: payUid, party_type: 'customer', party_name: 'Walk-in', amount: 5000, date: '2026-12-01', type: 'in', mode: 'Cash' };
+  await push([{ entity: 'payment', entityId: payUid, op: 'create', payload: pay }]);
+  await push([{ entity: 'payment', entityId: payUid, op: 'create', payload: pay }]);
+  assert.equal(await prisma.payment.count({ where: { businessId, syncUid: payUid } }), 1);
 });
