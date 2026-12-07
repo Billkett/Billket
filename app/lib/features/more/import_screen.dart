@@ -11,6 +11,7 @@ import '../../core/models.dart';
 import '../../data/repositories.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
+import '../../core/error_reporter.dart';
 
 enum ImportEntity {
   products('Products', 'Import catalog with prices, stock & HSN codes'),
@@ -402,7 +403,8 @@ class _ImportScreenState extends State<ImportScreen> {
       } on PlanQuotaExceeded catch (e) {
         quotaHit = e; // plan limit reached: stop here, the rest is not imported
         break;
-      } catch (_) {
+      } catch (e) {
+        ErrorReporter.report(e, where: 'Import: row ${i + 1}');
         errors++;
       }
 

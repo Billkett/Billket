@@ -19,6 +19,7 @@ import 'hardware_scanner_dialog.dart';
 import '../../core/physical_barcode_scanner.dart';
 import 'quotation_detail_screen.dart';
 import '../subscription/plan_gate.dart';
+import '../../core/error_reporter.dart';
 
 class QuotationBuilderScreen extends StatefulWidget {
   const QuotationBuilderScreen({super.key, this.businessId, this.customerId, this.existingQuotation});
@@ -151,7 +152,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
           setState(() => quotationNumber = nextQuote);
         }
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Quotation: next number'); }
   }
 
   Future<void> _editQuotationNumber() async {
@@ -357,6 +358,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
             builder: (context) => ProductFormSheet(
               onSaved: _load,
               onSavedProduct: (p) {
+                if (!mounted) return;
                 setState(() {
                   _addOrMergeProduct(p, quantity: 1, price: p.salePrice);
                 });

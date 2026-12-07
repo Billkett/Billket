@@ -253,6 +253,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen>
             ),
             onPressed: () async {
               await _controller.toggleTorch();
+              if (!mounted) return;
               setState(() => _torchOn = !_torchOn);
             },
           ),

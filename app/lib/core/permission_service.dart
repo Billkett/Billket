@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../theme/stitch_theme.dart';
+import 'error_reporter.dart';
 
 class PermissionService {
   static const String _keyHasRequestedInitial =
@@ -37,7 +38,7 @@ class PermissionService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_keyHasRequestedInitial, true);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Permissions'); }
   }
 
   /// Requests all essential permissions needed for the application to function.

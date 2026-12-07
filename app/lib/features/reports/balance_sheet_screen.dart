@@ -25,6 +25,7 @@ class _BalanceSheetScreenState extends State<BalanceSheetScreen> {
     final bizId = context.read<Session>().businessId;
     if (bizId == null) return;
     final res = await Repository.instance.balanceSheet(bizId);
+    if (!mounted) return;
     setState(() => data = res);
   }
 

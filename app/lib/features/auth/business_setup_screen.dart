@@ -13,6 +13,7 @@ import '../../sync/sync_engine.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import '../shell/app_shell.dart';
+import '../../core/error_reporter.dart';
 
 class BusinessSetupScreen extends StatefulWidget {
   const BusinessSetupScreen({super.key, required this.phone});
@@ -179,10 +180,9 @@ class _BusinessSetupScreenState extends State<BusinessSetupScreen> {
           ).timeout(const Duration(seconds: 4));
           await session.setCloudBusinessId(cloudBiz.id);
           createdCloudId = cloudBiz.id;
-        } catch (_) {
-          if (kDebugMode) {
-            debugPrint('Backend business creation unavailable; local flow continues.');
-          }
+        } catch (e) {
+          // Saved on this phone; linked to the cloud on a later sync.
+          ErrorReporter.report(e, where: 'Setup: create cloud business');
         }
       }
 

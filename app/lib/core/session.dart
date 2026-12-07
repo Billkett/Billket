@@ -7,6 +7,8 @@ import 'auth_service.dart';
 import 'security_service.dart';
 import 'staff_permissions.dart';
 import 'subscription_service.dart';
+import 'error_reporter.dart';
+import 'secure_store.dart';
 
 enum UserRole {
   owner,
@@ -211,10 +213,10 @@ class Session extends ChangeNotifier {
   static const _kCloudBusinessId = 'session.cloudBusinessId';
   static const _kStaffId = 'session.staffId';
 
-  bool get hasPin => (_prefs?.getString(_kPinHash) ?? '').isNotEmpty;
+  bool get hasPin => (SecureStore.instance.read(_kPinHash) ?? '').isNotEmpty;
 
   /// Stored (hashed) app-lock PIN, shared with the owner's other phones.
-  String? get pinHash => _prefs?.getString(_kPinHash);
+  String? get pinHash => SecureStore.instance.read(_kPinHash);
 
   /// App lock set / changed / removed by the owner on another phone of this
   /// business. Staff phones keep their own lock (a cashier should not need the
@@ -223,9 +225,9 @@ class Session extends ChangeNotifier {
     _prefs ??= await SharedPreferences.getInstance();
     if (isStaff) return;
     if (hash == null || hash.isEmpty) {
-      await _prefs!.remove(_kPinHash);
+      await SecureStore.instance.delete(_kPinHash);
     } else {
-      await _prefs!.setString(_kPinHash, hash);
+      await SecureStore.instance.write(_kPinHash, hash);
     }
     notifyListeners();
   }
@@ -236,8 +238,9 @@ class Session extends ChangeNotifier {
 
   Future<void> load() async {
     _prefs ??= await SharedPreferences.getInstance();
+    await SecureStore.instance.load(_prefs);
     mobile = _prefs!.getString(_kMobile);
-    final rawToken = _prefs!.getString(_kToken);
+    final rawToken = SecureStore.instance.read(_kToken);
     if (rawToken == null || rawToken == 'null' || rawToken == 'undefined' || rawToken.trim().isEmpty) {
       token = null;
     } else {
@@ -245,21 +248,21 @@ class Session extends ChangeNotifier {
     }
     businessId = _prefs!.getInt(_kBusinessId);
     currentUser = _prefs!.getString(_kCurrentUser) ?? 'Owner';
-    currentRole = _prefs!.getString(_kCurrentRole) ?? 'Owner';
-    roleCode = _prefs!.getString(_kRoleCode);
+    currentRole = SecureStore.instance.read(_kCurrentRole) ?? 'Owner';
+    roleCode = SecureStore.instance.read(_kRoleCode);
     roleTitle = _prefs!.getString(_kRoleTitle);
-    final permsJson = _prefs!.getString(_kStaffPerms);
+    final permsJson = SecureStore.instance.read(_kStaffPerms);
     _staffPermissions = null;
     if (permsJson != null) {
       try {
         _staffPermissions = parsePermissionKeys(jsonDecode(permsJson) as List);
-      } catch (_) {}
+      } catch (e) { ErrorReporter.report(e, where: 'Sign-in: staff permissions'); }
     }
     staffMemberId = _prefs!.getInt(_kStaffId);
     localeCode = _prefs!.getString(_kLocaleCode) ?? 'en';
     flagSecureEnabled = _prefs!.getBool(_kFlagSecure) ?? false;
     biometricEnabled = _prefs!.getBool(_kBiometric) ?? false;
-    gstnApiKey = _prefs!.getString(_kGstnApiKey) ?? '';
+    gstnApiKey = SecureStore.instance.read(_kGstnApiKey) ?? '';
     cloudUserId = _prefs!.getString(_kCloudUserId);
     cloudEmail = _prefs!.getString(_kCloudEmail);
     cloudName = _prefs!.getString(_kCloudName);
@@ -296,8 +299,8 @@ class Session extends ChangeNotifier {
     notifyListeners();
     try {
       _prefs ??= await SharedPreferences.getInstance();
-      await _prefs!.setString(_kToken, token!);
-    } catch (_) {}
+      await SecureStore.instance.write(_kToken, token!);
+    } catch (e) { ErrorReporter.report(e, where: 'Sign-in: save session'); }
   }
 
   static bool isTokenExpired(String jwtToken) {
@@ -312,7 +315,7 @@ class Session extends ChangeNotifier {
         final expDate = DateTime.fromMillisecondsSinceEpoch(expSeconds * 1000);
         return DateTime.now().isAfter(expDate.subtract(const Duration(seconds: 30)));
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Sign-in: token expiry'); }
     return false;
   }
 
@@ -331,7 +334,7 @@ class Session extends ChangeNotifier {
 
     try {
       _prefs ??= await SharedPreferences.getInstance();
-      await _prefs!.setString(_kToken, result.token);
+      await SecureStore.instance.write(_kToken, result.token);
       await _prefs!.setString(_kCloudUserId, result.user.id);
       await _prefs!.setString(_kCloudEmail, result.user.email);
       await _prefs!.setString(_kCloudName, result.user.displayName);
@@ -342,7 +345,7 @@ class Session extends ChangeNotifier {
       if (result.businessId != null && result.businessId!.isNotEmpty) {
         await _prefs!.setString(_kCloudBusinessId, result.businessId!);
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Sign-in: save cloud account'); }
   }
 
   Future<void> setCloudBusinessId(String id) async {
@@ -351,7 +354,7 @@ class Session extends ChangeNotifier {
     try {
       _prefs ??= await SharedPreferences.getInstance();
       await _prefs!.setString(_kCloudBusinessId, id);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Sign-in: save cloud business'); }
   }
 
   Future<void> unlinkCloudSession() async {
@@ -367,14 +370,14 @@ class Session extends ChangeNotifier {
 
     try {
       _prefs ??= await SharedPreferences.getInstance();
-      await _prefs!.remove(_kToken);
+      await SecureStore.instance.delete(_kToken);
       await _prefs!.remove(_kCloudUserId);
       await _prefs!.remove(_kCloudEmail);
       await _prefs!.remove(_kCloudName);
       await _prefs!.remove(_kCloudAvatarUrl);
       await _prefs!.remove(_kCloudProvider);
       await _prefs!.remove(_kCloudBusinessId);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Sign-out: clear cloud account'); }
   }
 
   Future<void> setRole(UserRole newRole) async {
@@ -388,11 +391,11 @@ class Session extends ChangeNotifier {
     notifyListeners();
     try {
       _prefs ??= await SharedPreferences.getInstance();
-      await _prefs!.setString(_kCurrentRole, currentRole);
-      await _prefs!.setString(_kRoleCode, newRole.name);
+      await SecureStore.instance.write(_kCurrentRole, currentRole);
+      await SecureStore.instance.write(_kRoleCode, newRole.name);
       await _prefs!.remove(_kRoleTitle);
-      await _prefs!.remove(_kStaffPerms);
-    } catch (_) {}
+      await SecureStore.instance.delete(_kStaffPerms);
+    } catch (e) { ErrorReporter.report(e, where: 'Sign-in: save role'); }
   }
 
   /// Saves who is signed in and what they may do.
@@ -402,17 +405,17 @@ class Session extends ChangeNotifier {
     _staffPermissions = perms;
     currentRole = roleDisplayName;
     _prefs ??= await SharedPreferences.getInstance();
-    await _prefs!.setString(_kCurrentRole, currentRole);
-    await _prefs!.setString(_kRoleCode, role.name);
+    await SecureStore.instance.write(_kCurrentRole, currentRole);
+    await SecureStore.instance.write(_kRoleCode, role.name);
     if (title != null && title.isNotEmpty) {
       await _prefs!.setString(_kRoleTitle, title);
     } else {
       await _prefs!.remove(_kRoleTitle);
     }
     if (perms != null) {
-      await _prefs!.setString(_kStaffPerms, jsonEncode(permissionKeys(perms)));
+      await SecureStore.instance.write(_kStaffPerms, jsonEncode(permissionKeys(perms)));
     } else {
-      await _prefs!.remove(_kStaffPerms);
+      await SecureStore.instance.delete(_kStaffPerms);
     }
   }
 
@@ -427,9 +430,9 @@ class Session extends ChangeNotifier {
     roleTitle = null;
     _staffPermissions = null;
     _prefs ??= await SharedPreferences.getInstance();
-    await _prefs!.remove(_kRoleCode);
+    await SecureStore.instance.delete(_kRoleCode);
     await _prefs!.remove(_kRoleTitle);
-    await _prefs!.remove(_kStaffPerms);
+    await SecureStore.instance.delete(_kStaffPerms);
   }
 
   Future<void> savePhone(String value) async {
@@ -442,7 +445,7 @@ class Session extends ChangeNotifier {
   Future<void> saveAuthToken(String value) async {
     _prefs ??= await SharedPreferences.getInstance();
     token = value;
-    await _prefs!.setString(_kToken, value);
+    await SecureStore.instance.write(_kToken, value);
     notifyListeners();
   }
 
@@ -452,7 +455,7 @@ class Session extends ChangeNotifier {
     await _prefs!.setInt(_kBusinessId, businessId);
     await _prefs!.setBool(_kOnboarded, true);
     if (pin != null && pin.isNotEmpty) {
-      await _prefs!.setString(_kPinHash, _djb2(pin));
+      await SecureStore.instance.write(_kPinHash, _djb2(pin));
     }
     notifyListeners();
   }
@@ -461,15 +464,15 @@ class Session extends ChangeNotifier {
     _prefs ??= await SharedPreferences.getInstance();
     _locked = false; // changing the PIN must not lock the live session
     if (pin == null || pin.isEmpty) {
-      await _prefs!.remove(_kPinHash);
+      await SecureStore.instance.delete(_kPinHash);
     } else {
-      await _prefs!.setString(_kPinHash, _djb2(pin));
+      await SecureStore.instance.write(_kPinHash, _djb2(pin));
     }
     notifyListeners();
   }
 
   bool verifyPin(String input) {
-    final stored = _prefs?.getString(_kPinHash) ?? '';
+    final stored = SecureStore.instance.read(_kPinHash) ?? '';
     if (stored.isEmpty) return true;
     if (input.length < 4) return false;
     return _djb2(input).toString() == stored;
@@ -486,7 +489,7 @@ class Session extends ChangeNotifier {
   Future<void> setPin(String pin) async {
     _prefs ??= await SharedPreferences.getInstance();
     _locked = false; // the user is right here; only a cold start should lock
-    await _prefs!.setString(_kPinHash, _djb2(pin));
+    await SecureStore.instance.write(_kPinHash, _djb2(pin));
     notifyListeners();
   }
 
@@ -505,11 +508,11 @@ class Session extends ChangeNotifier {
   Future<void> logout() async {
     _prefs ??= await SharedPreferences.getInstance();
     await _prefs!.remove(_kMobile);
-    await _prefs!.remove(_kToken);
+    await SecureStore.instance.delete(_kToken);
     await _prefs!.remove(_kBusinessId);
     await _prefs!.remove(_kOnboarded);
     await _prefs!.remove(_kCurrentUser);
-    await _prefs!.remove(_kCurrentRole);
+    await SecureStore.instance.delete(_kCurrentRole);
     await _prefs!.remove(_kStaffId);
     await _clearRole();
     await SubscriptionService.instance.reset();
@@ -556,7 +559,7 @@ class Session extends ChangeNotifier {
     staffMemberId = null;
     await _clearRole();
     await _prefs!.setString(_kCurrentUser, currentUser);
-    await _prefs!.setString(_kCurrentRole, 'Owner');
+    await SecureStore.instance.write(_kCurrentRole, 'Owner');
     await _prefs!.remove(_kStaffId);
     notifyListeners();
   }
@@ -609,7 +612,7 @@ class Session extends ChangeNotifier {
   Future<void> saveGstnApiKey(String key) async {
     _prefs ??= await SharedPreferences.getInstance();
     gstnApiKey = key.trim();
-    await _prefs!.setString(_kGstnApiKey, gstnApiKey);
+    await SecureStore.instance.write(_kGstnApiKey, gstnApiKey);
     notifyListeners();
   }
 
@@ -619,7 +622,7 @@ class Session extends ChangeNotifier {
       Future<void> safeDelete(String table, String where, List<Object?> args) async {
         try {
           await txn.delete(table, where: where, whereArgs: args);
-        } catch (_) {}
+        } catch (e) { ErrorReporter.report(e, where: 'Delete business data'); }
       }
 
       await safeDelete('invoice_items', 'invoice_id IN (SELECT id FROM invoices WHERE business_id = ?)', [targetBusinessId]);
@@ -656,7 +659,7 @@ class Session extends ChangeNotifier {
   /// completely wiping all local SQLite business records, and resetting the session.
   Future<void> deleteEntireAccount() async {
     // 1. Delete on cloud server if token exists
-    final effectiveToken = token ?? _prefs?.getString(_kToken);
+    final effectiveToken = token ?? SecureStore.instance.read(_kToken);
     if (effectiveToken != null && effectiveToken.isNotEmpty && effectiveToken != 'null') {
       try {
         final c = ApiClient.instance;
@@ -701,13 +704,14 @@ class Session extends ChangeNotifier {
       for (final table in tables) {
         try {
           await txn.delete(table);
-        } catch (_) {}
+        } catch (e) { ErrorReporter.report(e, where: 'Delete account data'); }
       }
     });
 
     // 3. Clear all session preferences, PIN, and subscription
     _prefs ??= await SharedPreferences.getInstance();
     await _prefs!.clear();
+    await SecureStore.instance.deleteAll();
     await SubscriptionService.instance.reset();
 
     mobile = null;

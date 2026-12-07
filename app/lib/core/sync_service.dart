@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'api_client.dart';
 import 'models.dart';
+import 'error_reporter.dart';
 
 class SyncService {
   const SyncService(this._client);
@@ -28,7 +29,7 @@ class SyncService {
           final uid = decoded['uid'];
           if (uid is String && uid.isNotEmpty) return uid;
         }
-      } catch (_) {}
+      } catch (e) { ErrorReporter.note(e, where: 'Sync: read uid'); }
     }
     return record.entityId.toString();
   }

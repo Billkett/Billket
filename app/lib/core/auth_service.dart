@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'api_client.dart';
 import 'google_auth_config.dart';
+import 'error_reporter.dart';
 
 enum AuthProviderType {
   google,
@@ -157,7 +158,7 @@ class CloudAuthService implements AuthService {
       }
       try {
         await _googleSignIn.signOut();
-      } catch (_) {}
+      } catch (e) { ErrorReporter.note(e, where: 'Google sign-out'); }
       final account = await _googleSignIn.authenticate(
         scopeHint: const ['email', 'openid', 'profile'],
       );
@@ -347,7 +348,7 @@ class CloudAuthService implements AuthService {
   Future<void> signOut() async {
     try {
       await _googleSignIn.signOut();
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Google sign-out'); }
   }
 }
 

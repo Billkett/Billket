@@ -35,6 +35,7 @@ import '../sales/hardware_scanner_dialog.dart';
 import '../compliance/nic_credentials_sheet.dart';
 import '../../core/subscription_service.dart';
 import '../../l10n/app_localizations.dart';
+import '../../core/error_reporter.dart';
 
 export '../customers/parties_tab.dart' show PartiesTab;
 
@@ -1192,6 +1193,17 @@ class _MoreTabState extends State<MoreTab> {
                   }
                 },
               ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.report_problem_outlined, color: StitchColors.primary),
+                title: Text('Problems (${ErrorReporter.instance.problems.length})',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                subtitle: const Text('Saves, syncs or connections that failed on this phone'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showProblems(context);
+                },
+              ),
               if (session.canManageBusinessSettings) ...[
                 const Divider(height: 1),
                 ListTile(
@@ -1350,7 +1362,7 @@ class _MoreTabState extends State<MoreTab> {
               try {
                 await session.deleteEntireAccount();
               } catch (e) {
-                debugPrint('Account deletion error: $e');
+                ErrorReporter.report(e, where: 'Delete account', message: 'Could not delete everything: $e', show: true);
               }
 
               if (!context.mounted) return;
@@ -1426,7 +1438,7 @@ class _PinSettingsDialogState extends State<PinSettingsDialog> {
     if (bizId == null || session.isStaff) return;
     try {
       await Repository.instance.shareAppLock(bizId, session.pinHash);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'App lock: share with staff'); }
   }
 
   Future<void> _save() async {
@@ -1737,4 +1749,52 @@ class _BackupExportScreenState extends State<BackupExportScreen> {
           ),
         ]),
       );
+}
+
+void _showProblems(BuildContext context) {
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (ctx) => SafeArea(
+      child: SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.7,
+        child: AnimatedBuilder(
+          animation: ErrorReporter.instance,
+          builder: (ctx, _) {
+            final list = ErrorReporter.instance.problems;
+            return Column(
+              children: [
+                ListTile(
+                  title: const Text('Problems on this phone', style: TextStyle(fontWeight: FontWeight.w800)),
+                  subtitle: const Text('Newest first. Your bills stay saved on this phone and sync is retried automatically.'),
+                  trailing: list.isEmpty
+                      ? null
+                      : TextButton(onPressed: () => ErrorReporter.instance.clear(), child: const Text('Clear')),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: list.isEmpty
+                      ? const Center(child: Text('No problems recorded.'))
+                      : ListView.separated(
+                          itemCount: list.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1),
+                          itemBuilder: (_, i) {
+                            final p = list[i];
+                            final t = p.at;
+                            String two(int n) => n.toString().padLeft(2, '0');
+                            return ListTile(
+                              dense: true,
+                              title: Text(p.where, style: const TextStyle(fontWeight: FontWeight.w700)),
+                              subtitle: Text('${p.message}\n${two(t.day)}/${two(t.month)} ${two(t.hour)}:${two(t.minute)}'),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    ),
+  );
 }

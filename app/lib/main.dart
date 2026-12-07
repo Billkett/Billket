@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/api_client.dart';
 import 'core/app_navigator.dart';
+import 'core/error_reporter.dart';
 import 'core/reminder_notifications.dart';
 import 'core/business_service.dart';
 import 'core/inventory_service.dart';
@@ -24,6 +26,17 @@ import 'theme/stitch_theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await ErrorReporter.instance.load();
+  // Nothing fails silently: errors nobody caught are recorded too.
+  final previousOnError = FlutterError.onError;
+  FlutterError.onError = (details) {
+    ErrorReporter.report(details.exception, stack: details.stack, where: 'App (screen)');
+    previousOnError?.call(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    ErrorReporter.report(error, stack: stack, where: 'App (background)');
+    return true;
+  };
   await Repository.instance.session.load();
   await SubscriptionService.instance.init(businessId: Repository.instance.session.businessId);
   runApp(const BillApp());

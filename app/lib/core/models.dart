@@ -2,6 +2,7 @@ import 'staff_permissions.dart';
 import 'dart:convert';
 import 'money.dart';
 import 'session.dart';
+import 'error_reporter.dart';
 
 class Business {
   Business({
@@ -875,7 +876,7 @@ class Invoice {
     try {
       final decoded = jsonDecode(customFieldsJson);
       if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Read saved details'); }
     return {};
   }
 
@@ -897,7 +898,7 @@ class Invoice {
     try {
       final decoded = jsonDecode(customFieldsJson);
       if (decoded is Map<String, dynamic>) cf = Map<String, dynamic>.from(decoded);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Read saved details'); }
     if (billingAddress != null && billingAddress!.isNotEmpty) {
       cf['billing_address'] = billingAddress;
     }
@@ -968,7 +969,7 @@ class Invoice {
                     return decoded['billing_address'] as String?;
                   }
                 }
-              } catch (_) {}
+              } catch (e) { ErrorReporter.note(e, where: 'Read saved details'); }
               return null;
             })(),
         customerPhone: (map['customer_phone'] as String?) ??
@@ -981,7 +982,7 @@ class Invoice {
                     return decoded['customer_phone'] as String?;
                   }
                 }
-              } catch (_) {}
+              } catch (e) { ErrorReporter.note(e, where: 'Read saved details'); }
               return null;
             })(),
         customerGstin: (map['customer_gstin'] as String?) ??
@@ -994,7 +995,7 @@ class Invoice {
                     return decoded['customer_gstin'] as String?;
                   }
                 }
-              } catch (_) {}
+              } catch (e) { ErrorReporter.note(e, where: 'Read saved details'); }
               return null;
             })(),
         date: map['date'] as String? ?? '',
@@ -1029,7 +1030,7 @@ class Invoice {
                     .toList();
               }
             }
-          } catch (_) {}
+          } catch (e) { ErrorReporter.note(e, where: 'Read saved details'); }
           return <InvoiceCharge>[];
         }(),
         shipToName: map['ship_to_name'] as String?,

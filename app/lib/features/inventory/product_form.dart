@@ -176,6 +176,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
       if (widget.product == null) {
         final currentCount = await Repository.instance.getProductsCount(widget.businessId);
         if (!SubscriptionService.instance.canAddItem(currentCount)) {
+          if (!mounted) return;
           setState(() => saving = false);
           if (mounted) {
             UpgradePaywallSheet.show(
@@ -336,6 +337,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                     onTap: () async {
                       final picked = await showUnitPicker(context, currentUnit: unit);
                       if (picked != null) {
+                        if (!mounted) return;
                         setState(() => unit = picked);
                       }
                     },

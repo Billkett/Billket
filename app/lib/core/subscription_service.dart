@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../data/app_database.dart';
 import 'api_client.dart';
+import 'error_reporter.dart';
+import 'secure_store.dart';
 
 enum SubscriptionTier {
   free,
@@ -362,21 +363,41 @@ class SubscriptionService extends ChangeNotifier {
     _status = 'active';
     _initialized = true;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_kPrefTier);
-      await prefs.remove(_kPrefExpiresAt);
-      await prefs.remove(_kPrefStatus);
+      await SecureStore.instance.delete(_kPrefTier);
+      await SecureStore.instance.delete(_kPrefExpiresAt);
+      await SecureStore.instance.delete(_kPrefStatus);
     } catch (e) {
       debugPrint('[SubscriptionService] reset error: $e');
     }
     notifyListeners();
   }
 
+  static String _planKey(int businessId) => 'plan.$businessId';
+
+  Future<({String? tier, String? expires, String? status})> _trustedPlan(
+      int businessId, String? dbTier, String? dbExpires, String? dbStatus) async {
+    final raw = SecureStore.instance.read(_planKey(businessId));
+    if (raw != null) {
+      try {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        return (tier: m['tier'] as String?, expires: m['expires'] as String?, status: m['status'] as String?);
+      } catch (e) {
+        ErrorReporter.report(e, where: 'Plan: read saved plan');
+      }
+    }
+    // First start on this version: take over what the database had.
+    await _saveTrustedPlan(businessId, dbTier ?? 'free', dbExpires, dbStatus);
+    return (tier: dbTier, expires: dbExpires, status: dbStatus);
+  }
+
+  Future<void> _saveTrustedPlan(int businessId, String tier, String? expires, String? status) =>
+      SecureStore.instance.write(
+          _planKey(businessId), jsonEncode({'tier': tier, 'expires': expires, 'status': status}));
+
   /// Initializes subscription state strictly for the given business.
   /// If businessId is null or the business record is on 'free', resets cleanly to SubscriptionTier.free.
   Future<void> init({int? businessId}) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
 
       if (businessId != null) {
         final db = await AppDatabase.instance.database;
@@ -399,11 +420,16 @@ class SubscriptionService extends ChangeNotifier {
           final isReviewer = phone == '9999999999' ||
               email == 'playstore.test@billapp.in';
 
-          var parsedTier = (dbTier != null && dbTier.isNotEmpty)
-              ? SubscriptionTier.fromString(dbTier)
+          // The encrypted per-business record is what the app trusts. The
+          // database column is only read once, to create that record when
+          // updating from a version that kept the plan there; after that,
+          // editing the database cannot change the plan.
+          final trusted = await _trustedPlan(businessId, dbTier, dbExpires, dbStatus);
+          var parsedTier = (trusted.tier != null && trusted.tier!.isNotEmpty)
+              ? SubscriptionTier.fromString(trusted.tier!)
               : SubscriptionTier.free;
-          var parsedExpires = (dbExpires != null && dbExpires.isNotEmpty)
-              ? DateTime.tryParse(dbExpires)
+          var parsedExpires = (trusted.expires != null && trusted.expires!.isNotEmpty)
+              ? DateTime.tryParse(trusted.expires!)
               : null;
 
           // Non-reviewer accounts with no valid future expiry date strictly normalize to Free tier
@@ -421,22 +447,23 @@ class SubscriptionService extends ChangeNotifier {
                   where: 'id = ?',
                   whereArgs: [businessId],
                 );
-              } catch (_) {}
+              } catch (e) { ErrorReporter.report(e, where: 'Plan: mark expired'); }
+              await _saveTrustedPlan(businessId, 'free', null, dbStatus);
             }
           }
 
           _currentTier = parsedTier;
           _expiresAt = parsedExpires;
-          _status = (dbStatus != null && dbStatus.isNotEmpty) ? dbStatus : 'active';
+          _status = (trusted.status != null && trusted.status!.isNotEmpty) ? trusted.status! : 'active';
 
           // Sync prefs with the active business
-          await prefs.setString(_kPrefTier, _currentTier.key);
+          await SecureStore.instance.write(_kPrefTier, _currentTier.key);
           if (_expiresAt != null) {
-            await prefs.setString(_kPrefExpiresAt, _expiresAt!.toIso8601String());
+            await SecureStore.instance.write(_kPrefExpiresAt, _expiresAt!.toIso8601String());
           } else {
-            await prefs.remove(_kPrefExpiresAt);
+            await SecureStore.instance.delete(_kPrefExpiresAt);
           }
-          await prefs.setString(_kPrefStatus, _status);
+          await SecureStore.instance.write(_kPrefStatus, _status);
 
           _initialized = true;
           notifyListeners();
@@ -448,9 +475,9 @@ class SubscriptionService extends ChangeNotifier {
       _currentTier = SubscriptionTier.free;
       _expiresAt = null;
       _status = 'active';
-      await prefs.remove(_kPrefTier);
-      await prefs.remove(_kPrefExpiresAt);
-      await prefs.remove(_kPrefStatus);
+      await SecureStore.instance.delete(_kPrefTier);
+      await SecureStore.instance.delete(_kPrefExpiresAt);
+      await SecureStore.instance.delete(_kPrefStatus);
 
       _initialized = true;
       notifyListeners();
@@ -471,12 +498,12 @@ class SubscriptionService extends ChangeNotifier {
     _status = status;
 
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kPrefTier, tier.key);
-      await prefs.setString(_kPrefExpiresAt, expiresAt.toIso8601String());
-      await prefs.setString(_kPrefStatus, status);
+      await SecureStore.instance.write(_kPrefTier, tier.key);
+      await SecureStore.instance.write(_kPrefExpiresAt, expiresAt.toIso8601String());
+      await SecureStore.instance.write(_kPrefStatus, status);
 
       if (businessId != null) {
+        await _saveTrustedPlan(businessId, tier.key, expiresAt.toIso8601String(), status);
         final db = await AppDatabase.instance.database;
         await db.update(
           'businesses',

@@ -242,6 +242,7 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
         if (widget.customer?.id == null) {
           final count = await Repository.instance.getCustomersCount(widget.businessId);
           if (!SubscriptionService.instance.canAddCustomer(count)) {
+            if (!mounted) return;
             setState(() => _saving = false);
             if (mounted) {
               UpgradePaywallSheet.show(
@@ -301,6 +302,7 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
         if (widget.supplier?.id == null) {
           final count = await Repository.instance.getSuppliersCount(widget.businessId);
           if (!SubscriptionService.instance.canAddSupplier(count)) {
+            if (!mounted) return;
             setState(() => _saving = false);
             if (mounted) {
               UpgradePaywallSheet.show(

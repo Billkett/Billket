@@ -25,6 +25,7 @@ class _SearchScreenState extends State<SearchScreen> {
     if (bizId == null) return;
     setState(() => searching = true);
     final res = await Repository.instance.globalSearch(bizId, q);
+    if (!mounted) return;
     setState(() {
       results = res;
       searching = false;

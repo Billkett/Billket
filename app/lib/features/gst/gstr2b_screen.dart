@@ -10,6 +10,7 @@ import '../../core/session.dart';
 import '../../data/repositories.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
+import '../../core/error_reporter.dart';
 
 class Gstr2bScreen extends StatefulWidget {
   const Gstr2bScreen({
@@ -103,7 +104,7 @@ class _Gstr2bScreenState extends State<Gstr2bScreen> {
           await launchUrl(uri, mode: LaunchMode.externalApplication);
           return;
         }
-      } catch (_) {}
+      } catch (e) { ErrorReporter.report(e, where: 'Open link', message: 'Could not open the link.', show: true); }
     }
 
     Share.share(message, subject: 'GST Notice: Invoice #${item.invoiceNumber} - ${item.supplierName}');

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
+import '../core/error_reporter.dart';
 
 class AppDatabase {
   AppDatabase._();
@@ -69,7 +70,7 @@ class AppDatabase {
   static Future<void> _configureDurability(Database db) async {
     try {
       await db.rawQuery('PRAGMA synchronous = FULL');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
   }
 
   Future<Database> _connectFfi() async {
@@ -96,7 +97,7 @@ class AppDatabase {
       if (!exists) {
         await db.execute('ALTER TABLE $table ADD COLUMN $column $typeDefinition;');
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
   }
 
   static final Expando<Future<void>> _syncSchemaReady = Expando<Future<void>>();
@@ -127,7 +128,7 @@ class AppDatabase {
       await _addColumnIfNotExists(db, table, 'uid', 'TEXT');
       try {
         await db.execute('CREATE INDEX IF NOT EXISTS idx_${table}_uid ON $table (uid);');
-      } catch (_) {}
+      } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     }
     // Remember which rows existed before uids were introduced. Their uids get an
     // `L-` prefix so the server and other phones know they may hold the same record
@@ -139,7 +140,7 @@ class AppDatabase {
         await db.execute(
             "INSERT OR IGNORE INTO sync_meta (key, value) SELECT 'legacy_max_id.$table', CAST(COALESCE(MAX(id), 0) AS TEXT) FROM $table");
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     // Remote changes that could not be applied are parked here and retried, instead
     // of blocking every later change or being silently skipped.
     try {
@@ -156,13 +157,13 @@ class AppDatabase {
           last_attempt_at TEXT
         );
       ''');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
   }
 
   static Future<void> _migrate(Database db) async {
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN upi_id TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('''
         CREATE TABLE IF NOT EXISTS cheques (
@@ -183,86 +184,86 @@ class AppDatabase {
           notes TEXT
         );
       ''');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await _addColumnIfNotExists(db, 'products', 'barcode_enabled', 'INTEGER DEFAULT 0');
       await db.execute("UPDATE products SET barcode_enabled = 1 WHERE barcode IS NOT NULL AND TRIM(barcode) != '';");
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE bank_accounts ADD COLUMN ifsc TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute("ALTER TABLE bank_accounts ADD COLUMN account_type TEXT DEFAULT 'Current';");
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE quotations ADD COLUMN is_proforma INTEGER DEFAULT 0;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE quotation_items ADD COLUMN discount_percent REAL DEFAULT 0;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE quotation_items ADD COLUMN unit TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN invoice_phone TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN invoice_email TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN terms_sales TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN terms_quotation TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN terms_purchase TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN terms_challan TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute("ALTER TABLE businesses ADD COLUMN signature_text TEXT DEFAULT 'Authorised Signatory';");
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN show_empty_signature_box INTEGER DEFAULT 1;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN show_payment_qr INTEGER DEFAULT 1;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN bank_account_id INTEGER;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute("ALTER TABLE businesses ADD COLUMN quotation_prefix TEXT DEFAULT 'EST';");
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN quotation_sequence INTEGER DEFAULT 0;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute("ALTER TABLE businesses ADD COLUMN purchase_prefix TEXT DEFAULT 'PUR';");
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE businesses ADD COLUMN purchase_sequence INTEGER DEFAULT 0;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE delivery_challans ADD COLUMN invoice_id INTEGER;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE delivery_challans ADD COLUMN invoice_number TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE delivery_challans ADD COLUMN vehicle_no TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE delivery_challans ADD COLUMN notes TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE delivery_challan_items ADD COLUMN price INTEGER DEFAULT 0;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE delivery_challan_items ADD COLUMN unit TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('''
         CREATE TABLE IF NOT EXISTS purchase_items (
@@ -276,7 +277,7 @@ class AppDatabase {
           unit TEXT DEFAULT 'pc'
         );
       ''');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('''
         CREATE TABLE IF NOT EXISTS staff_members (
@@ -293,16 +294,16 @@ class AppDatabase {
           role_title TEXT
         );
       ''');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     try {
       await db.execute('ALTER TABLE products ADD COLUMN expiry_date TEXT;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     // Release 1.0.18: per-staff permissions and custom role names (additive).
     await _addColumnIfNotExists(db, 'staff_members', 'permissions', 'TEXT');
     await _addColumnIfNotExists(db, 'staff_members', 'role_title', 'TEXT');
     try {
       await db.execute('UPDATE businesses SET allow_negative_stock = 1 WHERE allow_negative_stock = 0 OR allow_negative_stock IS NULL;');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
 
     // Commercial Invoice Overhaul Migration (Idempotent)
     await _addColumnIfNotExists(db, 'invoices', 'billing_address', 'TEXT');
@@ -361,7 +362,7 @@ class AppDatabase {
           updated_at TEXT NOT NULL
         );
       ''');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
     await _addColumnIfNotExists(db, 'invoice_customization_settings', 'show_email', 'INTEGER NOT NULL DEFAULT 1');
     await _addColumnIfNotExists(db, 'invoice_customization_settings', 'show_address', 'INTEGER NOT NULL DEFAULT 1');
     await _addColumnIfNotExists(db, 'invoice_customization_settings', 'show_gstin', 'INTEGER NOT NULL DEFAULT 1');
@@ -411,7 +412,7 @@ class AppDatabase {
           paid_at TEXT
         );
       ''');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.migration(e, where: 'Database upgrade'); }
   }
 
   /// Lets tests drive the real repository against an in-memory database.

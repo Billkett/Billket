@@ -15,6 +15,7 @@ import 'app_navigator.dart';
 import 'due_alerts.dart';
 import 'models.dart';
 import 'subscription_service.dart';
+import 'error_reporter.dart';
 
 /// One phone notification to deliver at [when].
 class PlannedReminder {
@@ -256,6 +257,7 @@ class ReminderNotifications {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool('reminders.asked_exact') == true || !context.mounted) return;
     await prefs.setBool('reminders.asked_exact', true);
+    if (!context.mounted) return; // the screen may have closed while saving
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -278,7 +280,7 @@ class ReminderNotifications {
       await _plugin
           .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
           ?.requestExactAlarmsPermission();
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Reminders: exact alarm permission'); }
   }
 
   NotificationDetails _details(PlannedReminder r) => NotificationDetails(

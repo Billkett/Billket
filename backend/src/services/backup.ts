@@ -223,13 +223,17 @@ export async function uploadTenantBackup(params: {
     if (metadataTempPath) {
       try {
         fs.unlinkSync(metadataTempPath);
-      } catch {}
+      } catch (cleanupErr) {
+        console.warn('[backup] temp file not removed:', cleanupErr);
+      }
     }
 
     if (fileCreated) {
       try {
         fs.unlinkSync(filePath);
-      } catch {}
+      } catch (cleanupErr) {
+        console.warn('[backup] partial file not removed:', cleanupErr);
+      }
     }
 
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {

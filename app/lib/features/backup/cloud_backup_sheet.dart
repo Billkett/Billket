@@ -14,6 +14,7 @@ import '../subscription/upgrade_paywall_sheet.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import '../auth/login_screen.dart';
+import '../../core/error_reporter.dart';
 
 class CloudBackupSheet extends StatefulWidget {
   const CloudBackupSheet({super.key});
@@ -55,7 +56,7 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
       try {
         final client = await _cloudClient(session);
         if (client != null) list = await _backupService.listCloudBackups(clientOverride: client);
-      } catch (_) {}
+      } catch (e) { ErrorReporter.report(e, where: 'Cloud backup: list', message: 'Could not load your cloud backups. Check your internet and try again.', show: true); }
     }
 
     if (!mounted) return;

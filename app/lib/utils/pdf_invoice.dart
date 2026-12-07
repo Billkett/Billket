@@ -13,6 +13,7 @@ import '../core/gst_service.dart';
 import '../core/models.dart';
 import '../core/money.dart';
 import '../data/repositories.dart';
+import '../core/error_reporter.dart';
 
 enum InvoicePaperSize {
   a4('A4 Standard', 'Standard office / laser printing (210 × 297 mm)', Icons.description_outlined, PdfPageFormat.a4),
@@ -90,7 +91,7 @@ PdfColor _parseHexColor(String hexString, {PdfColor defaultColor = const PdfColo
     } else if (hex.length == 8) {
       return PdfColor.fromInt(int.parse(hex, radix: 16));
     }
-  } catch (_) {}
+  } catch (e) { ErrorReporter.note(e, where: 'PDF colour'); }
   return defaultColor;
 }
 
@@ -179,7 +180,7 @@ Future<Uint8List> buildDocumentPdf({
       final decoded = jsonDecode(customFieldsJson);
       if (decoded is Map<String, dynamic>) customData = decoded;
     }
-  } catch (_) {}
+  } catch (e) { ErrorReporter.note(e, where: 'PDF custom fields'); }
 
   final effectiveIrn = irn;
   final ackNo = customData['ack_no']?.toString();
@@ -196,7 +197,7 @@ Future<Uint8List> buildDocumentPdf({
       if (file.existsSync()) {
         logoImage = pw.MemoryImage(file.readAsBytesSync());
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'PDF: logo image'); }
   }
 
   pw.MemoryImage? signatureImage;
@@ -207,7 +208,7 @@ Future<Uint8List> buildDocumentPdf({
       if (file.existsSync()) {
         signatureImage = pw.MemoryImage(file.readAsBytesSync());
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'PDF: signature image'); }
   }
 
   final isInterState = igst > 0;

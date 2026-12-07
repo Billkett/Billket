@@ -12,6 +12,7 @@ import '../../core/session.dart';
 import '../../data/repositories.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
+import '../../core/error_reporter.dart';
 
 /// Screen allowing owners and CAs to view the tamper-evident history of any transaction,
 /// inspect before/after diffs, and export official CSV logs as required by MCA Rule 3(1).
@@ -193,13 +194,13 @@ class _AuditTrailScreenState extends State<AuditTrailScreen> {
       if (entry.before != null && entry.before!.isNotEmpty) {
         beforeMap = jsonDecode(entry.before!) as Map<String, dynamic>?;
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Audit: before'); }
 
     try {
       if (entry.after != null && entry.after!.isNotEmpty) {
         afterMap = jsonDecode(entry.after!) as Map<String, dynamic>?;
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Audit: after'); }
 
     showModalBottomSheet(
       context: context,

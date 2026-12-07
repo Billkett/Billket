@@ -15,6 +15,7 @@ import '../../utils/widgets.dart';
 import '../customers/customer_detail_screen.dart';
 import '../payments/payment_form.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
+import '../../core/error_reporter.dart';
 
 class ReceivablesScreen extends StatefulWidget {
   const ReceivablesScreen({super.key});
@@ -118,7 +119,7 @@ class _ReceivablesScreenState extends State<ReceivablesScreen> {
           await launchUrl(uri, mode: LaunchMode.externalApplication);
           return;
         }
-      } catch (_) {}
+      } catch (e) { ErrorReporter.report(e, where: 'Open WhatsApp/SMS', message: 'Could not open WhatsApp or SMS.', show: true); }
     }
 
     // Fallback or explicit share

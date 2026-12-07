@@ -13,6 +13,7 @@ import '../../utils/widgets.dart';
 import '../payments/payment_form.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
 import '../suppliers/supplier_detail_screen.dart';
+import '../../core/error_reporter.dart';
 
 class PayablesScreen extends StatefulWidget {
   const PayablesScreen({super.key});
@@ -86,7 +87,7 @@ class _PayablesScreenState extends State<PayablesScreen> {
       if (await canLaunchUrl(uri)) {
         await launchUrl(uri, mode: LaunchMode.externalApplication);
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Open WhatsApp/SMS', message: 'Could not open WhatsApp or SMS.', show: true); }
   }
 
   @override

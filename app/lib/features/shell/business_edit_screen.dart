@@ -12,6 +12,7 @@ import '../../sync/sync_engine.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
+import '../../core/error_reporter.dart';
 
 class BusinessEditScreen extends StatefulWidget {
   const BusinessEditScreen({super.key, this.businessId, this.isNew = false});
@@ -170,9 +171,11 @@ class _BusinessEditScreenState extends State<BusinessEditScreen> {
       return;
     }
     setState(() => saving = true);
+    final session = context.read<Session>();
     try {
       if (widget.isNew) {
         final businesses = await Repository.instance.allBusinesses();
+        if (!mounted) return;
         if (!SubscriptionService.instance.canAddCompany(businesses.length)) {
           setState(() => saving = false);
           if (mounted) {
@@ -215,7 +218,6 @@ class _BusinessEditScreenState extends State<BusinessEditScreen> {
         );
         final newId = await Repository.instance.createBusiness(newBiz);
         // Its own cloud business, so its bills never sync into another one.
-        final session = context.read<Session>();
         if (session.token != null && session.token!.isNotEmpty) {
           try {
             final client = ApiClient()..setToken(session.token!);
@@ -236,7 +238,7 @@ class _BusinessEditScreenState extends State<BusinessEditScreen> {
             final linked = await Repository.instance.linkCloudBusiness(newId, created.id);
             if (!linked) debugPrint('Cloud business ${created.id} is already linked to another business');
           } catch (e) {
-            debugPrint('Cloud business not created yet (it is linked on a later sync if it matches): $e');
+            ErrorReporter.report(e, where: 'Business: create in cloud', message: 'Business saved on this phone. It could not be created in the cloud yet; it will be linked on a later sync.', show: true);
           }
         }
         if (!mounted) return;
@@ -298,7 +300,7 @@ class _BusinessEditScreenState extends State<BusinessEditScreen> {
             // Not linked and no clear match: nothing is created or changed in the
             // cloud (a guess could duplicate or overwrite another business).
           } catch (e) {
-            debugPrint('Cloud business sync notice: $e');
+            ErrorReporter.report(e, where: 'Business: update in cloud', message: 'Saved on this phone, but the cloud copy of the business details could not be updated. Try saving again when online.', show: true);
           }
         }
 

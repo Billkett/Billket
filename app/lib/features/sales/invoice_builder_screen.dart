@@ -26,6 +26,7 @@ import '../../core/subscription_service.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
 import 'invoice_detail_screen.dart';
 import '../../core/compliance_service.dart';
+import '../../core/error_reporter.dart';
 
 class InvoiceBuilderScreen extends StatefulWidget {
   const InvoiceBuilderScreen({super.key, this.customerId, this.existingInvoiceId});
@@ -291,6 +292,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
     if (widget.existingInvoiceId == null && (invoiceNumber == null || invoiceNumber!.isEmpty)) {
       if (biz != null) {
         final nextNum = await repo.peekNextInvoiceNumber(businessId, biz.invoicePrefix);
+        if (!mounted) return;
         setState(() {
           invoiceNumber = nextNum;
         });
@@ -594,7 +596,8 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
           reverseCharge = decoded['reverseCharge'] == true;
         });
       }
-    } catch (_) {
+    } catch (e) {
+      ErrorReporter.report(e, where: 'Bill draft: restore');
       await prefs.remove(_draftKey(bizId));
     }
   }
@@ -1182,6 +1185,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
             builder: (context) => ProductFormSheet(
               onSaved: _refreshProducts,
               onSavedProduct: (p) {
+                if (!mounted) return;
                 setState(() {
                   lines.add(_LineEdit(
                     product: p,
@@ -1665,6 +1669,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
       if (widget.existingInvoiceId == null) {
         final currentCount = await Repository.instance.getInvoicesCountThisYear(businessId);
         if (!SubscriptionService.instance.canCreateSalesInvoice(currentCount)) {
+          if (!mounted) return;
           setState(() => saving = false);
           if (mounted) {
             showIfQuotaError(

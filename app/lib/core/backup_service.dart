@@ -6,6 +6,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../data/app_database.dart';
 import 'api_client.dart';
+import 'error_reporter.dart';
 
 class BackupInfo {
   const BackupInfo({
@@ -83,7 +84,7 @@ class BackupService {
     try {
       final db = await AppDatabase.instance.database;
       await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Backup: flush database'); }
 
     final tempDir = await getTemporaryDirectory();
     final timestamp = DateTime.now().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
@@ -179,7 +180,7 @@ class BackupService {
     try {
       final db = await AppDatabase.instance.database;
       await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Restore: flush database'); }
     await AppDatabase.instance.closeConnection();
 
     final targetDbFile = await getLocalDatabaseFile();

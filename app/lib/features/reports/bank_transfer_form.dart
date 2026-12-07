@@ -30,6 +30,7 @@ class _BankTransferFormState extends State<BankTransferForm> {
   Future<void> _load() async {
     final bizId = context.read<Session>().businessId!;
     final list = await Repository.instance.bankAccounts(bizId);
+    if (!mounted) return;
     setState(() => accounts = list);
   }
 

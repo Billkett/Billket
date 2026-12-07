@@ -1217,7 +1217,11 @@ export async function handleRazorpayWebhook(params: {
  * Returns comprehensive subscription status, active tier capabilities,
  * usage counts, and remaining allowance.
  */
-export async function getBusinessSubscriptionStatus(businessId: string, db: any = prisma) {
+export async function getBusinessSubscriptionStatus(
+  businessId: string,
+  db: any = prisma,
+  opts: { only?: SubscriptionQuotaResource; planOnly?: boolean } = {},
+) {
   const business = await db.business.findUnique({
     where: { id: businessId },
   });
@@ -1271,6 +1275,18 @@ export async function getBusinessSubscriptionStatus(businessId: string, db: any 
     lt: subscriptionWindowEnd,
   };
 
+  // A quota check (opts.only) counts just that one thing, and nothing at all
+  // when the plan has no limit for it: every synced record runs this check.
+  const limitOf: Record<SubscriptionQuotaResource, number> = {
+    invoices: effectivePlan.limits.salesInvoicesPerYear,
+    purchases: effectivePlan.limits.purchasesPerYear,
+    customers: effectivePlan.limits.customers,
+    suppliers: effectivePlan.limits.suppliers,
+    products: effectivePlan.limits.items,
+    businesses: effectivePlan.limits.companies,
+  };
+  const need = (r: SubscriptionQuotaResource) =>
+    !opts.planOnly && (!opts.only || (opts.only === r && limitOf[r] !== -1));
   const [
     invoicesCount,
     purchasesCount,
@@ -1279,22 +1295,24 @@ export async function getBusinessSubscriptionStatus(businessId: string, db: any 
     productsCount,
     businessesCount,
   ] = await Promise.all([
-    db.invoice.count({
+    need('invoices') ? db.invoice.count({
       where: { businessId, createdAt: annualCreatedAtFilter },
-    }),
-    db.expense.count({
+    }) : Promise.resolve(0),
+    need('purchases') ? db.expense.count({
       where: {
         businessId,
         category: 'Purchase',
         createdAt: annualCreatedAtFilter,
       },
-    }),
-    db.customer.count({ where: { businessId } }),
-    db.supplier.count({ where: { businessId } }),
-    db.product.count({ where: { businessId } }),
-    business.ownerId
-      ? db.business.count({ where: { ownerId: business.ownerId } })
-      : Promise.resolve(1),
+    }) : Promise.resolve(0),
+    need('customers') ? db.customer.count({ where: { businessId } }) : Promise.resolve(0),
+    need('suppliers') ? db.supplier.count({ where: { businessId } }) : Promise.resolve(0),
+    need('products') ? db.product.count({ where: { businessId } }) : Promise.resolve(0),
+    !need('businesses')
+      ? Promise.resolve(0)
+      : business.ownerId
+        ? db.business.count({ where: { ownerId: business.ownerId } })
+        : Promise.resolve(1),
   ]);
 
   const daysRemaining = business.subscriptionExpiresAt
@@ -1393,7 +1411,7 @@ export async function assertBusinessQuotaAvailable(
   resource: SubscriptionQuotaResource,
   db: any = prisma,
 ): Promise<void> {
-  const status = await getBusinessSubscriptionStatus(businessId, db);
+  const status = await getBusinessSubscriptionStatus(businessId, db, { only: resource });
   const quota = status.usage[resource];
 
   if (quota.limit !== -1 && quota.used >= quota.limit) {

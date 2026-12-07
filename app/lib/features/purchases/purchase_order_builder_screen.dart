@@ -20,6 +20,7 @@ import '../sales/sales_order_builder_screen.dart';
 import '../suppliers/supplier_form.dart';
 import 'purchase_order_detail_screen.dart';
 import '../subscription/plan_gate.dart';
+import '../../core/error_reporter.dart';
 
 class PurchaseOrderBuilderScreen extends StatefulWidget {
   const PurchaseOrderBuilderScreen({super.key, this.businessId, this.supplierId, this.existingOrderId});
@@ -141,7 +142,7 @@ class _PurchaseOrderBuilderScreenState extends State<PurchaseOrderBuilderScreen>
           setState(() => orderNumber = nextNum);
         }
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Purchase order: next number'); }
   }
 
   void _scanBarcode() async {
@@ -437,6 +438,7 @@ class _PurchaseOrderBuilderScreenState extends State<PurchaseOrderBuilderScreen>
             builder: (context) => ProductFormSheet(
               onSaved: _load,
               onSavedProduct: (p) {
+                if (!mounted) return;
                 setState(() {
                   lines.add(_LineEdit(
                     product: p,

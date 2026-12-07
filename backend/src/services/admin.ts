@@ -367,7 +367,9 @@ export async function getSystemHealthTelemetry() {
     if (fs.existsSync(dbPath)) {
       dbSizeBytes = fs.statSync(dbPath).size;
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[admin] could not read database size:', err);
+  }
 
   const [
     businesses,

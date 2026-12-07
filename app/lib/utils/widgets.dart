@@ -64,7 +64,10 @@ class StitchStatusChip extends StatelessWidget {
 }
 
 class AppCard extends StatelessWidget {
-  const AppCard({super.key, this.padding = const EdgeInsets.all(16), required this.child});
+  const AppCard(
+      {super.key,
+      this.padding = const EdgeInsets.all(16),
+      required this.child});
   final EdgeInsetsGeometry padding;
   final Widget child;
   @override
@@ -84,7 +87,11 @@ class AppCard extends StatelessWidget {
 }
 
 class MoneyText extends StatelessWidget {
-  const MoneyText(this.paise, {super.key, this.fontSize = 15, this.weight = FontWeight.w700, this.color});
+  const MoneyText(this.paise,
+      {super.key,
+      this.fontSize = 15,
+      this.weight = FontWeight.w700,
+      this.color});
   final int paise;
   final double fontSize;
   final FontWeight weight;
@@ -92,12 +99,16 @@ class MoneyText extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
         formatPaise(paise),
-        style: moneyStyle(fontSize: fontSize, weight: weight, color: color ?? StitchColors.textPrimary),
+        style: moneyStyle(
+            fontSize: fontSize,
+            weight: weight,
+            color: color ?? StitchColors.textPrimary),
       );
 }
 
 class AppSectionHeader extends StatelessWidget {
-  const AppSectionHeader(this.title, {super.key, this.actionText, this.onAction});
+  const AppSectionHeader(this.title,
+      {super.key, this.actionText, this.onAction});
   final String title;
   final String? actionText;
   final VoidCallback? onAction;
@@ -106,7 +117,10 @@ class AppSectionHeader extends StatelessWidget {
         children: [
           Expanded(
             child: Text(title,
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: StitchColors.textPrimary)),
+                style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: StitchColors.textPrimary)),
           ),
           if (actionText != null)
             TextButton(onPressed: onAction, child: Text(actionText!)),
@@ -115,7 +129,13 @@ class AppSectionHeader extends StatelessWidget {
 }
 
 class StatCard extends StatelessWidget {
-  const StatCard({super.key, required this.label, required this.value, required this.icon, this.color = StitchColors.primary, this.detail});
+  const StatCard(
+      {super.key,
+      required this.label,
+      required this.value,
+      required this.icon,
+      this.color = StitchColors.primary,
+      this.detail});
   final String label;
   final String value;
   final IconData icon;
@@ -131,16 +151,25 @@ class StatCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(label,
-                      style: const TextStyle(color: StitchColors.textSecondary, fontSize: 12, fontWeight: FontWeight.w600)),
+                      style: const TextStyle(
+                          color: StitchColors.textSecondary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600)),
                 ),
                 Icon(icon, size: 18, color: color),
               ],
             ),
             const SizedBox(height: 8),
-            Text(value, style: moneyStyle(fontSize: 20, weight: FontWeight.w800, color: StitchColors.textPrimary)),
+            Text(value,
+                style: moneyStyle(
+                    fontSize: 20,
+                    weight: FontWeight.w800,
+                    color: StitchColors.textPrimary)),
             if (detail != null) ...[
               const SizedBox(height: 4),
-              Text(detail!, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
+              Text(detail!,
+                  style: TextStyle(
+                      color: color, fontSize: 11, fontWeight: FontWeight.w700)),
             ],
           ],
         ),
@@ -148,7 +177,12 @@ class StatCard extends StatelessWidget {
 }
 
 class AppEmptyState extends StatelessWidget {
-  const AppEmptyState({super.key, required this.icon, required this.title, this.subtitle, this.action});
+  const AppEmptyState(
+      {super.key,
+      required this.icon,
+      required this.title,
+      this.subtitle,
+      this.action});
   final IconData icon;
   final String title;
   final String? subtitle;
@@ -161,14 +195,20 @@ class AppEmptyState extends StatelessWidget {
             Container(
               width: 56,
               height: 56,
-              decoration: BoxDecoration(color: StitchColors.surfaceVariant, borderRadius: BorderRadius.circular(16)),
+              decoration: BoxDecoration(
+                  color: StitchColors.surfaceVariant,
+                  borderRadius: BorderRadius.circular(16)),
               child: Icon(icon, color: StitchColors.primary, size: 26),
             ),
             const SizedBox(height: 14),
-            Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+            Text(title,
+                style:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
             if (subtitle != null) ...[
               const SizedBox(height: 4),
-              Text(subtitle!, style: const TextStyle(fontSize: 12.5, color: StitchColors.textSecondary)),
+              Text(subtitle!,
+                  style: const TextStyle(
+                      fontSize: 12.5, color: StitchColors.textSecondary)),
             ],
             if (action != null) ...[
               const SizedBox(height: 16),
@@ -180,7 +220,12 @@ class AppEmptyState extends StatelessWidget {
 }
 
 class QuickAction extends StatelessWidget {
-  const QuickAction({super.key, required this.icon, required this.label, required this.onTap, this.color = StitchColors.primary});
+  const QuickAction(
+      {super.key,
+      required this.icon,
+      required this.label,
+      required this.onTap,
+      this.color = StitchColors.primary});
   final IconData icon;
   final String label;
   final VoidCallback onTap;
@@ -199,11 +244,16 @@ class QuickAction extends StatelessWidget {
                 Container(
                   width: 50,
                   height: 50,
-                  decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(13)),
+                  decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(13)),
                   child: Icon(icon, color: color, size: 24),
                 ),
                 const SizedBox(height: 7),
-                Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                Text(label,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        fontSize: 11, fontWeight: FontWeight.w600)),
               ],
             ),
           ),
@@ -283,12 +333,18 @@ class AppAmountField extends StatelessWidget {
         controller: controller,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: StitchColors.textPrimary),
+        style: const TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: StitchColors.textPrimary),
         decoration: InputDecoration(
           labelText: label,
           hintText: hintText ?? '0.00',
           prefixText: '₹ ',
-          prefixStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: StitchColors.textPrimary),
+          prefixStyle: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: StitchColors.textPrimary),
           suffixText: suffix,
           suffixIcon: suffixIcon,
         ),
@@ -383,11 +439,20 @@ class _AsyncButtonState extends State<AsyncButton> {
   Widget build(BuildContext context) {
     final isBusy = busy || widget.loading;
     final child = isBusy
-        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+        ? const SizedBox(
+            width: 18,
+            height: 18,
+            child:
+                CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
         : Row(mainAxisSize: MainAxisSize.min, children: [
-            if (widget.icon != null) ...[Icon(widget.icon, size: 18), const SizedBox(width: 8)],
+            if (widget.icon != null) ...[
+              Icon(widget.icon, size: 18),
+              const SizedBox(width: 8)
+            ],
             // long labels must ellipsize instead of overflowing the button
-            Flexible(child: Text(widget.label, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            Flexible(
+                child: Text(widget.label,
+                    maxLines: 1, overflow: TextOverflow.ellipsis)),
           ]);
     final onTapped = isBusy ? null : _run;
     final btnStyle = widget.style ??
@@ -398,7 +463,10 @@ class _AsyncButtonState extends State<AsyncButton> {
               )
             : null);
     return widget.expand
-        ? SizedBox(width: double.infinity, child: FilledButton(style: btnStyle, onPressed: onTapped, child: child))
+        ? SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+                style: btnStyle, onPressed: onTapped, child: child))
         : FilledButton(style: btnStyle, onPressed: onTapped, child: child);
   }
 }
@@ -411,14 +479,23 @@ class InitialsAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final names = name.trim().split(RegExp(r'\s+'));
     final initials = names.isNotEmpty
-        ? names.take(2).map((n) => n.isNotEmpty ? n[0].toUpperCase() : '').join()
+        ? names
+            .take(2)
+            .map((n) => n.isNotEmpty ? n[0].toUpperCase() : '')
+            .join()
         : '?';
     return Container(
       width: size,
       height: size,
       alignment: Alignment.center,
-      decoration: BoxDecoration(color: StitchColors.primaryContainer, borderRadius: BorderRadius.circular(size / 3)),
-      child: Text(initials, style: TextStyle(color: StitchColors.primary, fontSize: size * 0.32, fontWeight: FontWeight.w800)),
+      decoration: BoxDecoration(
+          color: StitchColors.primaryContainer,
+          borderRadius: BorderRadius.circular(size / 3)),
+      child: Text(initials,
+          style: TextStyle(
+              color: StitchColors.primary,
+              fontSize: size * 0.32,
+              fontWeight: FontWeight.w800)),
     );
   }
 }
@@ -469,8 +546,9 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
     _offsetAnimation = Tween<Offset>(
       begin: const Offset(0, -0.6),
       end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutBack));
-    _fadeAnimation = CurvedAnimation(parent: _controller, curve: Curves.easeOut);
+    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
+    _fadeAnimation =
+        CurvedAnimation(parent: _controller, curve: Curves.easeOut);
     _controller.forward();
   }
 
@@ -499,124 +577,139 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
 
     switch (widget.type) {
       case NotificationType.success:
-        bgColor = const Color(0xFF0F172A);
+        bgColor = Colors.white;
         borderColor = const Color(0xFF10B981);
-        iconColor = const Color(0xFF10B981);
+        iconColor = const Color(0xFF059669);
         defaultIcon = Icons.check_circle_rounded;
         break;
       case NotificationType.warning:
-        bgColor = const Color(0xFF1C1917);
+        bgColor = Colors.white;
         borderColor = const Color(0xFFF59E0B);
-        iconColor = const Color(0xFFF59E0B);
+        iconColor = const Color(0xFFD97706);
         defaultIcon = Icons.warning_amber_rounded;
         break;
       case NotificationType.error:
-        bgColor = const Color(0xFF1C1917);
+        bgColor = Colors.white;
         borderColor = const Color(0xFFEF4444);
-        iconColor = const Color(0xFFEF4444);
+        iconColor = const Color(0xFFDC2626);
         defaultIcon = Icons.error_outline_rounded;
         break;
       case NotificationType.info:
-        bgColor = const Color(0xFF0F172A);
+        bgColor = Colors.white;
         borderColor = const Color(0xFF3B82F6);
-        iconColor = const Color(0xFF3B82F6);
+        iconColor = const Color(0xFF2563EB);
         defaultIcon = Icons.info_outline_rounded;
         break;
     }
 
     return Positioned(
-      top: topPadding + 8,
-      left: 16,
-      right: 16,
-      child: SlideTransition(
-        position: _offsetAnimation,
-        child: FadeTransition(
-          opacity: _fadeAnimation,
-          child: Dismissible(
-            key: _dismissKey,
-            direction: DismissDirection.up,
-            onDismissed: (_) => widget.onDismiss(),
-            child: Material(
-              color: Colors.transparent,
-              elevation: 8,
-              shadowColor: Colors.black.withValues(alpha: 0.35),
-              borderRadius: BorderRadius.circular(14),
-              child: InkWell(
-                onTap: () {
-                  if (widget.onTap != null) {
-                    widget.onTap!();
-                    _dismiss();
-                  } else {
-                    _dismiss();
-                  }
-                },
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: bgColor,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: borderColor.withValues(alpha: 0.65), width: 1.2),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(7),
-                        decoration: BoxDecoration(
-                          color: iconColor.withValues(alpha: 0.18),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(widget.icon ?? defaultIcon, color: iconColor, size: 20),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (widget.title != null) ...[
-                              Text(
-                                widget.title!,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w700,
+        top: topPadding + 8,
+        left: 12,
+        right: 12,
+        child: SlideTransition(
+            position: _offsetAnimation,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: FadeTransition(
+                  opacity: _fadeAnimation,
+                  child: Dismissible(
+                    key: _dismissKey,
+                    direction: DismissDirection.up,
+                    onDismissed: (_) => widget.onDismiss(),
+                    child: Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(16),
+                      child: InkWell(
+                        onTap: () {
+                          // A tap closes it at once (no exit animation to wait for).
+                          _isDismissing = true;
+                          widget.onTap?.call();
+                          widget.onDismiss();
+                        },
+                        borderRadius: BorderRadius.circular(16),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(12, 11, 8, 11),
+                          decoration: BoxDecoration(
+                            color: bgColor,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                                color: borderColor.withValues(alpha: 0.45),
+                                width: 1.2),
+                            boxShadow: [
+                              BoxShadow(
+                                  color: const Color(0xFF0F172A)
+                                      .withValues(alpha: 0.10),
+                                  blurRadius: 20,
+                                  offset: const Offset(0, 6)),
+                            ],
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(7),
+                                decoration: BoxDecoration(
+                                  color: iconColor.withValues(alpha: 0.12),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(widget.icon ?? defaultIcon,
+                                    color: iconColor, size: 20),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (widget.title != null) ...[
+                                      Text(
+                                        widget.title!,
+                                        style: const TextStyle(
+                                          color: Color(0xFF0F172A),
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                    ],
+                                    Text(
+                                      widget.message,
+                                      style: TextStyle(
+                                        color: widget.title != null
+                                            ? const Color(0xFF475569)
+                                            : const Color(0xFF0F172A),
+                                        fontSize: 13,
+                                        height: 1.3,
+                                        fontWeight: widget.title != null
+                                            ? FontWeight.normal
+                                            : FontWeight.w600,
+                                      ),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 2),
-                            ],
-                            Text(
-                              widget.message,
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.92),
-                                fontSize: 12.5,
-                                fontWeight: widget.title != null ? FontWeight.normal : FontWeight.w600,
+                              const SizedBox(width: 8),
+                              InkWell(
+                                onTap: _dismiss,
+                                borderRadius: BorderRadius.circular(12),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
+                                  child: const Icon(Icons.close_rounded,
+                                      color: Color(0xFF94A3B8), size: 18),
+                                ),
                               ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      InkWell(
-                        onTap: _dismiss,
-                        borderRadius: BorderRadius.circular(12),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(Icons.close_rounded, color: Colors.white.withValues(alpha: 0.6), size: 18),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
-        ),
-      ),
-    );
+            )));
   }
 }
 
@@ -650,8 +743,8 @@ void showAppMessage(
 
   final displayDuration = duration ??
       (error || warning
-          ? const Duration(milliseconds: 5000)
-          : const Duration(milliseconds: 3500));
+          ? const Duration(milliseconds: 4500)
+          : const Duration(milliseconds: 2500));
 
   late final OverlayEntry entry;
   entry = OverlayEntry(
@@ -694,7 +787,8 @@ void showAppMessage(
   });
 }
 
-InputDecoration inputDecoration(String label, {String? hint}) => InputDecoration(
+InputDecoration inputDecoration(String label, {String? hint}) =>
+    InputDecoration(
       labelText: label,
       hintText: hint,
     );
@@ -702,5 +796,8 @@ InputDecoration inputDecoration(String label, {String? hint}) => InputDecoration
 String initialsOf(String name) {
   final names = name.trim().split(RegExp(r'\s+'));
   if (names.isEmpty) return '?';
-  return names.take(2).map((n) => n.isNotEmpty ? n[0].toUpperCase() : '').join();
+  return names
+      .take(2)
+      .map((n) => n.isNotEmpty ? n[0].toUpperCase() : '')
+      .join();
 }

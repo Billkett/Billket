@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. The encrypted sign-in/PIN/plan file is tied to this
+     phone's Keystore key, so it is never backed up (a restored copy could not
+     be read). Bills and everything else are backed up as before. -->
+<full-backup-content>
+    <include domain="sharedpref" path="."/>
+    <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+    <include domain="database" path="."/>
+    <include domain="file" path="."/>
+</full-backup-content>

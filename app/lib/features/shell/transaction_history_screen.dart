@@ -39,6 +39,7 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> wit
     final so = await repo.allSalesOrders(bizId);
     final po = await repo.allPurchaseOrders(bizId);
     final dc = await repo.allDeliveryChallans(bizId);
+    if (!mounted) return;
     setState(() {
       quotations = q;
       salesOrders = so;

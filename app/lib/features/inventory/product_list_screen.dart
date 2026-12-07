@@ -11,6 +11,7 @@ import '../../finance/stock_moves_screen.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import 'product_form.dart';
+import '../../core/error_reporter.dart';
 
 class ProductListTab extends StatefulWidget {
   const ProductListTab({super.key});
@@ -47,7 +48,8 @@ class _ProductListTabState extends State<ProductListTab> {
             businessIdOverride: businessId,
           );
         }
-      } catch (_) {
+      } catch (e) {
+        ErrorReporter.report(e, where: 'Products: cloud refresh');
         // Fall back to local SQLite data if the backend is unavailable.
       }
     }

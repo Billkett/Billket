@@ -27,6 +27,7 @@ class _DayBookScreenState extends State<DayBookScreen> {
     final bizId = context.read<Session>().businessId;
     if (bizId == null) return;
     final db = await Repository.instance.allLedger(bizId);
+    if (!mounted) return;
     setState(() => entries = db);
   }
 

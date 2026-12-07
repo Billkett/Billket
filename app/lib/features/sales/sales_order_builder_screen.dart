@@ -20,6 +20,7 @@ import 'hardware_scanner_dialog.dart';
 import '../../core/physical_barcode_scanner.dart';
 import 'sales_order_detail_screen.dart';
 import '../subscription/plan_gate.dart';
+import '../../core/error_reporter.dart';
 
 class SalesOrderBuilderScreen extends StatefulWidget {
   const SalesOrderBuilderScreen({super.key, this.businessId, this.customerId, this.existingOrderId});
@@ -140,7 +141,7 @@ class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> with 
           setState(() => orderNumber = nextNum);
         }
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Sales order: next number'); }
   }
 
   void _scanBarcode() async {
@@ -435,6 +436,7 @@ class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> with 
             builder: (context) => ProductFormSheet(
               onSaved: _load,
               onSavedProduct: (p) {
+                if (!mounted) return;
                 setState(() {
                   lines.add(_LineEdit(
                     product: p,

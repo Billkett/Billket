@@ -315,6 +315,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
             builder: (context) => ProductFormSheet(
               onSaved: _load,
               onSavedProduct: (p) {
+                if (!mounted) return;
                 setState(() {
                   lines.add(_PurchaseLine(
                     product: p,

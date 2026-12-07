@@ -9,6 +9,7 @@ import 'api_client.dart';
 import 'gst_reports_service.dart';
 import 'gst_service.dart';
 import 'models.dart';
+import 'error_reporter.dart';
 
 class EInvoiceResult {
   const EInvoiceResult({
@@ -141,7 +142,7 @@ class ComplianceService {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         return data;
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'GST portal: fetch'); }
     final prefs = await SharedPreferences.getInstance();
     final user = prefs.getString('nic_portal_username');
     return {
@@ -560,7 +561,7 @@ class ComplianceService {
           if (savedToken != null && savedToken.isNotEmpty) {
             client.setToken(savedToken);
           }
-        } catch (_) {}
+        } catch (e) { ErrorReporter.report(e, where: 'GST portal: sign-in'); }
       }
 
       final response = await client.get(
@@ -592,7 +593,7 @@ class ComplianceService {
               );
             }
           }
-        } catch (_) {}
+        } catch (e) { ErrorReporter.report(e, where: 'GST portal: request'); }
       }
     } catch (_) {
       // Fallback network failure handling

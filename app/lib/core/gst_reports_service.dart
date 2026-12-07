@@ -19,6 +19,7 @@ import '../data/repositories.dart';
 import '../features/subscription/upgrade_paywall_sheet.dart';
 import '../theme/stitch_theme.dart';
 import 'permission_service.dart';
+import 'error_reporter.dart';
 
 enum GstReturnType {
   gstr1('GSTR-1 (Sales)', 'Outward supplies & sales register', 'GSTR1'),
@@ -78,7 +79,7 @@ class GstReportsService {
       if (parts.length == 3) {
         return '${parts[2].padLeft(2, '0')}-${parts[1].padLeft(2, '0')}-${parts[0]}';
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'GST date'); }
     return isoDate;
   }
 
@@ -1293,7 +1294,7 @@ class GstReportsService {
       if (excel.sheets.containsKey('Sheet1')) {
         excel.delete('Sheet1');
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Excel sheet'); }
 
     final bytes = excel.encode();
     return Uint8List.fromList(bytes ?? []);
@@ -1609,7 +1610,7 @@ class GstReportsService {
       if (excel.sheets.containsKey('Sheet1')) {
         excel.delete('Sheet1');
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Excel sheet'); }
 
     final bytes = excel.encode();
     return Uint8List.fromList(bytes ?? []);
@@ -1816,7 +1817,7 @@ class GstReportsService {
           await file.writeAsBytes(bytes, flush: true);
           return file.path;
         }
-      } catch (_) {}
+      } catch (e) { ErrorReporter.report(e, where: 'GST report: save file'); }
     }
 
     try {

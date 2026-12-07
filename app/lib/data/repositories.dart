@@ -16,6 +16,7 @@ import '../core/session.dart';
 import '../core/subscription_service.dart';
 import '../sync/sync_engine.dart';
 import 'app_database.dart';
+import '../core/error_reporter.dart';
 
 
 /// Something deleted in the last 12 hours that can be put back.
@@ -184,7 +185,8 @@ class Repository {
         await prefs.setString(_kDeviceIdKey, id);
       }
       return _deviceIdCache = id;
-    } catch (_) {
+    } catch (e) {
+      ErrorReporter.report(e, where: 'Device id');
       // Preferences unavailable: use an id for this run rather than failing a save.
       return _deviceIdCache = newSyncUid();
     }
@@ -414,7 +416,7 @@ class Repository {
       if (assignedUid != null && table0 != null) {
         try {
           await db.update(table0, {'uid': null}, where: 'id = ?', whereArgs: [entityId]);
-        } catch (_) {}
+        } catch (e) { ErrorReporter.report(e, where: 'Sync: undo unsent id'); }
       }
     }
   }
@@ -431,7 +433,7 @@ class Repository {
       try {
         final decoded = jsonDecode(payload);
         if (decoded is Map) map = Map<String, dynamic>.from(decoded);
-      } catch (_) {}
+      } catch (e) { ErrorReporter.report(e, where: 'Sync: read change'); }
     }
 
     final table = syncTableFor(entity);
@@ -449,7 +451,8 @@ class Repository {
           });
         }
         await _attachRefUids(db, map);
-      } catch (_) {
+      } catch (e) {
+        ErrorReporter.report(e, where: 'Sync: prepare change');
         // Never lose a change because enrichment failed; send what we have.
       }
     }
@@ -1445,7 +1448,7 @@ class Repository {
           'purchase_price': newPurchasePrice ?? product.purchasePrice,
           'sale_price': newSalePrice ?? product.salePrice,
         });
-      } catch (_) {}
+      } catch (e) { ErrorReporter.report(e, where: 'Stock: batch record'); }
     }
 
     final success = await db.update(
@@ -1507,7 +1510,7 @@ class Repository {
           'purchase_price': purchasePrice ?? 0,
           'sale_price': salePrice ?? 0,
         });
-      } catch (_) {}
+      } catch (e) { ErrorReporter.report(e, where: 'Stock: batch record'); }
     }
     if (updates.isNotEmpty) {
       await db.update('products', updates,
@@ -1609,7 +1612,7 @@ class Repository {
           final decoded = jsonDecode(customFieldsJson);
           if (decoded is Map<String, dynamic>) cfMap = Map<String, dynamic>.from(decoded);
         }
-      } catch (_) {}
+      } catch (e) { ErrorReporter.note(e, where: 'Customer: custom fields'); }
       if (billingAddress != null && billingAddress.isNotEmpty) {
         cfMap['billing_address'] = billingAddress;
       }
@@ -2231,7 +2234,7 @@ class Repository {
           final decoded = jsonDecode(customFieldsJson);
           if (decoded is Map<String, dynamic>) updateCfMap = Map<String, dynamic>.from(decoded);
         }
-      } catch (_) {}
+      } catch (e) { ErrorReporter.note(e, where: 'Customer: custom fields'); }
       if (billingAddress != null && billingAddress.isNotEmpty) {
         updateCfMap['billing_address'] = billingAddress;
       }
@@ -3265,7 +3268,7 @@ class Repository {
     final snap = await _syncSnapshot(db, table, id) ?? <String, dynamic>{};
     try {
       await _attachRefUids(db, snap);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Cancel: sync references'); }
     snap['cancelled'] = true;
     snap['cancelReason'] = reason;
     snap['cancelledAt'] = at;
@@ -3923,7 +3926,7 @@ class Repository {
     try {
       await AppDatabase.ensureSyncSchema(db);
       syncedUid = await _existingUid(db, 'quotations', quotationId);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Quotation: sync id'); }
     await db.transaction((txn) async {
       await txn.delete('quotation_items', where: 'quotation_id = ?', whereArgs: [quotationId]);
       await txn.delete('quotations', where: 'business_id = ? AND id = ?', whereArgs: [businessId, quotationId]);
@@ -4820,7 +4823,7 @@ class Repository {
     try {
       await AppDatabase.ensureSyncSchema(db);
       syncedUid = await _existingUid(db, 'sales_orders', orderId);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Sales order: sync id'); }
     await db.transaction((txn) async {
       await txn.delete('sales_order_items', where: 'order_id = ?', whereArgs: [orderId]);
       await txn.delete('sales_orders', where: 'business_id = ? AND id = ?', whereArgs: [businessId, orderId]);
@@ -4855,7 +4858,7 @@ class Repository {
     try {
       await AppDatabase.ensureSyncSchema(db);
       syncedUid = await _existingUid(db, 'purchase_orders', orderId);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Purchase order: sync id'); }
     await db.transaction((txn) async {
       // Older orders added stock when saved. Deleting one that was never
       // converted takes that stock back; once converted to a bill the goods
@@ -4962,7 +4965,7 @@ class Repository {
     try {
       await AppDatabase.ensureSyncSchema(db);
       syncedUid = await _existingUid(db, 'delivery_challans', id);
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Delivery challan: sync id'); }
     await db.transaction((txn) async {
       await txn.delete('delivery_challan_items', where: 'challan_id = ?', whereArgs: [id]);
       await txn.delete('delivery_challans', where: 'business_id = ? AND id = ?', whereArgs: [businessId, id]);
@@ -8774,7 +8777,7 @@ class Repository {
           entity: 'txn_recycle_bin', entityId: id, op: 'upsert', payload: jsonEncode(_binPayload(row)));
     } catch (e) {
       // Never block the delete itself.
-      debugPrint('[RecycleBin] not saved: $e');
+      ErrorReporter.report(e, where: 'Recycle bin: keep copy');
     }
   }
 

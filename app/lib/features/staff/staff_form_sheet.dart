@@ -183,6 +183,7 @@ class _StaffFormSheetState extends State<StaffFormSheet> {
         final currentStaff = await Repository.instance.staffMembers(bizId);
         final currentStaffCount = currentStaff.length + 1; // including owner
         if (!SubscriptionService.instance.canAddStaffUser(currentStaffCount)) {
+          if (!mounted) return;
           setState(() => _isSaving = false);
           if (mounted) {
             UpgradePaywallSheet.show(

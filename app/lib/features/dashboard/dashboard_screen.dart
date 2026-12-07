@@ -44,6 +44,9 @@ import 'payables_screen.dart';
 import 'receivables_screen.dart';
 import '../../core/restock_notification_service.dart';
 import '../inventory/restock_price_update_sheet.dart';
+import '../../core/error_reporter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/in_app_notice.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key, this.onSwitchTab, this.onDataChanged});
@@ -139,6 +142,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   bool _alertShownThisSession = false;
 
+  static int _lastAlertTotal(String fingerprint) =>
+      fingerprint.split('|').skip(1).map((p) => int.tryParse(p) ?? 0).fold(0, (a, b) => a + b);
+
   bool _dueCheckRunning = false;
 
   void _checkAndShowProactiveAlerts() {
@@ -169,6 +175,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       try {
+        // Once a day per business (again only if the numbers change), never on
+        // top of the daily reminder banner: it used to come back every time
+        // the Home screen opened.
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (!mounted || InAppNotice.isShowing) return;
+        final bizId = context.read<Session>().businessId;
+        if (bizId == null) return;
+        final prefs = await SharedPreferences.getInstance();
+        final now = DateTime.now();
+        final today = '${now.year}-${now.month}-${now.day}';
+        final fingerprint = '$today|$nearExpiryCount|$low|$pendingRestockCount';
+        final key = 'home_stock_alert.last.$bizId';
+        if (prefs.getString(key) == fingerprint ||
+            (prefs.getString(key)?.startsWith('$today|') ?? false) &&
+                nearExpiryCount + low + pendingRestockCount <= _lastAlertTotal(prefs.getString(key)!)) {
+          return;
+        }
+        if (nearExpiryCount + low + pendingRestockCount == 0) return;
+        await prefs.setString(key, fingerprint);
+        if (!mounted) return;
         if (nearExpiryCount > 0) {
           showAppMessage(
             context,
@@ -205,7 +231,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           );
         }
       } catch (e) {
-        debugPrint('[Dashboard] Proactive alert warning suppressed: $e');
+        ErrorReporter.report(e, where: 'Home: stock/expiry alerts');
       }
     });
   }

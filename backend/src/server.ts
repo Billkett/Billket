@@ -791,7 +791,7 @@ app.get('/api/v1/gst/lookup/:gstin', async (request, reply) => {
 
   let countThisLookup = false;
   if (lookupBiz && !isLockExempt(lookupBiz.phone) && (lookupBiz.gstin ?? '').toUpperCase() !== gstin) {
-    const status = await getBusinessSubscriptionStatus(lookupBiz.id);
+    const status = await getBusinessSubscriptionStatus(lookupBiz.id, prisma, { planOnly: true });
     if (status.tier === 'free') {
       const already = await prisma.auditLog.findFirst({
         where: { businessId: lookupBiz.id, action: 'gst_lookup', entityId: gstin },
@@ -823,7 +823,7 @@ app.get('/api/v1/gst/lookup/:gstin', async (request, reply) => {
       (result.businessName || result.tradeName || result.legalName)) {
     await prisma.auditLog.create({
       data: { businessId: lookupBiz.id, actorId: user.sub, action: 'gst_lookup', entity: 'gstin', entityId: gstin },
-    }).catch(() => undefined);
+    }).catch((err) => request.log.warn({ err }, 'gst lookup audit log not saved'));
   }
   return reply.code(200).send(result);
 });
@@ -1075,7 +1075,7 @@ app.post('/api/v1/einvoice/generate', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, payload.businessId);
   if (!businessId) return;
 
-  const status = await getBusinessSubscriptionStatus(businessId);
+  const status = await getBusinessSubscriptionStatus(businessId, prisma, { planOnly: true });
   if (!status.plan.features.eInvoice) {
     return reply.code(403).send({
       error: 'E-Invoice generation requires Silver plan or above',
@@ -1136,7 +1136,7 @@ app.post('/api/v1/ewaybill/generate', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, payload.businessId);
   if (!businessId) return;
 
-  const status = await getBusinessSubscriptionStatus(businessId);
+  const status = await getBusinessSubscriptionStatus(businessId, prisma, { planOnly: true });
   if (!status.plan.features.eWayBill) {
     return reply.code(403).send({
       error: 'E-Way Bill generation requires Silver plan or above',
@@ -1152,13 +1152,18 @@ app.post('/api/v1/ewaybill/generate', async (request, reply) => {
     startOfMonth.setDate(1);
     startOfMonth.setHours(0, 0, 0, 0);
 
-    const monthEwbCount = await prisma.invoice.count({
-      where: {
-        businessId,
-        ewbNo: { not: null },
-        createdAt: { gte: startOfMonth },
-      },
-    });
+    // Counted by when each e-way bill was generated (an older bill can get
+    // its e-way bill this month). The bill-based count covers e-way bills made
+    // before generations were recorded; the higher of the two is used.
+    const [generatedThisMonth, billsWithEwb] = await Promise.all([
+      prisma.auditLog.count({
+        where: { businessId, action: 'ewaybill_generate', createdAt: { gte: startOfMonth } },
+      }),
+      prisma.invoice.count({
+        where: { businessId, ewbNo: { not: null }, createdAt: { gte: startOfMonth } },
+      }),
+    ]);
+    const monthEwbCount = Math.max(generatedThisMonth, billsWithEwb);
 
     if (monthEwbCount >= ewbLimit) {
       return reply.code(403).send({
@@ -1186,6 +1191,14 @@ app.post('/api/v1/ewaybill/generate', async (request, reply) => {
         },
       });
     }
+    // No actor link: staff sign-ins are not User rows, and a failed link must
+    // never stop the generation from being counted.
+    await prisma.auditLog.create({
+      data: {
+        businessId, action: 'ewaybill_generate', entity: 'ewaybill',
+        entityId: String(result.ewbNo ?? payload.invoiceNumber ?? ''),
+      },
+    }).catch((err) => request.log.error({ err }, 'e-way bill generation not recorded for the monthly limit'));
     return reply.code(200).send(result);
   } catch (err: any) {
     return reply.code(400).send({ error: err?.message || 'E-Way Bill generation failed' });
@@ -1581,7 +1594,7 @@ app.addHook('preHandler', async (request, reply) => {
       ? await prisma.business.findFirst({ where: { id: headerBiz, ownerId: user.sub } })
       : null) ?? (await prisma.business.findFirst({ where: { ownerId: user.sub }, orderBy: { createdAt: 'asc' } }));
   if (!biz || isLockExempt(biz.phone)) return;
-  const status = await getBusinessSubscriptionStatus(biz.id);
+  const status = await getBusinessSubscriptionStatus(biz.id, prisma, { planOnly: true });
   if (!status.plan.features.windowsDesktop) {
     return reply.code(403).send({
       error: 'Billket on computer needs the Silver plan or higher. Use the phone app, or upgrade.',
@@ -1834,7 +1847,7 @@ app.post('/api/v1/products', async (request, reply) => {
   }
 
   if (parsed.data.barcodeEnabled || (parsed.data.barcode && parsed.data.barcode.trim().length > 0)) {
-    const status = await getBusinessSubscriptionStatus(businessId);
+    const status = await getBusinessSubscriptionStatus(businessId, prisma, { planOnly: true });
     if (!status.plan.features.barcode) {
       return reply.code(403).send({
         error: 'Barcode management requires Silver plan or above',

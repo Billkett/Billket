@@ -244,6 +244,7 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
         ? await repo.peekNextCreditNoteNumber(bizId)
         : await repo.peekNextDebitNoteNumber(bizId);
 
+    if (!mounted) return;
     setState(() {
       _partyType = newType;
       _noteNumber = number;

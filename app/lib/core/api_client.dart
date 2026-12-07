@@ -4,6 +4,8 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_service.dart';
 import 'client_platform.dart';
+import 'error_reporter.dart';
+import 'secure_store.dart';
 
 class ApiClient {
   static const String defaultBaseUrl = String.fromEnvironment(
@@ -93,7 +95,7 @@ class ApiClient {
         _baseUrl = clean;
         _cachedBaseUrl = clean;
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Server address: read'); }
   }
 
   Future<void> setBaseUrl(String url) async {
@@ -103,7 +105,7 @@ class ApiClient {
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_kBaseUrlKey, clean);
-      } catch (_) {}
+      } catch (e) { ErrorReporter.report(e, where: 'Server address: save'); }
     }
   }
 
@@ -156,9 +158,8 @@ class ApiClient {
           final newToken = decoded['token'].toString().trim();
           setToken(newToken);
           try {
-            final prefs = await SharedPreferences.getInstance();
-            await prefs.setString('session.token', newToken);
-          } catch (_) {}
+            await SecureStore.instance.write('session.token', newToken);
+          } catch (e) { ErrorReporter.report(e, where: 'Server connection: save new sign-in'); }
           onTokenRefreshed?.call(newToken);
           return newToken;
         }
@@ -170,10 +171,10 @@ class ApiClient {
           if (body is Map && body['code'] == 'SIGNED_IN_ELSEWHERE' && body['error'] != null) {
             lastSignOutReason = body['error'].toString();
           }
-        } catch (_) {}
+        } catch (e) { ErrorReporter.note(e, where: 'Server connection: sign-out reason'); }
         ApiClient.onAuthExpired?.call();
       }
-    } catch (_) {} finally {
+    } catch (e) { ErrorReporter.report(e, where: 'Server connection: renew sign-in'); } finally {
       _isRefreshing = false;
     }
     return null;
@@ -229,7 +230,7 @@ class ApiClient {
       if (decoded is Map && decoded['error'] != null) {
         return decoded['error'].toString();
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Server connection: error text'); }
     if (res.statusCode == 502) {
       return 'Cloud server is starting up or restarting (502 Bad Gateway). Please try again in a moment.';
     }
@@ -478,7 +479,7 @@ class ApiClient {
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic>) return decoded;
         if (decoded is Map) return Map<String, dynamic>.from(decoded);
-      } catch (_) {}
+      } catch (e) { ErrorReporter.note(e, where: 'Server connection: reply'); }
     }
     throw Exception(_errorFromResponse(res, 'Failed to send OTP'));
   }
@@ -539,7 +540,7 @@ class ApiClient {
       if (data is Map && data['error'] != null) {
         error = data['error'].toString();
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Server connection: error text'); }
     throw Exception(error);
   }
 }

@@ -21,7 +21,7 @@ const SYNC_TIERS = new Set(['silver', 'gold', 'business_pro']);
 /** Plans with cloud backup & restore (Starter: cloud save, no sync). */
 const BACKUP_TIERS = new Set(['starter', 'silver', 'gold', 'business_pro']);
 
-function isExemptAccount(
+export function isExemptAccount(
   user: { email?: string | null; role?: string | null },
   business: { name?: string | null; phone?: string | null; email?: string | null },
 ): boolean {
@@ -50,7 +50,7 @@ export async function planAllowsCloud(businessId: string, feature: 'sync' | 'bac
     });
     if (!business) return false;
     if (isExemptAccount(business.owner ?? {}, business)) return true;
-    const status = await getBusinessSubscriptionStatus(business.id);
+    const status = await getBusinessSubscriptionStatus(business.id, prisma, { planOnly: true });
     return (feature === 'sync' ? SYNC_TIERS : BACKUP_TIERS).has(String(status.tier));
   } catch {
     return true; // never lock anyone out because of a lookup problem
@@ -69,7 +69,7 @@ export async function allowsManyPhones(
   if ((business.name ?? '').trim().toLowerCase() === 'billket superstore') return true;
   if (business.email === 'playstore.test@billapp.in' || user.email === 'playstore.test@billapp.in') return true;
   try {
-    const status = await getBusinessSubscriptionStatus(business.id);
+    const status = await getBusinessSubscriptionStatus(business.id, prisma, { planOnly: true });
     return !SINGLE_DEVICE_TIERS.has(String(status.tier));
   } catch {
     return true; // never lock anyone out because of a lookup problem
@@ -639,6 +639,8 @@ export async function deleteUserAccount(userId: string): Promise<void> {
         fs.rmSync(bDir, { recursive: true, force: true });
       }
     }
-  } catch (_) {}
+  } catch (err) {
+    console.error('[account delete] backup folders not removed:', err);
+  }
 }
 

@@ -157,6 +157,7 @@ class _RestockPriceUpdateSheetState extends State<RestockPriceUpdateSheet> {
 
   Future<void> _dismissItem(int productId) async {
     await RestockNotificationService.instance.dismissItem(widget.businessId, productId);
+    if (!mounted) return;
     setState(() {
       _items.removeWhere((i) => i.productId == productId);
     });

@@ -17,6 +17,7 @@ import '../../core/api_client.dart';
 import '../../utils/widgets.dart';
 import '../shell/app_shell.dart';
 import 'business_setup_screen.dart';
+import '../../core/error_reporter.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
@@ -442,7 +443,7 @@ class _LoginScreenState extends State<LoginScreen> {
         }
       }
     } catch (e) {
-      debugPrint('Cloud business profile restore notice: $e');
+      ErrorReporter.report(e, where: 'Sign-in: restore business profile');
     }
 
     if (activeBusinessId == null) {
@@ -747,6 +748,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
     final guardKey = 'staff_pin.${staff.businessId}.${staff.phone}';
     final locked = await LoginGuard.lockedFor(guardKey);
+    if (!mounted) return; // the screen may have closed while checking
     if (locked != null) {
       _showErrorPopup(
         title: 'Login locked',
@@ -758,6 +760,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
     if (pin != staff.pin) {
       final left = await LoginGuard.recordFailure(guardKey);
+      if (!mounted) return;
       _showErrorPopup(
         title: left == 0 ? 'Login locked' : 'Incorrect PIN',
         message: left == 0
@@ -768,6 +771,7 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
     await LoginGuard.recordSuccess(guardKey);
+    if (!mounted) return;
 
     final session = context.read<Session>();
     await session.switchStaffSession(

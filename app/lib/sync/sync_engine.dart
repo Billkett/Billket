@@ -11,6 +11,7 @@ import '../core/subscription_service.dart';
 import '../core/sync_service.dart';
 import '../data/repositories.dart';
 import 'cloud_business_match.dart';
+import '../core/error_reporter.dart';
 
 /// Bidirectional cloud sync manager with health ping, exponential backoff,
 /// offline queue dispatch, and local SQLite delta reconciliation.
@@ -61,7 +62,7 @@ class SyncEngine extends ChangeNotifier {
         pendingCount = newCount;
         notifyListeners();
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.report(e, where: 'Sync: counting waiting records'); }
   }
 
   /// Businesses already checked for records that missed their sync entry.
@@ -97,11 +98,48 @@ class SyncEngine extends ChangeNotifier {
       if (!await repo.linkCloudBusiness(localId, pick)) return null;
       await session.setCloudBusinessId(pick);
       return pick;
-    } catch (_) {
+    } catch (e, st) {
+      ErrorReporter.report(e, stack: st, where: 'Sync: linking business');
       return null;
     }
   }
   final Set<int> _repairedBusinesses = <int>{};
+
+  // Automatic syncs run in the background, so a failure must be told to the
+  // shopkeeper, not only kept in [lastError]. Shown once when it starts (or
+  // changes), not on every retry; "all good again" clears it.
+  String? _announcedError;
+  void _announceProblem() {
+    final err = lastError;
+    if (err == null) {
+      _announcedError = null;
+      return;
+    }
+    if (err == _announcedError) return;
+    _announcedError = err;
+    // No internet / server briefly away: nothing is lost (bills stay on the
+    // phone and upload later), so no popup; the sync icon shows it. Any other
+    // problem pops up at most once every 6 hours, and is always listed under
+    // Problems.
+    final offline = _looksOffline(err);
+    final now = DateTime.now();
+    final quiet = _lastSyncPopup != null && now.difference(_lastSyncPopup!) < const Duration(hours: 6);
+    final show = !offline && !quiet;
+    if (show) _lastSyncPopup = now;
+    ErrorReporter.report(err, where: 'Sync', message: 'Sync problem: $err', show: show);
+  }
+
+  DateTime? _lastSyncPopup;
+
+  static bool _looksOffline(String err) {
+    final e = err.toLowerCase();
+    return e.contains('cannot reach') || e.contains('socketexception') || e.contains('failed host lookup') ||
+        e.contains('timeout') || e.contains('timed out') || e.contains('connection') || e.contains('network') ||
+        e.contains('502') || e.contains('503') || e.contains('504') ||
+        // Not signed in to the cloud (e.g. a Free plan kept on this phone): a
+        // state, not a failure; shown on the sync icon, never as a popup.
+        e.contains('sign in to billket cloud');
+  }
 
   Timer? _debounceTimer;
 
@@ -223,7 +261,7 @@ class SyncEngine extends ChangeNotifier {
           } else {
             _seriesAsked.add(activeBizId);
           }
-        } catch (_) {}
+        } catch (e) { ErrorReporter.report(e, where: 'Sync: bill series'); }
       }
 
       // Once per app run: queue any record that missed its sync entry (e.g. the
@@ -231,7 +269,7 @@ class SyncEngine extends ChangeNotifier {
       if (_repairedBusinesses.add(activeBizId)) {
         try {
           await Repository.instance.repairUnsentRecords(activeBizId);
-        } catch (_) {}
+        } catch (e) { ErrorReporter.report(e, where: 'Sync: repair unsent records'); }
       }
 
       // 2. Push Phase: only this business's changes go to this cloud business.
@@ -338,6 +376,7 @@ class SyncEngine extends ChangeNotifier {
             } catch (e) {
               // One bad change must neither block every later change (the cursor
               // could never move past it) nor be lost: keep it and retry later.
+              ErrorReporter.report(e, where: 'Sync: apply downloaded change');
               await Repository.instance.parkRemoteChange(change, e.toString());
             }
           }
@@ -382,7 +421,7 @@ class SyncEngine extends ChangeNotifier {
       if (!pullOnly && staffBiz != null && !Repository.instance.session.isStaff) {
         try {
           await Repository.instance.shareStaffWithCloudOnce(staffBiz);
-        } catch (_) {}
+        } catch (e) { ErrorReporter.report(e, where: 'Sync: share staff'); }
       }
     } catch (e) {
       final errStr = e.toString();
@@ -394,6 +433,7 @@ class SyncEngine extends ChangeNotifier {
     } finally {
       syncing = false;
       await refreshPending();
+      _announceProblem();
       notifyListeners();
     }
   }

@@ -13,6 +13,7 @@ import '../../theme/stitch_theme.dart';
 import '../../utils/pdf_invoice.dart';
 import '../../utils/widgets.dart';
 import 'signature_crop_screen.dart';
+import '../../core/error_reporter.dart';
 
 class InvoiceCustomizationScreen extends StatefulWidget {
   const InvoiceCustomizationScreen({super.key});
@@ -113,7 +114,7 @@ class _InvoiceCustomizationScreenState extends State<InvoiceCustomizationScreen>
       } else if (clean.length == 8) {
         return Color(int.parse(clean, radix: 16));
       }
-    } catch (_) {}
+    } catch (e) { ErrorReporter.note(e, where: 'Invoice colour'); }
     return const Color(0xFF1E3A8A);
   }
 
@@ -330,6 +331,7 @@ class _InvoiceCustomizationScreenState extends State<InvoiceCustomizationScreen>
     if (_business == null) return;
     final newBiz = _business!.copyWith(logoPath: null);
     await Repository.instance.updateBusiness(newBiz);
+    if (!mounted) return;
     setState(() {
       _business = newBiz;
     });

@@ -180,6 +180,7 @@ model Product {
 }
 
 model Invoice {
+  stockApplied  Boolean       @default(false) // server stock already reduced for this bill (bills synced from 1.0.21 server on)
   id            String        @id @default(cuid())
   businessId    String
   business      Business      @relation(fields: [businessId], references: [id])
@@ -221,6 +222,10 @@ model Invoice {
   @@unique([businessId, number])
 
   @@unique([businessId, syncUid])
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([businessId, createdAt])
+  @@index([customerId])
 }
 
 model InvoiceItem {
@@ -239,6 +244,10 @@ model InvoiceItem {
   taxable         Int      @default(0)
   tax             Int      @default(0)
   unit            String?
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([invoiceId])
+  @@index([productId])
 }
 
 model Quotation {
@@ -282,6 +291,9 @@ model QuotationItem {
   discount    Int       @default(0)
   taxable     Int       @default(0)
   tax         Int       @default(0)
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([quotationId])
 }
 
 model SalesOrder {
@@ -312,6 +324,9 @@ model SalesOrderItem {
   name      String
   quantity  Float      @default(1)
   price     Int        @default(0)
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([orderId])
 }
 
 model PurchaseOrder {
@@ -342,6 +357,9 @@ model PurchaseOrderItem {
   name      String
   quantity  Float         @default(1)
   price     Int           @default(0)
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([orderId])
 }
 
 model DeliveryChallan {
@@ -370,6 +388,9 @@ model DeliveryChallanItem {
   product   Product?        @relation(fields: [productId], references: [id])
   name      String
   quantity  Float           @default(1)
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([challanId])
 }
 
 model Return {
@@ -407,9 +428,13 @@ model ReturnItem {
   price     Int      @default(0)
   taxable   Int      @default(0)
   tax       Int      @default(0)
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([returnId])
 }
 
 model Payment {
+  invoicesApplied Boolean     @default(false) // amount already added to the bills' paid amount on the server
   id            String   @id @default(cuid())
   businessId    String
   business      Business @relation(fields: [businessId], references: [id])
@@ -431,6 +456,7 @@ model Payment {
 }
 
 model Expense {
+  stockApplied  Boolean       @default(false) // server stock already increased for this purchase
   id          String   @id @default(cuid())
   businessId  String
   business    Business @relation(fields: [businessId], references: [id])
@@ -444,6 +470,9 @@ model Expense {
   syncUid          String?   // device-generated global id used by multi-device sync
 
   @@unique([businessId, syncUid])
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([businessId, createdAt])
 }
 
 model StockMove {
@@ -462,6 +491,9 @@ model StockMove {
   syncUid          String?   // device-generated global id used by multi-device sync
 
   @@unique([businessId, syncUid])
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([productId])
 }
 
 model BankAccount {
@@ -533,6 +565,10 @@ model LedgerEntry {
   refId      String?
   note       String?
   createdAt  DateTime @default(now())
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([businessId])
+  @@index([invoiceId])
 }
 
 model SyncQueueItem {
@@ -549,6 +585,9 @@ model SyncQueueItem {
   lastError      String?
   createdAt      DateTime  @default(now())
   syncedAt       DateTime?
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([businessId, createdAt, id])
 }
 
 model AuditLog {
@@ -563,6 +602,9 @@ model AuditLog {
   before     String?
   after      String?
   createdAt  DateTime  @default(now())
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([businessId, createdAt])
 }
 
 model Cheque {
@@ -603,6 +645,9 @@ model SubscriptionOrder {
   notes          String?
   createdAt      DateTime  @default(now())
   paidAt         DateTime?
+
+  // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
+  @@index([businessId, status])
 }
 
 model RazorpayWebhookEvent {

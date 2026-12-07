@@ -3,8 +3,10 @@ import { prisma } from './db.js';
 import { hashPassword, verifyPassword } from '../lib/crypto.js';
 import {
   assertBusinessQuotaAvailable,
+  getBusinessSubscriptionStatus,
   withBusinessQuotaLock,
 } from './subscriptionService.js';
+import { isExemptAccount as isExemptBusiness } from './auth.js';
 
 export async function enqueueSync(input: {
   businessId: string;
@@ -538,6 +540,78 @@ async function resolveRef(
   return null;
 }
 
+// ---- Server copies of stock and paid amounts ----
+// Phones work these out themselves; the server's tables must match. Each bill,
+// purchase and payment is applied once (flag on the row), and only records
+// synced after this change: older rows were never applied, so they are never
+// reversed either.
+type QtyMap = Map<string, number>;
+function addQty(m: QtyMap, productId: string | null | undefined, q: number | null | undefined) {
+  const n = Number(q);
+  if (!productId || !Number.isFinite(n) || n === 0) return;
+  m.set(productId, (m.get(productId) ?? 0) + n);
+}
+const isCancelledRow = (status: unknown, data?: Record<string, any>) =>
+  String(status ?? '').toLowerCase() === 'cancelled' || data?.cancelled === true || data?.cancelled === 1;
+
+/** Moves stock by (after - before) per product; sign -1 for sales, +1 for purchases. */
+async function applyStockDelta(db: any, businessId: string, before: QtyMap, after: QtyMap, sign: 1 | -1) {
+  for (const pid of new Set([...before.keys(), ...after.keys()])) {
+    const d = (after.get(pid) ?? 0) - (before.get(pid) ?? 0);
+    if (Math.abs(d) < 1e-9) continue;
+    await db.product.updateMany({ where: { id: pid, businessId }, data: { stock: { increment: sign * d } } });
+  }
+}
+async function invoiceQty(db: any, invoiceId: string): Promise<QtyMap> {
+  const m: QtyMap = new Map();
+  for (const it of await db.invoiceItem.findMany({ where: { invoiceId }, select: { productId: true, quantity: true } })) {
+    addQty(m, it.productId, it.quantity);
+  }
+  return m;
+}
+function purchaseItemsOf(description: string | null | undefined): any[] {
+  const m = /<!--ITEMS:([\s\S]*)-->/.exec(description ?? '');
+  if (!m) return [];
+  try { const v = JSON.parse(m[1]); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+async function purchaseQty(db: any, businessId: string, items: any[]): Promise<QtyMap> {
+  const m: QtyMap = new Map();
+  for (const it of items) {
+    if (!it || typeof it !== 'object') continue;
+    const pid = await resolveRef(db.product, businessId, val(it, 'product_uid', 'productUid'), val(it, 'product_id', 'productId'));
+    addQty(m, pid, floatVal(it, 'quantity', 'qty'));
+  }
+  return m;
+}
+const invoiceStatusFor = (total: number, paid: number) =>
+  paid <= 0 ? 'Unpaid' : paid >= total ? 'Paid' : 'Partially paid';
+
+/** Adds (sign 1) or removes (sign -1) a payment's amounts on the bills it pays. */
+async function applyPaymentToInvoices(db: any, businessId: string, data: Record<string, any>, fallbackInvoiceId: string | null, amount: number, sign: 1 | -1): Promise<boolean> {
+  const parts: { invoiceId: string; amount: number }[] = [];
+  if (Array.isArray(data.allocations) && data.allocations.length > 0) {
+    for (const a of data.allocations) {
+      if (!a || typeof a !== 'object') continue;
+      const amt = intVal(a, 'amount') ?? 0;
+      if (amt <= 0) continue;
+      const num = val(a, 'invoice_number', 'invoiceNumber');
+      const id = await resolveRef(db.invoice, businessId, val(a, 'invoice_uid', 'invoiceUid'), val(a, 'invoice_id', 'invoiceId'),
+        (row) => !num || row.number === String(num));
+      if (id) parts.push({ invoiceId: id, amount: amt });
+    }
+  } else if (fallbackInvoiceId && amount > 0) {
+    parts.push({ invoiceId: fallbackInvoiceId, amount });
+  }
+  for (const p of parts) {
+    const inv = await db.invoice.findFirst({ where: { id: p.invoiceId, businessId }, select: { total: true, amountPaid: true, status: true } });
+    if (!inv) continue;
+    const paid = Math.max(0, Math.min(inv.total, inv.amountPaid + sign * p.amount));
+    const status = isCancelledRow(inv.status) ? inv.status : invoiceStatusFor(inv.total, paid);
+    await db.invoice.update({ where: { id: p.invoiceId }, data: { amountPaid: paid, status } });
+  }
+  return parts.length > 0;
+}
+
 async function handleDelete(
   entity: string,
   entityId: string,
@@ -577,6 +651,7 @@ async function handleDelete(
     'bank_account', 'bank_accounts', 'cheque', 'cheques'].includes(entity.toLowerCase());
 
   if (uid && hasSyncUid) {
+    await reverseEffectsBeforeDelete(lowerEntity, businessId, uid, db);
     const deleted = await delegate.deleteMany({ where: { businessId, syncUid: uid } });
     if (deleted.count > 0) return;
   }
@@ -585,6 +660,45 @@ async function handleDelete(
   // phone-local id, which on the server may belong to a different phone's record. Deleting
   // it could destroy data the user never deleted, so the server copy is kept; phones still
   // apply the delete from the change log, and the server copy is not streamed again.
+}
+
+/** A bill, purchase or payment removed or cancelled by delete: undo what it applied. */
+async function reverseEffectsBeforeDelete(entity: string, businessId: string, uid: string, db: any) {
+  if (entity === 'invoice' || entity === 'invoices') {
+    const inv = await db.invoice.findFirst({ where: { businessId, syncUid: uid }, select: { id: true, status: true, stockApplied: true } });
+    if (inv?.stockApplied && !isCancelledRow(inv.status)) {
+      await applyStockDelta(db, businessId, await invoiceQty(db, inv.id), new Map(), -1);
+      await db.invoice.update({ where: { id: inv.id }, data: { stockApplied: false } });
+    }
+  } else if (entity === 'purchase' || entity === 'purchases' || entity === 'expense' || entity === 'expenses') {
+    const ex = await db.expense.findFirst({ where: { businessId, syncUid: uid }, select: { id: true, description: true, stockApplied: true } });
+    if (ex?.stockApplied) {
+      await applyStockDelta(db, businessId, await purchaseQty(db, businessId, purchaseItemsOf(ex.description)), new Map(), 1);
+      await db.expense.update({ where: { id: ex.id }, data: { stockApplied: false } });
+    }
+  } else if (entity === 'payment' || entity === 'payments') {
+    const pay = await db.payment.findFirst({ where: { businessId, syncUid: uid } });
+    if (pay?.invoicesApplied) {
+      const snap = await latestPayloadFor(db, businessId, 'payment', uid);
+      await applyPaymentToInvoices(db, businessId, snap, pay.invoiceId, pay.amount, -1);
+      await db.payment.update({ where: { id: pay.id }, data: { invoicesApplied: false } });
+    }
+  }
+}
+
+/** The payload a record was created with (its allocations live only there). */
+async function latestPayloadFor(db: any, businessId: string, entity: string, uid: string): Promise<Record<string, any>> {
+  const rows = await db.syncQueueItem.findMany({
+    where: { businessId, entity: { in: [entity, `${entity}s`] }, op: { not: 'delete' } },
+    orderBy: { createdAt: 'desc' }, take: 200, select: { payload: true },
+  });
+  for (const r of rows) {
+    try {
+      const p = typeof r.payload === 'string' ? JSON.parse(r.payload) : r.payload;
+      if (p && (p.uid === uid || p.syncUid === uid) && Array.isArray(p.allocations)) return p;
+    } catch { /* not JSON: skip */ }
+  }
+  return {};
 }
 
 type UpsertResult = { adjustedPayload?: Record<string, any> } | void;
@@ -788,6 +902,7 @@ async function handleUpsert(
         type: strVal(data, 'type'),
         notes: strVal(data, 'notes'),
       };
+      const payBefore = uid ? await db.payment.findFirst({ where: { businessId, syncUid: uid }, select: { id: true } }) : null;
       const res = await upsertBySyncUid(
         db.payment, businessId, entityId, uid,
         (row) => amount !== undefined && row.amount === amount && dayOf(row.date) === dayOf(date),
@@ -803,6 +918,13 @@ async function handleUpsert(
         amount !== undefined && date ? { amount, date } : null,
       );
       if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
+      // A new payment adds to the paid amount of the bills it pays, once.
+      if (!payBefore && res.row && !res.row.invoicesApplied && !isCancelledRow(null, data) &&
+          (partyType ?? 'customer') === 'customer') {
+        if (await applyPaymentToInvoices(db, businessId, data, invoiceRef ?? null, amount ?? 0, 1)) {
+          await db.payment.update({ where: { id: res.row.id }, data: { invoicesApplied: true } });
+        }
+      }
       break;
     }
 
@@ -818,6 +940,7 @@ async function handleUpsert(
         desc = base ? `${base}<!--ITEMS:${itemJson}-->` : `<!--ITEMS:${itemJson}-->`;
       }
       const category = strVal(data, 'category') ?? (isPurchaseEntity ? 'Purchase' : undefined);
+      const exBefore = uid ? await db.expense.findFirst({ where: { businessId, syncUid: uid }, select: { id: true, description: true, stockApplied: true } }) : null;
       const date = dateVal(data, 'date');
       const amount = intVal(data, 'amount');
       const vendor = strVal(data, 'vendor', 'supplier_name', 'supplierName');
@@ -846,6 +969,13 @@ async function handleUpsert(
         date && category ? { category, date } : null,
       );
       if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
+      // Purchases add stock: new ones fully, edits by the difference, cancelled ones not at all.
+      if (res.row && norm(res.row.category) === 'purchase' && (!exBefore || exBefore.stockApplied)) {
+        const before = exBefore?.stockApplied ? await purchaseQty(db, businessId, purchaseItemsOf(exBefore.description)) : new Map();
+        const after = isCancelledRow(null, data) ? new Map() : await purchaseQty(db, businessId, purchaseItemsOf(res.row.description));
+        await applyStockDelta(db, businessId, before, after, 1);
+        await db.expense.update({ where: { id: res.row.id }, data: { stockApplied: !isCancelledRow(null, data) } });
+      }
       break;
     }
 
@@ -1335,6 +1465,10 @@ async function upsertInvoice(
     ewbNo: strVal(data, 'eway_bill_number', 'ewbNo'),
   };
 
+  // Bills synced before this change never reduced server stock: leave them alone.
+  const stockTracked = !target || target.stockApplied === true;
+  const qtyBefore: QtyMap = target?.stockApplied && !isCancelledRow(target.status) ? await invoiceQty(db, target.id) : new Map();
+
   let invId: string;
   if (target) {
     invId = target.id;
@@ -1386,6 +1520,13 @@ async function upsertInvoice(
         },
       });
     }
+  }
+
+  if (stockTracked && !aliasOf) {
+    const now = await db.invoice.findUnique({ where: { id: invId }, select: { status: true } });
+    const cancelled = isCancelledRow(now?.status, data);
+    await applyStockDelta(db, businessId, qtyBefore, cancelled ? new Map() : await invoiceQty(db, invId), -1);
+    await db.invoice.update({ where: { id: invId }, data: { stockApplied: !cancelled } });
   }
 
   if (adjusted || aliasOf) {
@@ -1689,6 +1830,7 @@ export async function upsertStaffAccount(
   uid: string | null | undefined,
   data: Record<string, any>,
   db: any = prisma,
+  opts: { enforcePlanLimit?: boolean } = {},
 ) {
   const phone = staffPhoneKey(data.phone);
   if (phone.length < 10) return;
@@ -1725,6 +1867,12 @@ export async function upsertStaffAccount(
     ...(uid ? { syncUid: uid } : {}),
     ...(existing && !pinChanged ? {} : { pinHash: pin ? await hashPassword(pin) : null }),
   };
+  // Plan limit: the owner counts as one user, so a plan for N users allows
+  // N - 1 active staff (the app checks the same). Checked by the server too,
+  // so a changed phone cannot add more. Removing staff is always allowed.
+  if (opts.enforcePlanLimit !== false && isActive && (!existing || !existing.isActive)) {
+    await assertStaffSeatAvailable(businessId, existing?.id ?? null, db);
+  }
   if (existing) {
     // Another row of this business may already hold the new phone number.
     if (existing.phone !== phone) {
@@ -1736,6 +1884,34 @@ export async function upsertStaffAccount(
     });
   } else {
     await db.staffAccount.create({ data: { businessId, ...fields } });
+  }
+}
+
+export class StaffLimitReachedError extends Error {
+  readonly code = 'SUBSCRIPTION_LIMIT_REACHED';
+  readonly statusCode = 403;
+  constructor(readonly limit: number, readonly tier: string) {
+    super(`Your ${tier} plan allows ${limit} user${limit === 1 ? '' : 's'} including the owner. ` +
+      'Remove a staff member or upgrade to add more.');
+    this.name = 'StaffLimitReachedError';
+  }
+}
+
+async function assertStaffSeatAvailable(businessId: string, exceptId: string | null, db: any) {
+  const business = await db.business.findUnique({
+    where: { id: businessId },
+    select: { name: true, phone: true, email: true, owner: { select: { email: true, role: true } } },
+  });
+  if (!business) return;
+  if (isExemptBusiness(business.owner ?? {}, business)) return;
+  const status = await getBusinessSubscriptionStatus(businessId, db, { planOnly: true });
+  const limit = status.plan.limits.staffUsers;
+  if (limit === -1) return;
+  const activeStaff = await db.staffAccount.count({
+    where: { businessId, isActive: true, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
+  });
+  if (activeStaff + 1 /* owner */ + 1 /* this one */ > limit) {
+    throw new StaffLimitReachedError(limit, status.planName ?? status.tier);
   }
 }
 
@@ -1795,7 +1971,8 @@ export async function backfillStaffAccounts(db: any = prisma, businessId?: strin
       select: { id: true },
     });
     if (exists) continue;
-    await upsertStaffAccount(e.businessId, e.entityId, e.uid, e.data, db);
+    // Restoring sign-ins for staff that already exist: never blocked by the plan limit.
+    await upsertStaffAccount(e.businessId, e.entityId, e.uid, e.data, db, { enforcePlanLimit: false });
     created++;
   }
   return { items: items.length, people: latest.size, created };
