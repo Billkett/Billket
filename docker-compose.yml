@@ -32,9 +32,15 @@ services:
     environment:
       PORT: 4000
       NODE_ENV: production
-      SKIP_DB_PUSH: "true"
     volumes:
       - /home/ubuntu/billket-data/tenant-backups:/app/backups/tenants
+    # JSON logs kept on the server (rotated). To also send them to CloudWatch,
+    # add docker-compose.cloudwatch.yml (see that file).
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "10"
     ports:
       - "127.0.0.1:4000:4000"
     healthcheck:
@@ -43,6 +49,26 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+
+  # One-shot database migration step, run by deploy/deploy-api.sh before the
+  # API is restarted: `docker compose run --rm migrate`. Never starts on its own.
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: builder
+    image: bill-app-migrate:latest
+    profiles: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: ./backend/.env
+        required: false
+      - path: ./.env
+        required: false
+    command: ["npx", "prisma", "migrate", "deploy"]
+    restart: "no"
 
 volumes:
   postgres_data:

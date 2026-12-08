@@ -94,7 +94,7 @@ class Repository {
     final db = await _database;
     await db.insert('audit_log', {
       'business_id': businessId,
-      'actor': session.mobile ?? 'owner',
+      'actor': _auditActor(),
       'action': action,
       'entity': entity,
       'entity_id': entityId,
@@ -102,6 +102,18 @@ class Repository {
       'after': after == null ? null : jsonEncode(after),
       'timestamp': timestampNow(),
     });
+  }
+
+  /// Who made a change, for the audit trail (MCA Rule 3(1)): staff are
+  /// named, not recorded as the owner.
+  String _auditActor() {
+    final who = (session.cloudName ?? '').trim();
+    final phone = session.mobile ?? '';
+    if (session.isStaff) {
+      return 'Staff #${session.staffMemberId ?? '?'}${who.isEmpty ? '' : ' $who'}${phone.isEmpty ? '' : ' ($phone)'}';
+    }
+    if (phone.isEmpty) return who.isEmpty ? 'owner' : who;
+    return who.isEmpty ? phone : '$who ($phone)';
   }
 
   /// When a bill was made on this phone (bills only carry a date). Used for
@@ -1404,6 +1416,7 @@ class Repository {
     final businessId = session.businessId;
     if (businessId == null) return;
     final newQty = (product.stock + change);
+    final oldQty = product.stock;
 
     final updates = <String, Object?>{'stock': newQty};
 
@@ -1481,6 +1494,12 @@ class Repository {
         payload: jsonEncode({...updates, '_stockDelta': change}),
       );
     }
+    await _audit(businessId,
+        action: 'stock_adjust',
+        entity: 'product',
+        entityId: product.id,
+        before: {'name': product.name, 'stock': oldQty},
+        after: {'stock': newQty, 'change': change, 'type': moveType, if (reason != null) 'reason': reason});
   }
 
   Future<void> updateProductPricesAndExpiry(
@@ -3338,7 +3357,11 @@ class Repository {
   }) async {
     _requirePermission(StaffPermission.expenses);
     final db = await _database;
-    final id = await db.insert('expenses', {
+    await AppDatabase.ensureSyncSchema(db);
+    // Expense, its cash/bank entry and its sync record are saved together:
+    // a crash or error never leaves half an expense.
+    final id = await db.transaction<int>((txn) async {
+    final id = await txn.insert('expenses', {
       'business_id': businessId,
       'category': category,
       'amount': amount,
@@ -3347,7 +3370,7 @@ class Repository {
       'description': description,
       'vendor': vendor,
     });
-    await db.insert('ledger', {
+    await txn.insert('ledger', {
       'business_id': businessId,
       'date': date,
       'account': 'expense:$category',
@@ -3357,8 +3380,8 @@ class Repository {
       'ref_id': id,
       'note': description,
     });
-    final isCash = mode == 'Cash';
-    final paymentId = await db.insert('payments', {
+    final isCash = mode.trim().toLowerCase() == 'cash';
+    final paymentId = await txn.insert('payments', {
       'business_id': businessId,
       'party_type': 'other',
       'party_id': 0,
@@ -3368,7 +3391,7 @@ class Repository {
       'notes': description,
       'type': 'expense',
     });
-    await db.insert('ledger', {
+    await txn.insert('ledger', {
       'business_id': businessId,
       'date': date,
       'account': isCash ? 'cash' : 'bank',
@@ -3378,7 +3401,6 @@ class Repository {
       'ref_id': paymentId,
       'note': description,
     });
-    await _audit(businessId, action: 'create', entity: 'expense', entityId: id);
     final expMap = {
       'id': id,
       'businessId': businessId.toString(),
@@ -3390,7 +3412,10 @@ class Repository {
       'vendor': vendor,
       'updatedAt': DateTime.now().toIso8601String(),
     };
-    await _enqueueSync(businessId, entity: 'expense', entityId: id, op: 'create', payload: jsonEncode(expMap));
+    await _writeSyncRecord(txn, businessId, entity: 'expense', entityId: id, op: 'create', payload: jsonEncode(expMap));
+    return id;
+    });
+    await _audit(businessId, action: 'create', entity: 'expense', entityId: id);
     return id;
   }
 
@@ -4365,7 +4390,15 @@ class Repository {
       await _enqueueSync(bizId, entity: 'bank_account', entityId: id, op: 'upsert');
       return id;
     }
+    // A changed opening balance is booked as an adjustment, so the balance
+    // follows the edit (the original entry is never rewritten).
+    final old = await db.query('bank_accounts', columns: ['opening_balance'], where: 'id = ?', whereArgs: [account.id], limit: 1);
+    final oldOpening = old.isEmpty ? 0 : ((old.first['opening_balance'] as num?)?.toInt() ?? 0);
     await db.update('bank_accounts', map, where: 'id = ?', whereArgs: [account.id]);
+    if (old.isNotEmpty && account.openingBalance != oldOpening) {
+      await _syncOpeningBalance(db, bizId,
+          account: 'bank:${account.id}', amount: account.openingBalance - oldOpening, name: account.bankName, opening: false);
+    }
     await _enqueueSync(bizId, entity: 'bank_account', entityId: account.id!, op: 'upsert');
     return account.id!;
   }
@@ -4437,6 +4470,8 @@ class Repository {
         'note': 'Transfer from Bank $fromAccountId ${note ?? ''}',
       });
     });
+    await _audit(bizId, action: 'transfer', entity: 'bank_transfer',
+        after: {'from': 'bank:$fromAccountId', 'to': 'bank:$toAccountId', 'amount': amount, 'date': date, if (note != null) 'note': note});
   }
 
   Future<void> recordTransfer({
@@ -4468,6 +4503,8 @@ class Repository {
         'note': 'Transfer from $fromAccount ${note ?? ''}'.trim(),
       });
     });
+    await _audit(bizId, action: 'transfer', entity: 'transfer',
+        after: {'from': fromAccount, 'to': toAccount, 'amount': amount, 'date': date, if (note != null) 'note': note});
   }
 
   Future<List<BankAccount>> bankAccounts(int businessId) async {
@@ -4545,6 +4582,7 @@ class Repository {
       pendingChequesInward: pendingInward,
       pendingChequesOutward: pendingOutward,
       accounts: accountsWithBalance,
+      unassignedBankBalance: genericBank,
     );
   }
 
@@ -5421,29 +5459,51 @@ class Repository {
   Future<Map<String, int>> balanceSheet(int businessId) async {
     final db = await _database;
     final Map<String, int> sheet = {};
+    Future<int> one(String sql, [List<Object?>? extra]) async {
+      final r = await db.rawQuery(sql, [businessId, ...?extra]);
+      return (r.first['s'] as num?)?.toInt() ?? 0;
+    }
 
-    // Assets
-    final cash = await db.rawQuery("SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account = 'cash'", [businessId]);
+    // ---- Assets
+    sheet['cash'] = await one("SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account = 'cash'");
     // Named bank accounts post to bank:<id>; include them with the generic bank.
-    final bank = await db.rawQuery("SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND (account = 'bank' OR account LIKE 'bank:%')", [businessId]);
-    final receivables = await db.rawQuery("SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account LIKE 'customer:%'", [businessId]);
-    final stock = await db.rawQuery(
+    sheet['bank'] = await one("SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND (account = 'bank' OR account LIKE 'bank:%')");
+    // Per party: a customer who owes you is an asset; a customer who paid in
+    // advance is money you owe them (liability). Same the other way for suppliers.
+    const perParty = 'SELECT account, SUM(debit - credit) AS bal FROM ledger WHERE business_id = ? AND account LIKE ? GROUP BY account';
+    var receivables = 0, customerAdvances = 0, payables = 0, supplierAdvances = 0;
+    for (final r in await db.rawQuery(perParty, [businessId, 'customer:%'])) {
+      final bal = (r['bal'] as num?)?.toInt() ?? 0;
+      if (bal > 0) receivables += bal; else customerAdvances -= bal;
+    }
+    for (final r in await db.rawQuery(perParty, [businessId, 'supplier:%'])) {
+      final bal = (r['bal'] as num?)?.toInt() ?? 0; // debit - credit
+      if (bal < 0) payables -= bal; else supplierAdvances += bal;
+    }
+    sheet['receivables'] = receivables;
+    sheet['supplierAdvances'] = supplierAdvances;
+    sheet['stock'] = await one(
         "SELECT COALESCE(SUM(MAX(stock, 0) * CASE WHEN cost_average > 0 THEN cost_average ELSE purchase_price END), 0) AS s "
-        "FROM products WHERE business_id = ? AND COALESCE(inactive, 0) = 0",
-        [businessId]);
+        "FROM products WHERE business_id = ? AND COALESCE(inactive, 0) = 0");
 
-    sheet['cash'] = (cash.first['s'] as num).toInt();
-    sheet['bank'] = (bank.first['s'] as num).toInt();
-    sheet['receivables'] = (receivables.first['s'] as num).toInt();
-    sheet['stock'] = (stock.first['s'] as num).toInt();
-    sheet['totalAssets'] = sheet['cash']! + sheet['bank']! + sheet['receivables']! + sheet['stock']!;
+    // ---- GST: tax collected on sales minus input credit on purchases.
+    final gstOutput = await one("SELECT COALESCE(SUM(credit - debit), 0) AS s FROM ledger WHERE business_id = ? AND account = 'gst:output'");
+    final gstInput = await one(
+        "SELECT COALESCE(SUM(pi.tax), 0) AS s FROM purchase_items pi JOIN expenses e ON e.id = pi.purchase_id "
+        "WHERE e.business_id = ? AND (e.cancelled_at IS NULL OR e.cancelled_at = '')");
+    final gstNet = gstOutput - gstInput;
+    sheet['gstPayable'] = gstNet > 0 ? gstNet : 0;
+    sheet['gstCredit'] = gstNet < 0 ? -gstNet : 0;
+    sheet['tcsPayable'] = await one("SELECT COALESCE(SUM(credit - debit), 0) AS s FROM ledger WHERE business_id = ? AND account = 'tax:tcs'");
 
-    // Liabilities
-    final payables = await db.rawQuery("SELECT COALESCE(SUM(credit - debit), 0) AS s FROM ledger WHERE business_id = ? AND account LIKE 'supplier:%'", [businessId]);
-    sheet['payables'] = (payables.first['s'] as num).toInt();
-    sheet['totalLiabilities'] = sheet['payables']!;
+    sheet['totalAssets'] = sheet['cash']! + sheet['bank']! + receivables + supplierAdvances + sheet['stock']! + sheet['gstCredit']!;
 
-    // Equity (Net Worth)
+    // ---- Liabilities
+    sheet['payables'] = payables;
+    sheet['customerAdvances'] = customerAdvances;
+    sheet['totalLiabilities'] = payables + customerAdvances + sheet['gstPayable']! + sheet['tcsPayable']!;
+
+    // ---- Owner's equity (capital + profits kept in the business)
     sheet['equity'] = sheet['totalAssets']! - sheet['totalLiabilities']!;
 
     return sheet;
@@ -5464,9 +5524,12 @@ class Repository {
         [businessId, fromDate, toDate]);
     final salesReturn = await sumLedger('income:sales_return', isDebit: true);
     final cogs = await sumLedger('cogs', isDebit: true);
+    // Delivery / packing and other charges added to bills.
+    final otherIncome = await sumLedger('income:charges', isDebit: false);
 
     final rows = await db.rawQuery(
-        "SELECT category, SUM(amount) AS s FROM expenses WHERE business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase' GROUP BY category",
+        "SELECT category, SUM(amount) AS s FROM expenses WHERE business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase' "
+        "AND (cancelled_at IS NULL OR cancelled_at = '') GROUP BY category",
         [businessId, fromDate, toDate]);
     final Map<String, int> expenseMap = {};
     int totalExpenses = 0;
@@ -5479,7 +5542,7 @@ class Repository {
 
     final netSales = (sales.first['s'] as num).toInt() - salesReturn;
     final grossProfit = netSales - cogs;
-    final netProfit = grossProfit - totalExpenses;
+    final netProfit = grossProfit + otherIncome - totalExpenses;
 
     return {
       'grossSales': (sales.first['s'] as num).toInt(),
@@ -5487,6 +5550,7 @@ class Repository {
       'netSales': netSales,
       'cogs': cogs,
       'grossProfit': grossProfit,
+      'otherIncome': otherIncome,
       ...expenseMap,
       'totalExpenses': totalExpenses,
       'netProfit': netProfit,
@@ -7245,7 +7309,7 @@ class Repository {
         [businessId, '$curYearStr-01-01', '$curYearStr-12-31'],
       );
       final expByMonth = await db.rawQuery(
-        "SELECT substr(date, 6, 2) AS m, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase' GROUP BY m",
+        "SELECT substr(date, 6, 2) AS m, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND (cancelled_at IS NULL OR cancelled_at = '') AND date >= ? AND date <= ? AND category != 'Purchase' GROUP BY m",
         [businessId, '$curYearStr-01-01', '$curYearStr-12-31'],
       );
 
@@ -7281,7 +7345,7 @@ class Repository {
         [businessId, curFrom, curTo],
       );
       final expByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase' GROUP BY date",
+        "SELECT date, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND (cancelled_at IS NULL OR cancelled_at = '') AND date >= ? AND date <= ? AND category != 'Purchase' GROUP BY date",
         [businessId, curFrom, curTo],
       );
 
@@ -7316,7 +7380,7 @@ class Repository {
         [businessId, curFrom, curTo],
       );
       final expByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase' GROUP BY date",
+        "SELECT date, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND (cancelled_at IS NULL OR cancelled_at = '') AND date >= ? AND date <= ? AND category != 'Purchase' GROUP BY date",
         [businessId, curFrom, curTo],
       );
 
@@ -7352,7 +7416,7 @@ class Repository {
         [businessId, curFrom, curTo],
       );
       final expByDay = await db.rawQuery(
-        "SELECT date, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase' GROUP BY date",
+        "SELECT date, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND (cancelled_at IS NULL OR cancelled_at = '') AND date >= ? AND date <= ? AND category != 'Purchase' GROUP BY date",
         [businessId, curFrom, curTo],
       );
 
@@ -7410,7 +7474,7 @@ class Repository {
             "SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND date = ? AND account = 'cogs'",
             [businessId, d]);
         final exp = await db.rawQuery(
-            "SELECT COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND date = ? AND category != 'Purchase'",
+            "SELECT COALESCE(SUM(amount), 0) AS s FROM expenses WHERE business_id = ? AND (cancelled_at IS NULL OR cancelled_at = '') AND date = ? AND category != 'Purchase'",
             [businessId, d]);
         final profit = (rev.first['s'] as num) - (ret.first['s'] as num) - (cogs.first['s'] as num) - (exp.first['s'] as num);
         data.add(profit.toDouble() / 100);
@@ -7804,7 +7868,7 @@ class Repository {
     final dateClause = toDate != null ? 'date >= ? AND date <= ?' : 'date >= ?';
     final dateArgs = toDate != null ? [fromDate, toDate] : [fromDate];
     final rows = await db.rawQuery(
-        'SELECT category, SUM(amount) AS s FROM expenses WHERE business_id = ? AND $dateClause AND category != ? '
+        'SELECT category, SUM(amount) AS s FROM expenses WHERE business_id = ? AND (cancelled_at IS NULL OR cancelled_at = \'\') AND $dateClause AND category != ? '
         'GROUP BY category ORDER BY s DESC',
         [businessId, ...dateArgs, 'Purchase']);
     return rows
@@ -7867,7 +7931,39 @@ class Repository {
       custGstMap[c['id'] as int] = c['gstin'] as String?;
     }
 
+    // Sales returns / credit notes reduce output tax (split like the original bill).
+    final cnWhere = <String>[
+      "r.business_id = ? AND r.party_type = 'customer'",
+      "LOWER(COALESCE(r.status, '')) != 'cancelled'",
+    ];
+    final cnArgs = <Object?>[businessId];
+    if (fromDate != null) {
+      cnWhere.add('r.date >= ?');
+      cnArgs.add(fromDate);
+    }
+    if (toDate != null) {
+      cnWhere.add('r.date <= ?');
+      cnArgs.add(toDate);
+    }
+    final cnRows = await db.rawQuery('''
+      SELECT r.taxable, r.tax, COALESCE(inv.igst, 0) AS inv_igst, inv.gst_type AS inv_gst_type
+      FROM returns r LEFT JOIN invoices inv ON inv.id = r.invoice_id
+      WHERE ${cnWhere.join(' AND ')}
+    ''', cnArgs);
+    for (final r in cnRows) {
+      final tax = (r['tax'] as num?)?.toInt() ?? 0;
+      totalSalesTaxable -= (r['taxable'] as num?)?.toInt() ?? 0;
+      if (((r['inv_igst'] as num?)?.toInt() ?? 0) > 0 || r['inv_gst_type']?.toString() == 'inter') {
+        totalOutputIgst -= tax;
+      } else {
+        totalOutputCgst -= tax ~/ 2;
+        totalOutputSgst -= tax - tax ~/ 2;
+      }
+    }
+
     for (final row in invRows) {
+      // A cancelled bill is not a supply: no tax is due on it.
+      if ((row['status'] as String?)?.trim().toLowerCase() == 'cancelled') continue;
       totalSalesTaxable += (row['taxable'] as num?)?.toInt() ?? 0;
       totalOutputCgst += (row['cgst'] as num?)?.toInt() ?? 0;
       totalOutputSgst += (row['sgst'] as num?)?.toInt() ?? 0;
@@ -8016,21 +8112,46 @@ class Repository {
       }
     }
 
-    final retWhere = <String>["business_id = ? AND party_type = 'customer'"];
+    // Credit notes (sales returns): the customer's GSTIN and state and the
+    // original bill come from their own tables (the returns table has no
+    // GSTIN column), and the tax is split into IGST or CGST+SGST the same
+    // way as the original bill.
+    final retWhere = <String>[
+      "r.business_id = ? AND r.party_type = 'customer'",
+      "LOWER(COALESCE(r.status, '')) != 'cancelled'",
+    ];
     final retArgs = <Object?>[businessId];
     if (fromDate != null) {
-      retWhere.add('date >= ?');
+      retWhere.add('r.date >= ?');
       retArgs.add(fromDate);
     }
     if (toDate != null) {
-      retWhere.add('date <= ?');
+      retWhere.add('r.date <= ?');
       retArgs.add(toDate);
     }
-    final retRows = await db.query(
-      'returns',
-      where: retWhere.join(' AND '),
-      whereArgs: retArgs,
-    );
+    final retRaw = await db.rawQuery('''
+      SELECT r.*, c.gstin AS party_gstin, c.state AS customer_state,
+             inv.number AS invoice_number, inv.date AS invoice_date,
+             COALESCE(inv.igst, 0) AS inv_igst, inv.gst_type AS inv_gst_type
+      FROM returns r
+      LEFT JOIN customers c ON c.id = r.party_id
+      LEFT JOIN invoices inv ON inv.id = r.invoice_id
+      WHERE ${retWhere.join(' AND ')}
+      ORDER BY r.date DESC
+    ''', retArgs);
+    final retRows = <Map<String, dynamic>>[
+      for (final r in retRaw)
+        () {
+          final m = Map<String, dynamic>.from(r);
+          final tax = (m['tax'] as num?)?.toInt() ?? 0;
+          final inter = ((m['inv_igst'] as num?)?.toInt() ?? 0) > 0 || m['inv_gst_type']?.toString() == 'inter';
+          m['igst'] = inter ? tax : 0;
+          m['cgst'] = inter ? 0 : tax ~/ 2;
+          m['sgst'] = inter ? 0 : tax - tax ~/ 2;
+          if (inter) m['gst_type'] = 'inter';
+          return m;
+        }(),
+    ];
 
     // Each document's lines per GST rate: the portal needs one entry per rate
     // (a bill with 5% and 18% items is two entries, never one "11%" entry).
@@ -8064,7 +8185,7 @@ class Repository {
     final b2clR = await withRates(b2cl, 'invoice_items', 'invoice_id');
     final b2csR = await withRates(b2cs, 'invoice_items', 'invoice_id');
     final expR = await withRates(exp, 'invoice_items', 'invoice_id');
-    final retR = await withRates(retRows.map((r) => Map<String, dynamic>.from(r)).toList(), 'return_items', 'return_id');
+    final retR = await withRates(retRows, 'return_items', 'return_id');
 
     Gstr1Section buildSection(String code, String title, String subtitle, List<Map<String, dynamic>> list) {
       int taxable = 0;
@@ -8104,7 +8225,33 @@ class Repository {
     ];
   }
 
-  Future<List<HsnTaxSummaryItem>> getHsnSummary(int businessId, {DateTime? from, DateTime? to}) async {
+  /// GST portal unit code (UQC) for a product unit typed in the app.
+  static String uqcFor(String? unit, String hsn) {
+    if (hsn.startsWith('99')) return 'NA'; // services (SAC) have no quantity unit
+    final u = (unit ?? '').trim().toLowerCase().replaceAll('.', '');
+    const map = {
+      'pcs': 'PCS', 'pc': 'PCS', 'piece': 'PCS', 'pieces': 'PCS',
+      'nos': 'NOS', 'no': 'NOS', 'number': 'NOS', 'numbers': 'NOS', 'unit': 'UNT', 'units': 'UNT', 'unt': 'UNT',
+      'kg': 'KGS', 'kgs': 'KGS', 'kilogram': 'KGS', 'kilo': 'KGS',
+      'g': 'GMS', 'gm': 'GMS', 'gms': 'GMS', 'gram': 'GMS', 'grams': 'GMS',
+      'l': 'LTR', 'ltr': 'LTR', 'ltrs': 'LTR', 'litre': 'LTR', 'liter': 'LTR', 'litres': 'LTR',
+      'ml': 'MLT', 'mlt': 'MLT', 'millilitre': 'MLT',
+      'm': 'MTR', 'mtr': 'MTR', 'mtrs': 'MTR', 'meter': 'MTR', 'metre': 'MTR',
+      'box': 'BOX', 'boxes': 'BOX', 'dozen': 'DOZ', 'doz': 'DOZ', 'dz': 'DOZ',
+      'pack': 'PAC', 'pac': 'PAC', 'packet': 'PAC', 'pkt': 'PAC',
+      'set': 'SET', 'sets': 'SET', 'bottle': 'BTL', 'btl': 'BTL', 'bag': 'BAG', 'bags': 'BAG',
+      'pair': 'PRS', 'pairs': 'PRS', 'roll': 'ROL', 'rolls': 'ROL', 'ton': 'TON', 'tonne': 'TON',
+      'quintal': 'QTL', 'qtl': 'QTL', 'sqft': 'SQF', 'sq ft': 'SQF', 'sqm': 'SQM', 'can': 'CAN',
+      'carton': 'CTN', 'ctn': 'CTN', 'bundle': 'BDL', 'bdl': 'BDL', 'tablet': 'TBS', 'tablets': 'TBS',
+    };
+    return map[u] ?? (u.isEmpty ? 'NOS' : 'OTH');
+  }
+
+  /// HSN summary (GSTR-1 Table 12). [recipient]: 'b2b' = bills to customers
+  /// with a GSTIN, 'b2c' = everyone else (the portal wants the two apart);
+  /// null = all. Rows are per HSN + GST rate + unit, as the portal needs.
+  Future<List<HsnTaxSummaryItem>> getHsnSummary(int businessId,
+      {DateTime? from, DateTime? to, String? recipient}) async {
     final db = await _database;
     final fromDate = from != null ? isoDate(from) : null;
     final toDate = to != null ? isoDate(to) : null;
@@ -8119,20 +8266,27 @@ class Repository {
       where.add('i.date <= ?');
       args.add(toDate);
     }
+    const hasGstin = "LENGTH(TRIM(COALESCE(c.gstin, ''))) >= 15";
+    if (recipient == 'b2b') where.add(hasGstin);
+    if (recipient == 'b2c') where.add('NOT ($hasGstin)');
 
+    // A missing HSN stays empty so the pre-filing check flags it (never a
+    // made-up code).
     final query = '''
       SELECT 
-        COALESCE(NULLIF(ii.hsn, ''), '8517') as hsn,
-        ii.name as description,
+        TRIM(COALESCE(ii.hsn, '')) as hsn,
+        MIN(ii.name) as description,
         ii.gst_rate,
+        LOWER(TRIM(COALESCE(ii.unit, ''))) as unit,
         SUM(ii.quantity) as qty,
         SUM(ii.taxable) as taxable,
         SUM(CASE WHEN i.gst_type = 'inter' OR (i.igst IS NOT NULL AND i.igst > 0) THEN ii.tax ELSE 0 END) as igst_tax,
         SUM(CASE WHEN i.gst_type != 'inter' AND (i.igst IS NULL OR i.igst = 0) THEN ii.tax ELSE 0 END) as intra_tax
       FROM invoice_items ii
       JOIN invoices i ON ii.invoice_id = i.id
+      LEFT JOIN customers c ON c.id = i.customer_id
       WHERE ${where.join(' AND ')}
-      GROUP BY COALESCE(NULLIF(ii.hsn, ''), '8517'), ii.gst_rate
+      GROUP BY TRIM(COALESCE(ii.hsn, '')), ii.gst_rate, LOWER(TRIM(COALESCE(ii.unit, '')))
       ORDER BY taxable DESC
     ''';
 
@@ -8146,13 +8300,13 @@ class Repository {
       final sgst = intra - cgst;
       final totalTax = igst + cgst + sgst;
       final qty = (r['qty'] as num?)?.toDouble() ?? 0.0;
-      final hsn = r['hsn'] as String? ?? '8517';
+      final hsn = r['hsn'] as String? ?? '';
       final desc = r['description'] as String? ?? 'Goods / Services';
 
       return HsnTaxSummaryItem(
         hsn: hsn,
         description: desc,
-        uqc: 'PCS',
+        uqc: uqcFor(r['unit'] as String?, hsn),
         totalQuantity: qty,
         taxableValue: taxable,
         gstRate: gstRate,

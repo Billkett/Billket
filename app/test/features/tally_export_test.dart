@@ -137,38 +137,49 @@ void main() {
       expect(result.ledgerCount, greaterThanOrEqualTo(10));
       expect(result.totalVouchers, 2);
 
+      final masters = result.mastersXml;
       final xml = result.xml;
-      // Envelope checks
-      expect(xml, contains('<ENVELOPE>'));
-      expect(xml, contains('<TALLYREQUEST>Import Data</TALLYREQUEST>'));
-      expect(xml, contains('<REPORTNAME>All Masters</REPORTNAME>'));
+      // Two files: ledgers first, then transactions.
+      expect(masters, contains('<TALLYREQUEST>Import Data</TALLYREQUEST>'));
+      expect(masters, contains('<REPORTNAME>All Masters</REPORTNAME>'));
+      expect(xml, contains('<REPORTNAME>Vouchers</REPORTNAME>'));
       expect(xml, contains('<SVCURRENTCOMPANY>Alpha Traders &amp; Co.</SVCURRENTCOMPANY>'));
 
       // Ledger checks
-      expect(xml, contains('<LEDGER NAME="Shree Krishna Mart" ACTION="Create">'));
-      expect(xml, contains('<PARENT>Sundry Debtors</PARENT>'));
-      expect(xml, contains('<PARTYGSTIN>27ABCDE5678G1Z9</PARTYGSTIN>'));
-      expect(xml, contains('<LEDGER NAME="Om Enterprises" ACTION="Create">'));
-      expect(xml, contains('<PARENT>Sundry Creditors</PARENT>'));
-      expect(xml, contains('<LEDGER NAME="Sales Account" ACTION="Create">'));
-      expect(xml, contains('<LEDGER NAME="CGST" ACTION="Create">'));
-      expect(xml, contains('<LEDGER NAME="SGST" ACTION="Create">'));
+      expect(masters, contains('<LEDGER NAME="Shree Krishna Mart" ACTION="Create">'));
+      expect(masters, contains('<PARENT>Sundry Debtors</PARENT>'));
+      expect(masters, contains('<PARTYGSTIN>27ABCDE5678G1Z9</PARTYGSTIN>'));
+      expect(masters, contains('<GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE>'));
+      expect(masters, contains('<LEDGER NAME="Om Enterprises" ACTION="Create">'));
+      expect(masters, contains('<PARENT>Sundry Creditors</PARENT>'));
+      expect(masters, contains('<LEDGER NAME="Sales Account" ACTION="Create">'));
+      expect(masters, contains('<GSTDUTYHEAD>Central Tax</GSTDUTYHEAD>'));
+      expect(masters, contains('<LEDGER NAME="SGST" ACTION="Create">'));
 
-      // Voucher checks
-      expect(xml, contains('<VOUCHER VCHTYPE="Sales" ACTION="Create" OBJVIEW="Invoice Voucher View">'));
+      // Voucher checks (accounting mode: no stock items that Tally would not know)
+      expect(xml, contains('<VOUCHER VCHTYPE="Sales" ACTION="Create" OBJVIEW="Accounting Voucher View">'));
       expect(xml, contains('<VOUCHERNUMBER>INV-TEST-001</VOUCHERNUMBER>'));
       expect(xml, contains('<DATE>20260415</DATE>'));
       expect(xml, contains('<PARTYLEDGERNAME>Shree Krishna Mart</PARTYLEDGERNAME>'));
-      expect(xml, contains('<STOCKITEMNAME>Wireless Mouse</STOCKITEMNAME>'));
+      expect(xml, isNot(contains('STOCKITEMNAME')));
+
+      // Every voucher balances (debits = credits).
+      for (final v in RegExp(r'<VOUCHER .*?</VOUCHER>', dotAll: true).allMatches(xml)) {
+        final amounts = RegExp(r'<ALLLEDGERENTRIES.LIST>.*?<AMOUNT>(-?[\d.]+)</AMOUNT>', dotAll: true)
+            .allMatches(v.group(0)!)
+            .map((m) => (double.parse(m.group(1)!) * 100).round());
+        expect(amounts.fold<int>(0, (a, b) => a + b), 0, reason: v.group(0));
+      }
 
       // Receipt checks
-      expect(xml, contains('<VOUCHER VCHTYPE="Receipt" ACTION="Create">'));
+      expect(xml, contains('<VOUCHER VCHTYPE="Receipt" ACTION="Create" OBJVIEW="Accounting Voucher View">'));
       expect(xml, contains('<DATE>20260416</DATE>'));
       expect(xml, contains('<LEDGERNAME>Cash</LEDGERNAME>'));
 
       // File exists and is non-empty
       expect(await result.file.exists(), isTrue);
       expect(await result.file.length(), greaterThan(500));
+      expect(await result.mastersFile.exists(), isTrue);
 
       await db.close();
     });

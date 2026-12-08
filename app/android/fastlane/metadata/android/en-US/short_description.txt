@@ -1,0 +1,1 @@
+Billing app & GST billing software: invoice, stock, barcode. Works offline.

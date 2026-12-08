@@ -27,6 +27,7 @@ import '../subscription/upgrade_paywall_sheet.dart';
 import 'invoice_detail_screen.dart';
 import '../../core/compliance_service.dart';
 import '../../core/error_reporter.dart';
+import '../../core/rate_prompt.dart';
 
 class InvoiceBuilderScreen extends StatefulWidget {
   const InvoiceBuilderScreen({super.key, this.customerId, this.existingInvoiceId});
@@ -1809,6 +1810,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
           requestUid: _saveUid,
         );
         _saveUid = Repository.newSyncUid(); // next save is a new record
+        await RatePrompt.billSaved();
 
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove(_draftKey(businessId));

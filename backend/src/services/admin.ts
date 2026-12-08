@@ -542,10 +542,9 @@ export async function bootstrapAdminUser() {
       });
       console.warn(`****************************************************************`);
       console.warn(`[SECURITY ALERT] No ADMIN_PASSWORD set in production!`);
-      console.warn(`One-time auto-generated SuperAdmin Credentials:`);
-      console.warn(`Email:    ${adminEmail}`);
-      console.warn(`Password: ${generatedPass}`);
-      console.warn(`Please set ADMIN_PASSWORD in your .env or change it in the dashboard!`);
+      // The generated password is never printed: logs are shipped off the
+      // server. Set ADMIN_PASSWORD in .env and restart to sign in.
+      console.warn(`A random SuperAdmin password was set for ${adminEmail}. Set ADMIN_PASSWORD in .env and restart to choose your own.`);
       console.warn(`****************************************************************`);
     } else {
       const devPass = 'Admin#2026!Secure';

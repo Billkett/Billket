@@ -224,6 +224,34 @@ class ApiClient {
     return false;
   }
 
+  DateTime? _coolDownUntil;
+
+  /// While the server has asked this phone to slow down (HTTP 429), how long
+  /// is left. Background sync skips its turn during this time.
+  Duration? get rateLimitedFor {
+    final until = _coolDownUntil;
+    if (until == null) return null;
+    final left = until.difference(DateTime.now());
+    return left.isNegative ? null : left;
+  }
+
+  /// Seconds the server asked us to wait (Retry-After), capped at 5 minutes.
+  static int retryAfterSeconds(http.Response res) {
+    final v = int.tryParse(res.headers['retry-after'] ?? '') ?? 30;
+    return v.clamp(1, 300);
+  }
+
+  /// 429 (too many requests) or 503 with Retry-After (server busy): the
+  /// server asked this phone to wait.
+  static bool askedToWait(http.Response res) =>
+      res.statusCode == 429 || (res.statusCode == 503 && res.headers['retry-after'] != null);
+
+  void _noteRateLimit(http.Response res) {
+    if (askedToWait(res)) {
+      _coolDownUntil = DateTime.now().add(Duration(seconds: retryAfterSeconds(res)));
+    }
+  }
+
   String _errorFromResponse(http.Response res, String fallback) {
     try {
       final decoded = jsonDecode(res.body);
@@ -231,6 +259,9 @@ class ApiClient {
         return decoded['error'].toString();
       }
     } catch (e) { ErrorReporter.note(e, where: 'Server connection: error text'); }
+    if (res.statusCode == 429) {
+      return 'Too many requests. Please wait ${retryAfterSeconds(res)} seconds and try again.';
+    }
     if (res.statusCode == 502) {
       return 'Cloud server is starting up or restarting (502 Bad Gateway). Please try again in a moment.';
     }
@@ -285,6 +316,7 @@ class ApiClient {
             .timeout(timeout);
       }
     }
+    _noteRateLimit(response);
     return response;
   }
 
@@ -314,6 +346,7 @@ class ApiClient {
             .timeout(timeout);
       }
     }
+    _noteRateLimit(response);
     return response;
   }
 
@@ -343,6 +376,7 @@ class ApiClient {
             .timeout(timeout);
       }
     }
+    _noteRateLimit(response);
     return response;
   }
 
@@ -364,6 +398,13 @@ class ApiClient {
     for (var attempt = 0;; attempt++) {
       try {
         response = await _client.get(uri, headers: effectiveHeaders).timeout(timeout);
+        if (askedToWait(response)) {
+          // Server asked to slow down: wait as told, once, if it is short.
+          final wait = retryAfterSeconds(response);
+          if (attempt >= 1 || wait > 10) break;
+          await Future<void>.delayed(Duration(seconds: wait));
+          continue;
+        }
         final temporary = response.statusCode == 502 || response.statusCode == 503 || response.statusCode == 504;
         if (!temporary || attempt >= 2) break;
       } catch (e) {
@@ -381,6 +422,7 @@ class ApiClient {
             .timeout(timeout);
       }
     }
+    _noteRateLimit(response);
     return response;
   }
 
@@ -409,6 +451,7 @@ class ApiClient {
             .timeout(timeout);
       }
     }
+    _noteRateLimit(response);
     return response;
   }
 

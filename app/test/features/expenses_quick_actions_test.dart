@@ -128,7 +128,7 @@ void main() {
       expect(pl['Generator Fuel'], equals(150000));
       expect(pl['totalExpenses'], greaterThanOrEqualTo(7500000));
       // Net Profit should subtract totalExpenses from grossProfit
-      expect(pl['netProfit'], equals(pl['grossProfit']! - pl['totalExpenses']!));
+      expect(pl['netProfit'], equals(pl['grossProfit']! + pl['otherIncome']! - pl['totalExpenses']!));
     });
 
     test('Recent transactions include all expenses as TransactionType.expense', () async {

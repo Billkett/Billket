@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../core/gst_reports_service.dart';
 import '../../core/models.dart';
@@ -72,7 +71,7 @@ class _Gstr1ReportScreenState extends State<Gstr1ReportScreen> {
     );
   }
 
-  void _exportCsv() {
+  Future<void> _exportCsv() async {
     final b = business;
     final csv = StringBuffer()
       ..writeln('GSTR-1 Outward Supplies Report - ${b?.name ?? 'Business'}')
@@ -94,7 +93,9 @@ class _Gstr1ReportScreenState extends State<Gstr1ReportScreen> {
       }
     }
 
-    Share.share(csv.toString(), subject: 'GSTR-1 Report - ${b?.name ?? 'Business'} (${widget.periodLabel})');
+    final safePeriod = widget.periodLabel.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
+    await GstReportsService.shareCsvFile(csv.toString(),
+        filename: 'GSTR1_Report_$safePeriod.csv', subject: 'GSTR-1 Report - ${b?.name ?? 'Business'} (${widget.periodLabel})');
   }
 
   @override

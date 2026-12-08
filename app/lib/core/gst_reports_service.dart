@@ -194,6 +194,16 @@ class GstReportsService {
     final sections = await Repository.instance.getGstr1Data(bizId, from: from, to: to);
     final hsnItems = await Repository.instance.getHsnSummary(bizId, from: from, to: to);
 
+    // 0. The business's own GSTIN
+    final ownGstin = business.gstin?.trim().toUpperCase() ?? '';
+    if (!GstService.isValidGstinFormat(ownGstin)) {
+      issues.add(GstAuditIssue(
+        title: 'Business GSTIN missing or invalid',
+        description: 'Add your 15-character GSTIN in Business details. The GST portal rejects a file without it.',
+        isError: true,
+      ));
+    }
+
     // 1. Audit B2B Invoices
     final b2bSection = sections.firstWhere((s) => s.code == 'B2B', orElse: () => Gstr1Section(code: 'B2B', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
     for (final itm in b2bSection.items) {
@@ -227,10 +237,18 @@ class GstReportsService {
 
     // 2. Audit HSN Items
     for (final h in hsnItems) {
-      if (h.hsn.trim().isEmpty || h.hsn.trim() == 'NA' || h.hsn.trim() == '0000') {
+      final hsn = h.hsn.trim();
+      if (hsn.isEmpty || hsn == 'NA' || hsn == '0000') {
         issues.add(GstAuditIssue(
           title: 'Missing HSN: ${h.description}',
-          description: 'Item "${h.description}" is missing statutory HSN/SAC code.',
+          description: 'Item "${h.description}" has no HSN/SAC code. Add it in the product, then export again.',
+          isError: true,
+        ));
+      } else if (!RegExp(r'^\d{4}(\d{2})?(\d{2})?$').hasMatch(hsn)) {
+        issues.add(GstAuditIssue(
+          title: 'Invalid HSN: ${h.description}',
+          description: 'HSN/SAC "$hsn" must be 4, 6 or 8 digits.',
+          isError: true,
         ));
       }
       if (h.uqc.trim().isEmpty || h.uqc.trim() == 'OTH') {
@@ -348,11 +366,13 @@ class GstReportsService {
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Review & Fix', style: TextStyle(fontWeight: FontWeight.w600)),
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: StitchColors.primary),
-            child: const Text('Proceed Anyway'),
-          ),
+          // Red errors make the portal reject the file: fix them first.
+          if (!issues.any((i) => i.isError))
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: StitchColors.primary),
+              child: const Text('Proceed Anyway'),
+            ),
         ],
       ),
     );
@@ -371,228 +391,267 @@ class GstReportsService {
     DateTime? from,
     DateTime? to,
   }) async {
+    final gstin = business.gstin?.trim().toUpperCase() ?? '';
+    if (!GstService.isValidGstinFormat(gstin)) {
+      throw Exception('Add your business GSTIN (15 characters) in Business details before exporting GSTR-1.');
+    }
     final bizId = business.id ?? Repository.instance.session.businessId ?? 1;
     final sections = await Repository.instance.getGstr1Data(bizId, from: from, to: to);
-    final hsnItems = await Repository.instance.getHsnSummary(bizId, from: from, to: to);
+    final hsnB2b = await Repository.instance.getHsnSummary(bizId, from: from, to: to, recipient: 'b2b');
+    final hsnB2c = await Repository.instance.getHsnSummary(bizId, from: from, to: to, recipient: 'b2c');
     final fp = formatFp(from ?? to ?? DateTime.now());
-    final gstin = business.gstin?.trim().toUpperCase() ?? '29ABCDE1234F1Z5';
+    final homeState = resolveStateCode(gstin: gstin);
 
-    // B2B: Grouped by ctin (Customer GSTIN)
-    final b2bSection = sections.firstWhere((s) => s.code == 'B2B', orElse: () => Gstr1Section(code: 'B2B', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
+    Gstr1Section section(String code) => sections.firstWhere((s) => s.code == code,
+        orElse: () => Gstr1Section(code: code, title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
+    String docNo(Map<String, dynamic> itm, [String key = 'number']) => (itm[key] ?? '').toString().trim();
+    String docDate(Map<String, dynamic> itm, [String key = 'date']) =>
+        formatGstDate((itm[key] ?? isoDate(DateTime.now())).toString().split('T').first);
+
+    // 4A/4B/4C/6B/6C - B2B invoices, grouped by the customer's GSTIN.
     final b2bMap = <String, List<Map<String, dynamic>>>{};
-    for (final itm in b2bSection.items) {
-      final ctin = (itm['customer_gstin'] as String?)?.trim().toUpperCase() ?? '29AAAAA0000A1Z5';
-      b2bMap.putIfAbsent(ctin, () => []).add(itm);
+    for (final itm in section('B2B').items) {
+      b2bMap.putIfAbsent((itm['customer_gstin'] as String).trim().toUpperCase(), () => []).add(itm);
     }
+    final b2bList = [
+      for (final e in b2bMap.entries)
+        {
+          'ctin': e.key,
+          'inv': [
+            for (final itm in e.value)
+              {
+                'inum': docNo(itm),
+                'idt': docDate(itm),
+                'val': toRupees((itm['total'] as num?)?.toInt() ?? 0),
+                'pos': resolveStateCode(
+                    gstin: e.key,
+                    stateName: (itm['place_of_supply'] as String?) ?? (itm['customer_state'] as String?),
+                    defaultCode: homeState),
+                'rchrg': (itm['reverse_charge'] == 1 || itm['reverse_charge'] == true) ? 'Y' : 'N',
+                'inv_typ': 'R',
+                'itms': _itms(itm),
+              }
+          ],
+        }
+    ];
 
-    final b2bList = <Map<String, dynamic>>[];
-    for (final entry in b2bMap.entries) {
-      final ctin = entry.key;
-      final invoices = <Map<String, dynamic>>[];
-
-      for (final itm in entry.value) {
-        final total = (itm['total'] as num?)?.toInt() ?? 0;
-        final posState = (itm['place_of_supply'] as String?) ?? (itm['customer_state'] as String?);
-        final pos = resolveStateCode(gstin: ctin, stateName: posState, defaultCode: '29');
-        final rchrg = (itm['reverse_charge'] == 1 || itm['reverse_charge'] == true) ? 'Y' : 'N';
-
-        invoices.add({
-          'inum': itm['number'] ?? 'INV-0001',
-          'idt': formatGstDate(itm['date'] ?? isoDate(DateTime.now())),
-          'val': toRupees(total),
-          'pos': pos,
-          'rchrg': rchrg,
-          'inv_typ': 'R',
-          'itms': _itms(itm),
-        });
-      }
-
-      b2bList.add({
-        'ctin': ctin,
-        'cfs': 'Y',
-        'cpty': '',
-        'inv': invoices,
-      });
-    }
-
-    // B2CL: Inter-state unregistered supplies > 2.5 Lakh
-    final b2clSection = sections.firstWhere((s) => s.code == 'B2CL', orElse: () => Gstr1Section(code: 'B2CL', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
+    // 5 - B2C large: inter-state bills to unregistered buyers above Rs 1 lakh.
     final b2clMap = <String, List<Map<String, dynamic>>>{};
-    for (final itm in b2clSection.items) {
+    for (final itm in section('B2CL').items) {
       final posState = (itm['place_of_supply'] as String?) ?? (itm['customer_state'] as String?);
-      final pos = resolveStateCode(stateName: posState, defaultCode: resolveStateCode(gstin: gstin));
-      b2clMap.putIfAbsent(pos, () => []).add(itm);
+      b2clMap.putIfAbsent(resolveStateCode(stateName: posState, defaultCode: homeState), () => []).add(itm);
     }
-    final b2clList = <Map<String, dynamic>>[];
-    for (final entry in b2clMap.entries) {
-      final pos = entry.key;
-      final invs = <Map<String, dynamic>>[];
-      for (final itm in entry.value) {
-        final total = (itm['total'] as num?)?.toInt() ?? 0;
-        invs.add({
-          'inum': itm['number'] ?? 'INV-0001',
-          'idt': formatGstDate(itm['date'] ?? isoDate(DateTime.now())),
-          'val': toRupees(total),
-          'itms': _itms(itm, withIntra: false),
-        });
-      }
-      b2clList.add({
-        'pos': pos,
-        'inv': invs,
-      });
-    }
+    final b2clList = [
+      for (final e in b2clMap.entries)
+        {
+          'pos': e.key,
+          'inv': [
+            for (final itm in e.value)
+              {
+                'inum': docNo(itm),
+                'idt': docDate(itm),
+                'val': toRupees((itm['total'] as num?)?.toInt() ?? 0),
+                'itms': _itms(itm, withIntra: false),
+              }
+          ],
+        }
+    ];
 
-    // B2CS: Retail & unregistered supplies grouped by (sply_ty, pos, rt) using integer paise to prevent double drift
-    final b2csSection = sections.firstWhere((s) => s.code == 'B2CS', orElse: () => Gstr1Section(code: 'B2CS', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
+    // 7 - B2C small: summary per (supply type, place of supply, rate). Credit
+    // notes to unregistered buyers reduce these totals.
     final b2csGroups = <String, Map<String, dynamic>>{};
-    for (final doc in b2csSection.items) {
+    void addB2cs(Map<String, dynamic> doc, int sign) {
       final posState = (doc['place_of_supply'] as String?) ?? (doc['customer_state'] as String?);
-      final pos = resolveStateCode(stateName: posState, defaultCode: resolveStateCode(gstin: gstin));
+      final pos = resolveStateCode(stateName: posState, defaultCode: homeState);
       final isInter = ((doc['igst'] as num?)?.toInt() ?? 0) > 0;
       for (final part in rateBreakup(doc)) {
-      final taxable = part['txval'] as int;
-      final cgst = part['camt'] as int;
-      final sgst = part['samt'] as int;
-      final igst = part['iamt'] as int;
-      final rate = part['rt'] as double;
-      final groupKey = '${isInter ? "INTER" : "INTRA"}_${pos}_$rate';
-
-      final grp = b2csGroups.putIfAbsent(groupKey, () => {
-        'sply_ty': isInter ? 'INTER' : 'INTRA',
-        'pos': pos,
-        'typ': 'OE',
-        'rt': rate,
-        'txval_paise': 0,
-        'iamt_paise': 0,
-        'camt_paise': 0,
-        'samt_paise': 0,
-        'csamt': 0.0,
-      });
-
-      grp['txval_paise'] = (grp['txval_paise'] as int) + taxable;
-      grp['iamt_paise'] = (grp['iamt_paise'] as int) + igst;
-      grp['camt_paise'] = (grp['camt_paise'] as int) + cgst;
-      grp['samt_paise'] = (grp['samt_paise'] as int) + sgst;
+        final rate = part['rt'] as double;
+        final g = b2csGroups.putIfAbsent('${isInter ? 'INTER' : 'INTRA'}_${pos}_$rate', () => {
+              'sply_ty': isInter ? 'INTER' : 'INTRA',
+              'pos': pos,
+              'typ': 'OE',
+              'rt': rate,
+              'tx': 0,
+              'i': 0,
+              'c': 0,
+              's': 0,
+            });
+        g['tx'] = (g['tx'] as int) + sign * (part['txval'] as int);
+        g['i'] = (g['i'] as int) + sign * (part['iamt'] as int);
+        g['c'] = (g['c'] as int) + sign * (part['camt'] as int);
+        g['s'] = (g['s'] as int) + sign * (part['samt'] as int);
       }
     }
 
-    final b2csList = b2csGroups.values.map((g) => {
-      'sply_ty': g['sply_ty'],
-      'pos': g['pos'],
-      'typ': g['typ'],
-      'rt': g['rt'],
-      'txval': toRupees(g['txval_paise'] as int),
-      'iamt': toRupees(g['iamt_paise'] as int),
-      'camt': toRupees(g['camt_paise'] as int),
-      'samt': toRupees(g['samt_paise'] as int),
-      'csamt': 0.0,
-    }).toList();
+    for (final doc in section('B2CS').items) {
+      addB2cs(doc, 1);
+    }
 
-    // CDNR: Credit / Debit Notes to registered recipients
-    final cdnrSection = sections.firstWhere((s) => s.code == 'CDNR', orElse: () => Gstr1Section(code: 'CDNR', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
+    // 9B - credit notes: registered buyers -> CDNR; unregistered -> reduce B2CS.
     final cdnrMap = <String, List<Map<String, dynamic>>>{};
-    for (final itm in cdnrSection.items) {
-      final ctin = (itm['party_gstin'] as String?)?.trim().toUpperCase();
-      if (ctin != null && ctin.length >= 15) {
+    for (final itm in section('CDNR').items) {
+      final ctin = (itm['party_gstin'] as String?)?.trim().toUpperCase() ?? '';
+      if (GstService.isValidGstinFormat(ctin)) {
         cdnrMap.putIfAbsent(ctin, () => []).add(itm);
+      } else {
+        addB2cs(itm, -1);
       }
     }
-    final cdnrList = <Map<String, dynamic>>[];
-    for (final entry in cdnrMap.entries) {
-      final ctin = entry.key;
-      final nt = <Map<String, dynamic>>[];
-      for (final itm in entry.value) {
-        final total = (itm['total'] as num?)?.toInt() ?? 0;
-        final pos = resolveStateCode(gstin: ctin, defaultCode: resolveStateCode(gstin: gstin));
-        nt.add({
-          'nt_num': itm['return_number'] ?? itm['number'] ?? 'CN-001',
-          'nt_dt': formatGstDate(itm['date'] ?? isoDate(DateTime.now())),
-          'val': toRupees(total),
-          'ntty': 'C',
-          'pos': pos,
-          'rchrg': 'N',
-          'itms': _itms(itm),
+    final cdnrList = [
+      for (final e in cdnrMap.entries)
+        {
+          'ctin': e.key,
+          'nt': [
+            for (final itm in e.value)
+              {
+                'ntty': 'C',
+                'nt_num': docNo(itm),
+                'nt_dt': docDate(itm),
+                'val': toRupees((itm['total'] as num?)?.toInt() ?? 0),
+                'pos': resolveStateCode(
+                    gstin: e.key, stateName: itm['customer_state'] as String?, defaultCode: homeState),
+                'rchrg': 'N',
+                'inv_typ': 'R',
+                'itms': _itms(itm),
+              }
+          ],
+        }
+    ];
+
+    final b2csList = [
+      for (final g in b2csGroups.values)
+        if ((g['tx'] as int) != 0 || (g['i'] as int) != 0 || (g['c'] as int) != 0)
+          {
+            'sply_ty': g['sply_ty'],
+            'pos': g['pos'],
+            'typ': 'OE',
+            'rt': g['rt'],
+            'txval': toRupees(g['tx'] as int),
+            if (g['sply_ty'] == 'INTER') 'iamt': toRupees(g['i'] as int),
+            if (g['sply_ty'] == 'INTRA') 'camt': toRupees(g['c'] as int),
+            if (g['sply_ty'] == 'INTRA') 'samt': toRupees(g['s'] as int),
+            'csamt': 0.0,
+          }
+    ];
+
+    // 6A - exports: with tax paid (WPAY) or under LUT/bond (WOPAY).
+    final expByType = <String, List<Map<String, dynamic>>>{};
+    for (final itm in section('EXP').items) {
+      final paid = ((itm['igst'] as num?)?.toInt() ?? 0) > 0;
+      expByType.putIfAbsent(paid ? 'WPAY' : 'WOPAY', () => []).add(itm);
+    }
+    final expList = [
+      for (final e in expByType.entries)
+        {
+          'exp_typ': e.key,
+          'inv': [
+            for (final itm in e.value)
+              {
+                'inum': docNo(itm),
+                'idt': docDate(itm),
+                'val': toRupees((itm['total'] as num?)?.toInt() ?? 0),
+                'itms': [
+                  for (final part in rateBreakup(itm))
+                    {
+                      'txval': toRupees(part['txval'] as int),
+                      'rt': part['rt'],
+                      'iamt': toRupees(part['iamt'] as int),
+                      'csamt': 0.0,
+                    }
+                ],
+              }
+          ],
+        }
+    ];
+
+    // 12 - HSN summary, split into B2B and B2C, one row per HSN + rate + unit.
+    List<Map<String, dynamic>> hsnRows(List<HsnTaxSummaryItem> items) {
+      var n = 1;
+      return [
+        for (final h in items)
+          if (h.taxableValue != 0)
+            {
+              'num': n++,
+              'hsn_sc': h.hsn,
+              'uqc': h.uqc,
+              'qty': h.uqc == 'NA' ? 0 : double.parse(h.totalQuantity.toStringAsFixed(2)),
+              'rt': snapGstRate(h.gstRate.toDouble()),
+              'txval': toRupees(h.taxableValue),
+              'iamt': toRupees(h.igst),
+              'camt': toRupees(h.cgst),
+              'samt': toRupees(h.sgst),
+              'csamt': 0.0,
+            }
+      ];
+    }
+
+    final hsnB2bRows = hsnRows(hsnB2b);
+    final hsnB2cRows = hsnRows(hsnB2c);
+
+    // 13 - documents issued: one range per number series (each phone has its
+    // own series, e.g. INV-0001.. and INV-B-0001..), for invoices and credit notes.
+    String seriesOf(String number) => number.replaceFirst(RegExp(r'\d+$'), '');
+    int tailNo(String number) => int.tryParse(RegExp(r'(\d+)$').firstMatch(number)?.group(1) ?? '') ?? 0;
+    List<Map<String, dynamic>> ranges(List<Map<String, dynamic>> docs, bool Function(Map<String, dynamic>) isCancelled) {
+      final bySeries = <String, List<Map<String, dynamic>>>{};
+      for (final d in docs) {
+        final no = docNo(d);
+        if (no.isEmpty) continue;
+        bySeries.putIfAbsent(seriesOf(no), () => []).add(d);
+      }
+      var n = 1;
+      final out = <Map<String, dynamic>>[];
+      for (final list in bySeries.values) {
+        list.sort((a, b) => tailNo(docNo(a)).compareTo(tailNo(docNo(b))));
+        final canc = list.where(isCancelled).length;
+        out.add({
+          'num': n++,
+          'from': docNo(list.first),
+          'to': docNo(list.last),
+          'totnum': list.length,
+          'cancel': canc,
+          'net_issue': list.length - canc,
         });
       }
-      cdnrList.add({
-        'ctin': ctin,
-        'cfs': 'Y',
-        'nt': nt,
-      });
+      return out;
     }
 
-    // HSN Summary
-    final hsnList = <Map<String, dynamic>>[];
-    int hsnIdx = 1;
-    for (final h in hsnItems) {
-      hsnList.add({
-        'num': hsnIdx++,
-        'hsn_sc': h.hsn,
-        'desc': h.description,
-        'uqc': h.uqc,
-        'qty': h.totalQuantity,
-        'val': toRupees(h.totalValue),
-        'txval': toRupees(h.taxableValue),
-        'iamt': toRupees(h.igst),
-        'camt': toRupees(h.cgst),
-        'samt': toRupees(h.sgst),
-        'csamt': 0.0,
-      });
-    }
+    final invoiceDocs = [
+      for (final c in ['B2B', 'B2CL', 'EXP', 'B2CS']) ...section(c).items,
+      ...section('CANC').items.map((m) => {...m, '_cancelled': true}),
+    ];
+    final docDet = <Map<String, dynamic>>[
+      if (invoiceDocs.isNotEmpty)
+        {
+          'doc_num': 1,
+          'doc_typ': 'Invoices for outward supply',
+          'docs': ranges(invoiceDocs, (d) => d['_cancelled'] == true),
+        },
+      if (section('CDNR').items.isNotEmpty)
+        {
+          'doc_num': 5,
+          'doc_typ': 'Credit Note',
+          'docs': ranges(section('CDNR').items, (_) => false),
+        },
+    ];
 
-    // Documents summary
-    final expSection = sections.firstWhere((s) => s.code == 'EXP', orElse: () => Gstr1Section(code: 'EXP', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
-    final cancSection = sections.firstWhere((s) => s.code == 'CANC', orElse: () => Gstr1Section(code: 'CANC', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
-
-    final validInv = [...b2bSection.items, ...b2clSection.items, ...expSection.items, ...b2csSection.items];
-    final validDocsCount = validInv.length;
-    final cancDocsCount = cancSection.count;
-    final totDocs = validDocsCount + cancDocsCount;
-
-    final allDocs = [...validInv, ...cancSection.items];
-    allDocs.sort((a, b) => (a['number'] ?? '').toString().compareTo((b['number'] ?? '').toString()));
-    final minNum = allDocs.isNotEmpty ? allDocs.first['number']?.toString() ?? '1' : '1';
-    final maxNum = allDocs.isNotEmpty ? allDocs.last['number']?.toString() ?? '1' : '1';
-
-    int totalGrossPaise = 0;
-    for (final s in sections) {
-      if (s.code != 'CANC' && s.code != 'CDNR') {
-        totalGrossPaise += s.totalValue;
-      }
-    }
-
-    final payload = {
+    // The portal rejects empty lists, so only sections with data are included.
+    final payload = <String, dynamic>{
       'gstin': gstin,
       'fp': fp,
-      'version': 'GSTR1_V1.3',
+      'version': 'GST3.2.2',
       'hash': 'hash',
-      'gt': toRupees(totalGrossPaise),
-      'cur_gt': toRupees(totalGrossPaise),
-      'b2b': b2bList,
-      'b2cl': b2clList,
-      'b2cs': b2csList,
-      'cdnr': cdnrList,
-      'cdnur': <dynamic>[],
-      'exp': <dynamic>[],
-      'hsn': {'data': hsnList},
-      'doc_issue': {
-        'doc_det': [
-          {
-            'doc_num': 1,
-            'doc_typ': 'Invoices for outward supply',
-            'docs': [
-              {
-                'num': 1,
-                'from': minNum,
-                'to': maxNum,
-                'totnum': totDocs,
-                'canc': cancDocsCount,
-                'net_issue': validDocsCount,
-              }
-            ],
-          }
-        ]
-      },
+      if (b2bList.isNotEmpty) 'b2b': b2bList,
+      if (b2clList.isNotEmpty) 'b2cl': b2clList,
+      if (b2csList.isNotEmpty) 'b2cs': b2csList,
+      if (cdnrList.isNotEmpty) 'cdnr': cdnrList,
+      if (expList.isNotEmpty) 'exp': expList,
+      if (hsnB2bRows.isNotEmpty || hsnB2cRows.isNotEmpty)
+        'hsn': {
+          if (hsnB2bRows.isNotEmpty) 'hsn_b2b': hsnB2bRows,
+          if (hsnB2cRows.isNotEmpty) 'hsn_b2c': hsnB2cRows,
+        },
+      if (docDet.isNotEmpty) 'doc_issue': {'doc_det': docDet},
     };
 
     return const JsonEncoder.withIndent('  ').convert(payload);
@@ -609,7 +668,10 @@ class GstReportsService {
     final bizId = business.id ?? Repository.instance.session.businessId ?? 1;
     final sections = await Repository.instance.getGstr1Data(bizId, from: from, to: to);
     final hsnItems = await Repository.instance.getHsnSummary(bizId, from: from, to: to);
-    final gstin = business.gstin?.trim().toUpperCase() ?? '29ABCDE1234F1Z5';
+    final gstin = business.gstin?.trim().toUpperCase() ?? '';
+    if (!GstService.isValidGstinFormat(gstin)) {
+      throw Exception('Add your business GSTIN (15 characters) in Business details before exporting.');
+    }
 
     final b2bSection = sections.firstWhere((s) => s.code == 'B2B', orElse: () => Gstr1Section(code: 'B2B', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
     final b2clSection = sections.firstWhere((s) => s.code == 'B2CL', orElse: () => Gstr1Section(code: 'B2CL', title: '', subtitle: '', count: 0, taxableAmount: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, totalValue: 0, items: []));
@@ -643,12 +705,12 @@ class GstReportsService {
       if (table == 'all') sb.writeln('# === GSTR-1 TABLE 4: B2B INVOICES ===');
       sb.writeln('GSTIN/UIN of Recipient,Receiver Name,Invoice Number,Invoice date,Invoice Value,Place Of Supply,Reverse Charge,Applicable % of Tax Rate,Invoice Type,E-Commerce GSTIN,Rate,Taxable Value,Cess Amount');
       for (final itm in b2bSection.items) {
-        final ctin = (itm['customer_gstin'] as String?)?.trim().toUpperCase() ?? '29AAAAA0000A1Z5';
+        final ctin = (itm['customer_gstin'] as String?)?.trim().toUpperCase() ?? '';
         final receiverName = (itm['customer_name'] as String?) ?? 'Registered Client';
-        final inum = itm['number'] ?? 'INV-0001';
+        final inum = itm['number'] ?? '';
         final idt = formatGstDate(itm['date'] ?? isoDate(DateTime.now()));
         final total = (itm['total'] as num?)?.toInt() ?? 0;
-        final pos = resolveStateCode(gstin: ctin, stateName: itm['customer_state'] as String?, defaultCode: '29');
+        final pos = resolveStateCode(gstin: ctin, stateName: itm['customer_state'] as String?, defaultCode: resolveStateCode(gstin: gstin));
         final rchrg = (itm['reverse_charge'] == 1 || itm['reverse_charge'] == true) ? 'Y' : 'N';
         for (final part in rateBreakup(itm)) {
           final rate = part['rt'] as double;
@@ -858,7 +920,7 @@ class GstReportsService {
       cdnrSheet.appendRow([
         ctin,
         itm['party_name'] ?? '',
-        itm['return_number'] ?? itm['number'] ?? 'CN-001',
+        itm['number'] ?? '',
         formatGstDate(itm['date'] ?? ''),
         'C',
         '$pos-${GstService.stateCodes[pos] ?? "State"}',
@@ -1107,7 +1169,10 @@ class GstReportsService {
     final bizId = business.id!;
     final entries = await Repository.instance.getGstr2bData(bizId, from: from, to: to);
     final fp = formatFp(from ?? to ?? DateTime.now());
-    final gstin = business.gstin?.trim().toUpperCase() ?? '29ABCDE1234F1Z5';
+    final gstin = business.gstin?.trim().toUpperCase() ?? '';
+    if (!GstService.isValidGstinFormat(gstin)) {
+      throw Exception('Add your business GSTIN (15 characters) in Business details before exporting.');
+    }
 
     final b2bMap = <String, List<Gstr2bEntry>>{};
     final b2burList = <Map<String, dynamic>>[];
@@ -1434,59 +1499,88 @@ class GstReportsService {
     DateTime? from,
     DateTime? to,
   }) async {
+    final gstin = business.gstin?.trim().toUpperCase() ?? '';
+    if (!GstService.isValidGstinFormat(gstin)) {
+      throw Exception('Add your business GSTIN (15 characters) in Business details before exporting GSTR-3B.');
+    }
     final bizId = business.id!;
     final summary = await Repository.instance.getGstr3bData(bizId, period: period, from: from, to: to);
     final fp = formatFp(from ?? to ?? DateTime.now());
-    final gstin = business.gstin?.trim().toUpperCase() ?? '29ABCDE1234F1Z5';
+    final homeState = resolveStateCode(gstin: gstin);
 
+    // 3.2 - inter-state supplies to unregistered buyers, per place of supply.
+    final sections = await Repository.instance.getGstr1Data(bizId, from: from, to: to);
+    final unreg = <String, List<int>>{};
+    for (final s in sections.where((s) => s.code == 'B2CL' || s.code == 'B2CS')) {
+      for (final doc in s.items) {
+        final igst = (doc['igst'] as num?)?.toInt() ?? 0;
+        if (igst <= 0) continue;
+        final pos = resolveStateCode(
+            stateName: (doc['place_of_supply'] as String?) ?? (doc['customer_state'] as String?),
+            defaultCode: homeState);
+        if (pos == homeState) continue;
+        final t = unreg.putIfAbsent(pos, () => [0, 0]);
+        t[0] += (doc['taxable'] as num?)?.toInt() ?? 0;
+        t[1] += igst;
+      }
+    }
+
+    Map<String, dynamic> tax(int i, int c, int s, int cs) =>
+        {'iamt': toRupees(i), 'camt': toRupees(c), 'samt': toRupees(s), 'csamt': toRupees(cs)};
+    const zero = {'iamt': 0.0, 'camt': 0.0, 'samt': 0.0, 'csamt': 0.0};
+
+    // Official GSTR-3B JSON layout (as used by GSTN APIs / GST software).
     final payload = {
       'gstin': gstin,
       'ret_period': fp,
-      'sec_sum': {
-        '3.1': {
-          'osup_det': {
-            'txval': toRupees(summary.outwardTaxableSupplies),
-            'iamt': toRupees(summary.outwardIgst),
-            'camt': toRupees(summary.outwardCgst),
-            'samt': toRupees(summary.outwardSgst),
-            'csamt': toRupees(summary.outwardCess),
+      'sup_details': {
+        'osup_det': {
+          'txval': toRupees(summary.outwardTaxableSupplies),
+          ...tax(summary.outwardIgst, summary.outwardCgst, summary.outwardSgst, summary.outwardCess),
+        },
+        'osup_zero': {'txval': 0.0, 'iamt': 0.0, 'csamt': 0.0},
+        'osup_nil_exmp': {'txval': toRupees(summary.exemptSupplies)},
+        'isup_rev': {'txval': 0.0, ...zero},
+        'osup_nongst': {'txval': 0.0},
+      },
+      'inter_sup': {
+        'unreg_details': [
+          for (final e in unreg.entries) {'pos': e.key, 'txval': toRupees(e.value[0]), 'iamt': toRupees(e.value[1])},
+        ],
+        'comp_details': <dynamic>[],
+        'uin_details': <dynamic>[],
+      },
+      'itc_elg': {
+        'itc_avl': [
+          {'ty': 'IMPG', ...zero},
+          {'ty': 'IMPS', ...zero},
+          {'ty': 'ISRC', ...zero},
+          {'ty': 'ISD', ...zero},
+          {
+            'ty': 'OTH',
+            ...tax(summary.itcAvailableIgst, summary.itcAvailableCgst, summary.itcAvailableSgst, summary.itcAvailableCess),
           },
-          'osup_zero': {'txval': 0.0, 'iamt': 0.0, 'csamt': 0.0},
-          'osup_nil_exmp': {'txval': toRupees(summary.exemptSupplies)},
-          'isup_rev': {'txval': 0.0, 'iamt': 0.0, 'camt': 0.0, 'samt': 0.0, 'csamt': 0.0},
-          'osup_nongst': {'txval': 0.0},
-        },
-        '3.2': {
-          'inter_sup': <dynamic>[],
-        },
-        '4': {
-          'itc_avl': [
-            {
-              'ty': 'OTH',
-              'iamt': toRupees(summary.itcAvailableIgst),
-              'camt': toRupees(summary.itcAvailableCgst),
-              'samt': toRupees(summary.itcAvailableSgst),
-              'csamt': toRupees(summary.itcAvailableCess),
-            }
-          ],
-          'itc_rev': <dynamic>[],
-          'itc_net': {
-            'iamt': toRupees(summary.itcAvailableIgst),
-            'camt': toRupees(summary.itcAvailableCgst),
-            'samt': toRupees(summary.itcAvailableSgst),
-            'csamt': toRupees(summary.itcAvailableCess),
-          },
-          'itc_inel': <dynamic>[],
-        },
-        '5.1': {
-          'intr_ltfee': {
-            'iamt': 0.0,
-            'camt': 0.0,
-            'samt': 0.0,
-            'csamt': 0.0,
-          }
-        },
-      }
+        ],
+        'itc_rev': [
+          {'ty': 'RUL', ...zero},
+          {'ty': 'OTH', ...zero},
+        ],
+        'itc_net': tax(summary.itcAvailableIgst, summary.itcAvailableCgst, summary.itcAvailableSgst, summary.itcAvailableCess),
+        'itc_inel': [
+          {'ty': 'RUL', ...zero},
+          {'ty': 'OTH', ...zero},
+        ],
+      },
+      'inward_sup': {
+        'isup_details': [
+          {'ty': 'GST', 'inter': 0.0, 'intra': 0.0},
+          {'ty': 'NONGST', 'inter': 0.0, 'intra': 0.0},
+        ],
+      },
+      'intr_ltfee': {
+        'intr_details': zero,
+        'ltfee_details': {'camt': 0.0, 'samt': 0.0},
+      },
     };
 
     return const JsonEncoder.withIndent('  ').convert(payload);
@@ -1802,6 +1896,22 @@ class GstReportsService {
       [XFile(file.path, mimeType: mimeType)],
       subject: subject,
     );
+  }
+
+  /// Shares a CSV as a real .csv file (opens in Excel / Google Sheets),
+  /// never as pasted text.
+  static Future<void> shareCsvFile(String csv, {required String filename, required String subject}) async {
+    try {
+      await shareExportedFile(
+        // BOM so Excel reads ₹ and Hindi names correctly.
+        bytes: Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode(csv)]),
+        filename: filename.endsWith('.csv') ? filename : '$filename.csv',
+        mimeType: 'text/csv',
+        subject: subject,
+      );
+    } catch (e, st) {
+      ErrorReporter.report(e, stack: st, where: 'Export file', message: 'Could not create the file: $e', show: true);
+    }
   }
 
   /// Saves bytes/content to device Downloads / Documents directory and returns the saved file path.

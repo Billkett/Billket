@@ -6,6 +6,7 @@ import { prisma } from './db.js';
 import { config, ALLOWED_GOOGLE_CLIENT_IDS } from '../config.js';
 import { TwoFactorService, PLAYSTORE_TEST_PHONES } from './twoFactorService.js';
 import { getBusinessSubscriptionStatus } from './subscriptionService.js';
+import { getCachedPlan, setCachedPlan } from '../lib/plan_cache.js';
 
 /** Plans that allow one signed-in phone at a time. */
 const SINGLE_DEVICE_TIERS = new Set(['free', 'starter']);
@@ -43,6 +44,15 @@ export function isExemptAccount(
  * deleted when a plan does not include a feature; the request is just refused.
  */
 export async function planAllowsCloud(businessId: string, feature: 'sync' | 'backup'): Promise<boolean> {
+  const key = `${businessId}:${feature}`;
+  const hit = getCachedPlan(key);
+  if (hit !== undefined) return hit;
+  const ok = await planAllowsCloudUncached(businessId, feature);
+  setCachedPlan(key, ok);
+  return ok;
+}
+
+async function planAllowsCloudUncached(businessId: string, feature: 'sync' | 'backup'): Promise<boolean> {
   try {
     const business = await prisma.business.findUnique({
       where: { id: businessId },

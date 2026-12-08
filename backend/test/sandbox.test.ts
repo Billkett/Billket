@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert';
 import { app } from '../src/server.js';
 import { prisma } from '../src/services/db.js';
+import crypto from 'node:crypto';
+import { setFieldKeyForTesting } from '../src/lib/field_crypto.js';
+
+// NIC portal passwords are only ever saved encrypted; give the tests a key.
+setFieldKeyForTesting(crypto.randomBytes(32));
 
 test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
   // Setup authenticated business with Silver tier

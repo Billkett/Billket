@@ -1,0 +1,43 @@
+Billket is a simple billing app and GST billing software for shops, retailers, wholesalers and small businesses in India. Make GST bills in seconds, manage stock and inventory, track customer payments (khata), and keep working even without internet.
+
+GST BILLING AND INVOICES
+• Create GST invoices and bills of supply in seconds, with CGST, SGST and IGST worked out automatically
+• Print on thermal (58 mm / 80 mm), A4 or A5 printers, or share as PDF on WhatsApp
+• UPI QR code on the bill so customers pay instantly
+• Quotations / estimates, sales orders, delivery challans, credit and debit notes
+• E-invoice (IRN) and e-way bill generation*
+• Your own invoice number series, logo, signature and terms
+
+STOCK AND INVENTORY
+• Stock updates automatically with every sale and purchase
+• Barcode scanning with the phone camera or a USB / Bluetooth scanner
+• Low stock and near-expiry alerts, batch and expiry tracking
+• Purchase orders: stock is added only when the goods arrive
+
+PAYMENTS AND KHATA
+• Customer and supplier ledgers (khata), receivables and payables
+• Payment reminders on WhatsApp and SMS
+• Advance and partial payments, refunds, cash and bank accounts, cheques
+
+GST REPORTS AND ACCOUNTS
+• GSTR-1 and GSTR-3B summaries, GSTR-2B matching, HSN summary
+• Sales, purchase, profit and loss, day book and balance sheet reports
+• Export to Excel and Tally
+
+WORKS OFFLINE, SAFE IN THE CLOUD
+• Billing works without internet; everything syncs when you are back online
+• Cloud backup and restore, and sync across phones on paid plans*
+• Your sign-in, PIN and plan are stored encrypted on the phone
+• Cancelled bills are kept with a reason for GST records, never silently deleted
+
+STAFF AND MULTIPLE BUSINESSES
+• Add staff with their own PIN and permissions (cashier, salesman, manager)*
+• Manage more than one business from one app*
+
+WHO IS IT FOR
+Kirana and grocery stores, supermarkets, medical and pharmacy shops, mobile and electronics shops, hardware, garments, restaurants, distributors and wholesalers, and service businesses.
+
+Free plan to start. Starter, Silver, Gold and Business Pro plans unlock cloud backup, multi-phone sync, more staff, e-way bills and advanced reports.
+* Available on selected plans.
+
+Questions or a problem? Open More > Contact us in the app, or call / WhatsApp +91 6009078127.

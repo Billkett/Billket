@@ -15,6 +15,7 @@
     "seed:playstore": "tsx scripts/seed-playstore-account.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.1186.0",
     "@fastify/cors": "^11.3.0",
     "@fastify/static": "^10.1.4",
     "@prisma/client": "^5.18.0",

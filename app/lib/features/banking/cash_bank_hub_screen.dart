@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:share_plus/share_plus.dart';
+
+import '../../core/gst_reports_service.dart';
 
 import '../../core/dates.dart';
 import '../../core/models.dart';
@@ -625,7 +626,7 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
                                 final entries = await Repository.instance.accountLedger(bizId, accountKey);
                                 final csv = StringBuffer()
                                   ..writeln('Account Statement - $accountTitle')
-                                  ..writeln('Current Balance,${formatPaise(currentBalance)}')
+                                  ..writeln('Current Balance,${(currentBalance / 100.0).toStringAsFixed(2)}')
                                   ..writeln('Date,Reference,Description,Inflow (Debit),Outflow (Credit)');
                                 for (final e in entries) {
                                   final inflow = e.debit > 0 ? (e.debit / 100.0).toStringAsFixed(2) : '0.00';
@@ -634,7 +635,9 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
                                   final ref = (e.refType ?? '').replaceAll(',', ' ');
                                   csv.writeln('${e.date},$ref,$note,$inflow,$outflow');
                                 }
-                                Share.share(csv.toString(), subject: 'Statement - $accountTitle');
+                                await GstReportsService.shareCsvFile(csv.toString(),
+                                    filename: 'Statement_${accountTitle.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_')}.csv',
+                                    subject: 'Statement - $accountTitle');
                               },
                             ),
                             IconButton(
@@ -998,6 +1001,26 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
                         ],
                       ),
                       const SizedBox(height: 8),
+
+                      // UPI / card money taken without choosing a bank account:
+                      // part of the bank total, so it is listed too.
+                      if ((s?.unassignedBankBalance ?? 0) != 0)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            tileColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: const BorderSide(color: Color(0xFFE2E8F0)),
+                            ),
+                            leading: const Icon(Icons.qr_code_2_rounded, color: StitchColors.primary),
+                            title: const Text('UPI / Card / Bank (no account chosen)',
+                                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                            subtitle: const Text('Payments where no bank account was selected', style: TextStyle(fontSize: 12)),
+                            trailing: Text(formatPaise(s!.unassignedBankBalance),
+                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                          ),
+                        ),
 
                       if ((s?.accounts ?? []).isEmpty)
                         Container(

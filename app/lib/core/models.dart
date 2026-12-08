@@ -2169,8 +2169,11 @@ class CashBankSummary {
     required this.pendingChequesInward,
     required this.pendingChequesOutward,
     required this.accounts,
+    this.unassignedBankBalance = 0,
   });
   final int totalLiquidAssets;
+  /// UPI / card / bank money received or paid without choosing an account.
+  final int unassignedBankBalance;
   final int cashInHand;
   final int totalBankBalance;
   final int pendingChequesInward;

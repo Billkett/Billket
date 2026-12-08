@@ -5,6 +5,7 @@ import '../../utils/type_to_confirm.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -36,6 +37,7 @@ import '../compliance/nic_credentials_sheet.dart';
 import '../../core/subscription_service.dart';
 import '../../l10n/app_localizations.dart';
 import '../../core/error_reporter.dart';
+import '../../core/rate_prompt.dart';
 
 export '../customers/parties_tab.dart' show PartiesTab;
 
@@ -108,6 +110,20 @@ class _MoreTabState extends State<MoreTab> {
     }
 
     final allItems = <_SettingsItem>[
+      _SettingsItem(
+        icon: session.isCloudLinked ? Icons.manage_accounts_rounded : Icons.login_rounded,
+        title: session.isCloudLinked
+            ? t('Account & sync', 'खाता और सिंक', 'অ্যাকাউন্ট ও সিঙ্ক')
+            : t('Sign in to your account', 'अपने खाते में साइन इन करें', 'অ্যাকাউন্টে সাইন ইন করুন'),
+        searchKeywords: const ['account', 'sync', 'sign in', 'login', 'logout', 'sign out', 'delete account', 'problems', 'cloud'],
+        onTap: () {
+          if (session.isCloudLinked) {
+            _showCloudAccountDetails(context, session);
+          } else {
+            nav(const LoginScreen(isModal: true));
+          }
+        },
+      ),
       _SettingsItem(
         icon: Icons.workspace_premium_rounded,
         title: t('Subscription & Plans', 'सब्सक्रिप्शन और प्लान', 'সাবস্ক্রিপশন ও প্ল্যান'),
@@ -269,7 +285,7 @@ class _MoreTabState extends State<MoreTab> {
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
-            session.isCloudLinked ? 'AWS S3' : 'Local',
+            session.isCloudLinked ? 'On' : 'Off',
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w700,
@@ -296,6 +312,18 @@ class _MoreTabState extends State<MoreTab> {
           'भाषा', 'हिन्दी', 'ইংরেজি', 'বাংলা', 'ভাষা'
         ],
         onTap: () => _languageSelector(context, session),
+      ),
+      _SettingsItem(
+        icon: Icons.support_agent_rounded,
+        title: t('Contact us (help & support)', 'संपर्क करें (सहायता)', 'যোগাযোগ করুন (সহায়তা)'),
+        searchKeywords: const ['contact', 'help', 'support', 'call', 'phone', 'whatsapp', 'problem', 'issue', 'सहायता', 'संपर्क', 'যোগাযোগ'],
+        onTap: () => _contactUs(context),
+      ),
+      _SettingsItem(
+        icon: Icons.star_rate_rounded,
+        title: t('Rate Billket on Google Play', 'Google Play पर Billket को रेट करें', 'Google Play-তে Billket রেট করুন'),
+        searchKeywords: const ['rate', 'review', 'play store', 'stars', 'feedback', 'रेट', 'রেট'],
+        onTap: () => RatePrompt.openStore(),
       ),
       _SettingsItem(
         icon: Icons.security_rounded,
@@ -538,41 +566,8 @@ class _MoreTabState extends State<MoreTab> {
             ),
           ),
       ] else ...[
-        _buildActivePersonaCard(context, session),
-      const SizedBox(height: 12),
-      InkWell(
-        onTap: () => showBusinessSwitcher(context).then((changed) {
-          if (changed == true) _load();
-        }),
-        borderRadius: BorderRadius.circular(14),
-        child: AppCard(
-          padding: const EdgeInsets.all(16),
-          child: Row(children: [
-            InitialsAvatar(biz?.name ?? 'My Business', size: 46),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(biz?.name ?? 'My Business', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 2),
-                Text(biz?.gstin?.isNotEmpty == true ? 'GSTIN ${biz!.gstin}' : t('Tap to switch business', 'व्यापार बदलने के लिए टैप करें', 'ব্যবসা পরিবর্তনের জন্য ট্যাপ করুন'),
-                    style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
-              ]),
-            ),
-            if (session.canManageBusinessSettings)
-              IconButton(
-                icon: const Icon(Icons.settings_outlined, size: 20, color: StitchColors.textTertiary),
-                tooltip: 'Edit Business Profile',
-                onPressed: () => nav(const BusinessEditScreen()),
-              ),
-            const Icon(Icons.unfold_more_rounded, color: StitchColors.primary),
-          ]),
-        ),
-      ),
-      const SizedBox(height: 12),
-      _buildCloudAccountTile(context, session),
-      const SizedBox(height: 12),
-      _buildSubscriptionBannerCard(context),
-      const SizedBox(height: 18),
+        _buildProfileHeader(context, session, biz, t, nav),
+        const SizedBox(height: 18),
       ],
       for (final item in filteredItems)
         _menuTile(
@@ -633,288 +628,141 @@ class _MoreTabState extends State<MoreTab> {
     );
   }
 
-  Widget _buildActivePersonaCard(BuildContext context, Session session) {
-    final isBn = session.localeCode == 'bn';
-    final isHi = session.localeCode == 'hi';
-    String t(String en, String hi, String bn) {
-      if (isBn) return bn;
-      if (isHi) return hi;
-      return en;
-    }
-
-    final isStaff = session.isStaff;
-    final role = session.role;
-
-    Color roleColor;
-    IconData roleIcon;
-    switch (role) {
-      case UserRole.owner:
-        roleColor = const Color(0xFF7C3AED);
-        roleIcon = Icons.workspace_premium_rounded;
-      case UserRole.admin:
-        roleColor = const Color(0xFF4F46E5);
-        roleIcon = Icons.admin_panel_settings_rounded;
-      case UserRole.cashier:
-        roleColor = const Color(0xFF0F766E);
-        roleIcon = Icons.point_of_sale_rounded;
-      case UserRole.salesman:
-        roleColor = const Color(0xFFD97706);
-        roleIcon = Icons.storefront_rounded;
-      case UserRole.deliveryBoy:
-        roleColor = const Color(0xFF16A34A);
-        roleIcon = Icons.two_wheeler_rounded;
-      case UserRole.accountant:
-        roleColor = const Color(0xFF2563EB);
-        roleIcon = Icons.account_balance_rounded;
-      case UserRole.custom:
-        roleColor = const Color(0xFFDB2777);
-        roleIcon = Icons.tune_rounded;
-    }
+  /// One card at the top of More: who is signed in, which business, and the
+  /// plan. Replaces the four separate cards (persona, business, cloud, plan).
+  Widget _buildProfileHeader(
+    BuildContext context,
+    Session session,
+    Business? biz,
+    String Function(String, String, String) t,
+    void Function(Widget) nav,
+  ) {
+    final sub = SubscriptionService.instance;
+    final tier = sub.currentTier;
+    final isFree = tier == SubscriptionTier.free;
+    final expired = !isFree && sub.isExpired;
+    final days = sub.daysRemaining;
+    final user = session.currentUser.trim();
+    final planText = isFree
+        ? t('Free plan', 'फ्री प्लान', 'ফ্রি প্ল্যান')
+        : expired
+            ? t('${tier.displayName} plan ended', '${tier.displayName} प्लान समाप्त', '${tier.displayName} প্ল্যান শেষ')
+            : '${tier.displayName} · ${t('$days days left', '$days दिन बाकी', '$days দিন বাকি')}';
+    final planColor = expired
+        ? StitchColors.error
+        : isFree
+            ? const Color(0xFF475569)
+            : (days <= 15 ? const Color(0xFFD97706) : const Color(0xFF059669));
 
     return Container(
-      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: isStaff ? roleColor.withValues(alpha: 0.05) : const Color(0xFFFAF5FF),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isStaff ? roleColor.withValues(alpha: 0.25) : const Color(0xFFE9D5FF),
-          width: 1.2,
-        ),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: const [BoxShadow(color: Color(0x0F0F172A), blurRadius: 16, offset: Offset(0, 6))],
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: isStaff ? roleColor.withValues(alpha: 0.15) : const Color(0xFFEDE9FE),
-              shape: BoxShape.circle,
-              border: Border.all(color: roleColor.withValues(alpha: 0.3)),
-            ),
-            child: Icon(roleIcon, color: roleColor, size: 24),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
+      child: Column(children: [
+        // Business + person
+        InkWell(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          onTap: () => showBusinessSwitcher(context).then((changed) {
+            if (changed == true) _load();
+          }),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 8, 14),
+            child: Row(children: [
+              InitialsAvatar(biz?.name ?? 'My Business', size: 54),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(biz?.name ?? 'My Business',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF0F172A))),
+                  const SizedBox(height: 3),
+                  Row(children: [
+                    Flexible(
+                      child: Text(user.isEmpty ? session.currentRole : user,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13.5, color: Color(0xFF475569), fontWeight: FontWeight.w600)),
+                    ),
+                    const SizedBox(width: 6),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                       decoration: BoxDecoration(
-                        color: roleColor,
-                        borderRadius: BorderRadius.circular(6),
+                        color: StitchColors.primary.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(20),
                       ),
-                      child: Text(
-                        session.currentRole,
-                        style: const TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                          letterSpacing: 0.3,
-                        ),
-                      ),
+                      child: Text(session.currentRole,
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: StitchColors.primary)),
                     ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        isStaff
-                            ? t('Staff Session', 'स्टाफ सत्र', 'কর্মী সেশন')
-                            : t('Owner Session', 'मालिक सत्र', 'মালিক সেশন'),
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: roleColor,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                  ]),
+                  if (biz?.gstin?.isNotEmpty == true) ...[
+                    const SizedBox(height: 3),
+                    Text('GSTIN ${biz!.gstin}', style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8))),
                   ],
+                ]),
+              ),
+              if (session.canManageBusinessSettings)
+                IconButton(
+                  icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF64748B)),
+                  tooltip: 'Edit business profile',
+                  onPressed: () => nav(const BusinessEditScreen()),
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  session.currentUser,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF0F172A),
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  isStaff
-                      ? t('Access limited to owner permissions', 'मालिक द्वारा दी गई अनुमतियों तक सीमित', 'মালিক দ্বারা অনুমোদিত সীমা অনুযায়ী')
-                      : t('Full administrative & profit control', 'पूर्ण प्रशासनिक व लाभ नियंत्रण', 'সম্পূর্ণ প্রশাসনিক ও লাভ নিয়ন্ত্রণ'),
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFF64748B),
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
+              const Icon(Icons.unfold_more_rounded, color: Color(0xFF94A3B8)),
+            ]),
           ),
-          const SizedBox(width: 8),
-          OutlinedButton(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => LoginScreen(
-                    isModal: true,
-                    initialStaffMode: !isStaff,
-                  ),
-                ),
-              ).then((_) => _load());
-            },
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              side: BorderSide(color: roleColor, width: 1.2),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              visualDensity: VisualDensity.compact,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.swap_horiz_rounded, size: 16, color: roleColor),
-                const SizedBox(width: 4),
-                Text(
-                  isStaff
-                      ? t('Owner Login', 'मालिक लॉगिन', 'মালিক লগইন')
-                      : t('Staff Login', 'स्टाफ लॉगिन', 'স্টাফ লগইন'),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: roleColor,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSubscriptionBannerCard(BuildContext context) {
-    final subService = SubscriptionService.instance;
-    final tier = subService.currentTier;
-    final isFree = tier == SubscriptionTier.free;
-    final isExpired = subService.isExpired;
-
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: isFree
-              ? [const Color(0xFF0F172A), const Color(0xFF1E293B)]
-              : [const Color(0xFF1E3A8A), const Color(0xFF2563EB)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
         ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.all(16),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.15),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(
-              Icons.workspace_premium_rounded,
-              color: Colors.amber,
-              size: 24,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      tier.displayName,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 15,
-                      ),
-                    ),
+        const Divider(height: 1, color: Color(0xFFF1F5F9)),
+        // Plan + staff/owner switch
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+          child: Row(children: [
+            Expanded(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: session.isStaff ? null : () => nav(const SubscriptionPlansScreen()),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                  child: Row(children: [
+                    Icon(Icons.workspace_premium_rounded, size: 20, color: planColor),
                     const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: isExpired
-                            ? Colors.red
-                            : (isFree ? Colors.white24 : Colors.green),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        isExpired ? 'EXPIRED' : (isFree ? 'FREE TIER' : 'ACTIVE'),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 9,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
+                    Flexible(
+                      child: Text(planText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: planColor)),
                     ),
-                  ],
+                    if (!session.isStaff) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        (isFree || expired) ? t('Upgrade', 'अपग्रेड', 'আপগ্রেড') : t('Manage', 'देखें', 'দেখুন'),
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: StitchColors.primary),
+                      ),
+                    ],
+                  ]),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  isFree
-                      ? 'Upgrade for unlimited invoices & orders'
-                      : (isExpired
-                          ? 'Renew now to restore full access'
-                          : '${subService.daysRemaining} days remaining in cycle'),
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.85),
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.white,
-              foregroundColor: const Color(0xFF0F172A),
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              minimumSize: const Size(0, 36),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
               ),
             ),
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const SubscriptionPlansScreen(),
-                ),
-              ).then((_) => _load());
-            },
-            child: Text(
-              isFree ? 'Upgrade' : 'Manage',
-              style: const TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 12,
+            TextButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => LoginScreen(isModal: true, initialStaffMode: !session.isStaff)),
+              ).then((_) => _load()),
+              icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+              label: Text(session.isStaff
+                  ? t('Owner login', 'मालिक लॉगिन', 'মালিক লগইন')
+                  : t('Staff login', 'स्टाफ लॉगिन', 'স্টাফ লগইন')),
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFF475569),
+                textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                visualDensity: VisualDensity.compact,
               ),
             ),
-          ),
-        ],
-      ),
+          ]),
+        ),
+      ]),
     );
   }
 
@@ -1044,94 +892,6 @@ class _MoreTabState extends State<MoreTab> {
               },
             ),
             const SizedBox(height: 12),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCloudAccountTile(BuildContext context, Session session) {
-    final isLinked = session.isCloudLinked;
-    return InkWell(
-      onTap: () {
-        if (!isLinked) {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const LoginScreen(isModal: true)),
-          );
-        } else {
-          _showCloudAccountDetails(context, session);
-        }
-      },
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-        decoration: BoxDecoration(
-          color: isLinked ? const Color(0xFFF0FDF4) : const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isLinked ? const Color(0xFFBBF7D0) : const Color(0xFFE2E8F0),
-            width: 1.2,
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: isLinked ? const Color(0xFFDCFCE7) : Colors.white,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: isLinked ? const Color(0xFF86EFAC) : const Color(0xFFCBD5E1),
-                ),
-              ),
-              alignment: Alignment.center,
-              child: Icon(
-                isLinked ? Icons.cloud_done_rounded : Icons.cloud_outlined,
-                color: isLinked ? const Color(0xFF16A34A) : const Color(0xFF5B4DBC),
-                size: 22,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        isLinked ? (session.cloudName ?? 'Google Account') : 'Link Cloud Account',
-                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
-                      ),
-                      if (isLinked) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF16A34A),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Text('Active', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: Colors.white)),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    isLinked
-                        ? (session.cloudEmail ?? 'Sync & Backups Active')
-                        : 'Sign in with Google for cloud backup & sync',
-                    style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
-                  ),
-                ],
-              ),
-            ),
-            Icon(
-              isLinked ? Icons.more_vert_rounded : Icons.arrow_forward_ios_rounded,
-              size: 16,
-              color: const Color(0xFF94A3B8),
-            ),
           ],
         ),
       ),
@@ -1643,7 +1403,7 @@ class _BackupExportScreenState extends State<BackupExportScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Cloud Backup & Disaster Recovery', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-                      Text('Encrypted snapshots on AWS S3 vault', style: TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
+                      Text('Encrypted backups of your data', style: TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
                     ],
                   ),
                 ),
@@ -1793,6 +1553,63 @@ void _showProblems(BuildContext context) {
               ],
             );
           },
+        ),
+      ),
+    ),
+  );
+}
+
+
+/// Billket support phone (calls and WhatsApp).
+const String kSupportPhone = '6009078127';
+
+void _contactUs(BuildContext context) {
+  Future<void> open(Uri uri) async {
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok) throw Exception('No app can open this');
+    } catch (e) {
+      ErrorReporter.report(e, where: 'Contact us',
+          message: 'Could not open the app. Please call $kSupportPhone from your phone.', show: true);
+    }
+  }
+
+  showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Need help?', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 4),
+            const Text('Facing a problem with Billket? Call or WhatsApp our support team.',
+                style: TextStyle(fontSize: 13, color: Color(0xFF64748B))),
+            const SizedBox(height: 12),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.call_rounded, color: StitchColors.primary),
+              title: const Text('Call support', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('+91 $kSupportPhone'),
+              onTap: () {
+                Navigator.pop(ctx);
+                open(Uri.parse('tel:+91$kSupportPhone'));
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.chat_rounded, color: Color(0xFF16A34A)),
+              title: const Text('WhatsApp support', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('Send a message or screenshot'),
+              onTap: () {
+                Navigator.pop(ctx);
+                open(Uri.parse('https://wa.me/91$kSupportPhone?text=${Uri.encodeComponent('Hi Billket support, I need help with: ')}'));
+              },
+            ),
+          ],
         ),
       ),
     ),

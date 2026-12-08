@@ -1,0 +1,19 @@
+# Sends the API's structured JSON logs to Amazon CloudWatch Logs
+# (log group /billket/api in Mumbai, ap-south-1). Secrets are already hidden
+# by the server before anything is written (backend/src/lib/logger.ts).
+#
+# Needs the EC2 instance role to allow logs:CreateLogGroup, logs:CreateLogStream
+# and logs:PutLogEvents on /billket/*. Turn it on by adding this line to the
+# git-ignored /home/ubuntu/Bill-App/.env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.cloudwatch.yml
+services:
+  api:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ap-south-1
+        awslogs-group: /billket/api
+        awslogs-create-group: "true"
+        awslogs-stream: billket-api
+        mode: non-blocking
+        max-buffer-size: 8m

@@ -182,6 +182,9 @@ class SyncEngine extends ChangeNotifier {
 
   Future<void> syncNow({bool force = false}) async {
     if (syncing) return;
+    // The server asked this phone to slow down (HTTP 429): skip this turn
+    // instead of retrying straight away. Nothing is lost; it syncs later.
+    if (ApiClient.instance.rateLimitedFor != null) return;
     // Plans without sync (Free, Starter, or a plan that has ended) never upload,
     // but a business's own data already in the cloud is always downloaded back:
     // someone who signs in again after months gets the same data and bills.

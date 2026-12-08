@@ -147,9 +147,11 @@ void main() {
       // Root level portal fields
       expect(data['gstin'], '29ABCDE1234F1Z5');
       expect(data['fp'], '092026');
-      expect(data['version'], 'GSTR1_V1.3');
-      expect(data['gt'], greaterThan(0));
-      expect(data['cur_gt'], greaterThan(0));
+      expect(data['version'], 'GST3.2.2');
+      expect(data['hash'], 'hash');
+      // Retired turnover fields and download-only fields are not sent.
+      expect(data.containsKey('gt'), isFalse);
+      expect(data.containsKey('cur_gt'), isFalse);
 
       // B2B Section
       expect(data['b2b'], isA<List>());
@@ -157,7 +159,7 @@ void main() {
       expect(b2bList.length, 1);
       final b2bEntry = b2bList.first as Map<String, dynamic>;
       expect(b2bEntry['ctin'], '29BBBBB0000B1Z2');
-      expect(b2bEntry['cfs'], 'Y');
+      expect(b2bEntry.containsKey('cfs'), isFalse);
       final invList = b2bEntry['inv'] as List;
       expect(invList.length, 1);
 
@@ -169,11 +171,14 @@ void main() {
 
       // HSN Section
       expect(data['hsn'], isA<Map<String, dynamic>>());
-      final hsnData = data['hsn']['data'] as List;
+      // Table 12 is split into B2B and B2C lists, one row per HSN + rate.
+      final hsnData = data['hsn']['hsn_b2b'] as List;
       expect(hsnData, isNotEmpty);
       final firstHsn = hsnData.first as Map<String, dynamic>;
       expect(firstHsn['hsn_sc'], '84713010');
       expect(firstHsn['qty'], 2);
+      expect(firstHsn['rt'], isA<num>());
+      expect(firstHsn.containsKey('val'), isFalse);
 
       // Document Issue Section
       expect(data['doc_issue'], isA<Map<String, dynamic>>());
@@ -302,15 +307,13 @@ void main() {
 
       expect(data['gstin'], '29ABCDE1234F1Z5');
       expect(data['ret_period'], '092026');
-      expect(data['sec_sum'], isA<Map<String, dynamic>>());
-
-      final secSum = data['sec_sum'] as Map<String, dynamic>;
-      expect(secSum['3.1'], isA<Map<String, dynamic>>());
-      expect(secSum['3.1']['osup_det'], isNotNull);
-      expect(secSum['4'], isA<Map<String, dynamic>>());
-      expect(secSum['4']['itc_avl'], isA<List>());
-      expect(secSum['4']['itc_net'], isNotNull);
-      expect(secSum['5.1'], isA<Map<String, dynamic>>());
+      // Official GSTR-3B layout.
+      expect(data['sup_details']['osup_det'], isNotNull);
+      expect(data['inter_sup']['unreg_details'], isA<List>());
+      final itcAvl = data['itc_elg']['itc_avl'] as List;
+      expect(itcAvl.map((e) => e['ty']), ['IMPG', 'IMPS', 'ISRC', 'ISD', 'OTH']);
+      expect(data['itc_elg']['itc_net'], isNotNull);
+      expect(data['intr_ltfee'], isA<Map<String, dynamic>>());
     });
 
     test('generateGstr3bExcel creates 3.1, 4 and 6.1 workbook sheets', () async {
@@ -412,7 +415,7 @@ void main() {
       final data = jsonDecode(await GstReportsService.instance.generateGstr3bJson(
           business: testBusiness, period: 'September', from: DateTime(2026, 9, 1), to: DateTime(2026, 9, 30))) as Map;
       expect(data['ret_period'], '092026');
-      expect(data['sec_sum']['3.1']['osup_det']['txval'], 2000.0);
+      expect(data['sup_details']['osup_det']['txval'], 2000.0);
     });
   });
 }

@@ -213,6 +213,22 @@ model Invoice {
   signedQrCode  String?
   ewbNo         String?
   ewbValidUntil String?
+  // e-invoice / e-way bill state (columns already live in production)
+  einvoiceStatus        String?
+  einvoiceCancelledAt   DateTime?
+  einvoiceCancelReason  String?
+  einvoiceCancelRemarks String?
+  ewbStatus             String?
+  ewbDate               String?
+  ewbCancelledAt        DateTime?
+  ewbCancelReason       String?
+  ewbCancelRemarks      String?
+  vehicleNumber         String?
+  ewbDistanceKm         Int?
+  ewbTransportMode      String?
+  transporterName       String?
+  transporterId         String?
+  transDocNo            String?
   isRecurring   Boolean       @default(false)
   createdAt     DateTime      @default(now())
   syncUid          String?   // device-generated global id used by multi-device sync
@@ -680,7 +696,7 @@ model StaffAccount {
   isActive     Boolean  @default(true)
   tokenVersion Int      @default(0)
   createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  updatedAt    DateTime @default(now()) @updatedAt
 
   @@unique([businessId, phone])
   @@index([phone])
@@ -699,4 +715,25 @@ model InvoiceSeries {
 
   @@unique([businessId, deviceId])
   @@unique([businessId, code])
+}
+
+/// Per-phone sync health (pending/failed counts), already live in production.
+model DeviceSyncStatus {
+  id              String    @id @default(uuid())
+  businessId      String
+  deviceId        String
+  deviceName      String?
+  platform        String?
+  appVersion      String?
+  pendingCount    Int       @default(0)
+  failedCount     Int       @default(0)
+  lastError       String?
+  oldestPendingAt DateTime?
+  appState        String    @default("active")
+  lastSyncAt      DateTime?
+  lastSeenAt      DateTime  @default(now())
+  createdAt       DateTime  @default(now())
+
+  @@unique([businessId, deviceId])
+  @@index([businessId, lastSeenAt])
 }

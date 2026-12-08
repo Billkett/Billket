@@ -47,9 +47,18 @@ import '../inventory/restock_price_update_sheet.dart';
 import '../../core/error_reporter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/in_app_notice.dart';
+import '../../core/rate_prompt.dart';
+
+/// Number of alert groups shown on Home's bell (low stock, out of stock,
+/// overdue, near expiry, restock review). The bell on the other tabs shows the
+/// same number.
+final ValueNotifier<int> homeAlertCount = ValueNotifier<int>(0);
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key, this.onSwitchTab, this.onDataChanged});
+
+  /// Opens Home's alerts sheet (set while Home is alive).
+  static VoidCallback? openAlerts;
   final ValueChanged<int>? onSwitchTab;
   final VoidCallback? onDataChanged;
 
@@ -134,6 +143,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
       overdueAmount = overdueSummary.$2;
       nearExpiryCount = nearExpCount;
       pendingRestockCount = pendingRestocks;
+      homeAlertCount.value = (lowCount > 0 ? 1 : 0) +
+          (outCount > 0 ? 1 : 0) +
+          (overdueSummary.$1 > 0 ? 1 : 0) +
+          (nearExpCount > 0 ? 1 : 0) +
+          (pendingRestocks > 0 ? 1 : 0);
       receivables = recSummary;
       payables = paySummary;
     });
@@ -164,6 +178,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         if (mounted) await ReminderNotifications.instance.askToRingOnTime(context);
         // New version on Google Play? (asks once per app run)
         if (mounted) await AppUpdateChecker.checkAndPrompt(context);
+        // After 20 bills, a polite one-time request for a Play Store rating.
+        if (mounted) await RatePrompt.maybeAsk(context);
       } finally {
         _dueCheckRunning = false;
       }
@@ -891,6 +907,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    DashboardScreen.openAlerts = _openNotificationsSheet;
     RestockNotificationService.instance.addListener(_onRestockChanged);
     _load();
   }
@@ -903,6 +920,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   void dispose() {
+    if (DashboardScreen.openAlerts == _openNotificationsSheet) DashboardScreen.openAlerts = null;
     RestockNotificationService.instance.removeListener(_onRestockChanged);
     super.dispose();
   }

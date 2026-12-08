@@ -66,6 +66,44 @@ jobs:
           test/payment-hardening.test.ts test/sync-multidevice.test.ts
           test/security-hardening.test.ts test/staff-login.test.ts
           test/single-device-and-staff-backfill.test.ts
+          test/otp-lock.test.ts test/request-limit.test.ts
+          test/field-crypto.test.ts test/logger-redaction.test.ts
       - name: Tests that need live Razorpay keys / Postgres backups (informational)
         continue-on-error: true
         run: node --import tsx --test --test-concurrency=1 test/admin.test.ts test/subscription.test.ts
+
+  migrations:
+    name: Database migrations – apply on empty Postgres & match schema
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: node scripts/prepare-db.js postgresql
+      - name: Apply every migration (fails the build if one fails)
+        run: npx prisma migrate deploy
+      - name: Schema changes must come with a migration
+        run: |
+          npx prisma migrate diff --from-url "$DATABASE_URL" \
+            --to-schema-datamodel prisma/schema.prisma --exit-code \
+            || { echo "schema.prisma changed without a migration: run 'npx prisma migrate dev --name <change>'"; exit 1; }

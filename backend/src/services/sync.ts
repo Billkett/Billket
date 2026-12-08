@@ -295,7 +295,10 @@ export async function processSyncItem(queueItemId: string): Promise<boolean> {
       return await withBusinessQuotaLock(businessId, materialize);
     }
 
-    return await prisma.$transaction(materialize);
+    // Wait up to 10 s for a free connection instead of the default 2 s, so a
+    // busy moment queues the upload instead of failing it (a failure makes
+    // the phone retry, which adds even more load).
+    return await prisma.$transaction(materialize, { maxWait: 10_000, timeout: 20_000 });
   } catch (error: any) {
     await prisma.syncQueueItem.update({
       where: { id: queueItemId },
@@ -1593,6 +1596,31 @@ function encodeSyncPullCursor(cursor: SyncPullCursor): string {
   return `c1.${Buffer.from(JSON.stringify(cursor)).toString('base64url')}`;
 }
 
+const PULL_TABLES: Array<[string, string]> = [
+  ['customer', 'Customer'], ['supplier', 'Supplier'], ['product', 'Product'], ['invoice', 'Invoice'],
+  ['quotation', 'Quotation'], ['sales_order', 'SalesOrder'], ['purchase_order', 'PurchaseOrder'],
+  ['delivery_challan', 'DeliveryChallan'], ['return', 'Return'], ['payment', 'Payment'],
+  ['expense', 'Expense'], ['bank_account', 'BankAccount'], ['cheque', 'Cheque'],
+];
+
+/** Sources whose table has a row for this business created at/after `since`. */
+async function tablesWithRowsSince(businessId: string, since: Date): Promise<Set<string>> {
+  // Only on PostgreSQL (production). Tests use SQLite: scan every table.
+  if (!String(process.env.DATABASE_URL ?? '').startsWith('postgres')) {
+    return new Set(PULL_TABLES.map(([src]) => src));
+  }
+  try {
+    const sql = PULL_TABLES.map(([src, table]) =>
+      `SELECT '${src}' AS s WHERE EXISTS (SELECT 1 FROM "${table}" WHERE "businessId" = $1 AND "createdAt" >= $2)`,
+    ).join(' UNION ALL ');
+    const rows = await prisma.$queryRawUnsafe<Array<{ s: string }>>(sql, businessId, since);
+    return new Set(rows.map((r) => r.s));
+  } catch {
+    // If the check fails, fall back to scanning every table (old behaviour).
+    return new Set(PULL_TABLES.map(([src]) => src));
+  }
+}
+
 export async function pullSyncChanges(businessId: string, since?: string, requestedLimit = 100) {
   const limit = Math.max(1, Math.min(500, Math.trunc(Number(requestedLimit) || 100)));
   const cursor = decodeSyncPullCursor(since);
@@ -1653,8 +1681,13 @@ export async function pullSyncChanges(businessId: string, since?: string, reques
   ];
 
   const orderBy = [{ createdAt: 'asc' }, { id: 'asc' }];
+
+  // One cheap query first: which tables have any row at or after the cursor?
+  // Usually none, so a normal sync no longer runs 13 table scans (each holding
+  // a database connection). Tables with rows still get the exact query below.
+  const active = await tablesWithRowsSince(businessId, cursor ? sinceDate : new Date(0));
   const [tableRows, logRows] = await Promise.all([
-    Promise.all(tables.map((t) => t.delegate.findMany({
+    Promise.all(tables.map((t) => !active.has(t.source) ? Promise.resolve([]) : t.delegate.findMany({
       where: whereAfter(t.source),
       ...(t.include ? { include: t.include } : {}),
       take: limit + 1,

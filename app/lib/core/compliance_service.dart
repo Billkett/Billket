@@ -682,8 +682,15 @@ class ComplianceService {
     required Invoice invoice,
     Customer? customer,
   }) {
-    final sellerGstin = (business.gstin ?? '29AAAAA0000A1Z5').trim().toUpperCase();
-    final buyerGstin = (customer?.gstin ?? '29AAAAA0000A1Z5').trim().toUpperCase();
+    final sellerGstin = (business.gstin ?? '').trim().toUpperCase();
+    final buyerGstin = (customer?.gstin ?? '').trim().toUpperCase();
+    // Never fill in a made-up GSTIN: the IRP would register a wrong invoice.
+    if (!GstService.isValidGstinFormat(sellerGstin)) {
+      throw Exception('Add your business GSTIN in Business details before creating an e-invoice.');
+    }
+    if (!GstService.isValidGstinFormat(buyerGstin)) {
+      throw Exception('E-invoice needs the customer\'s GSTIN. Add it to the customer first.');
+    }
     final sellerState = GstReportsService.resolveStateCode(gstin: sellerGstin);
     final buyerState = GstReportsService.resolveStateCode(gstin: buyerGstin);
 

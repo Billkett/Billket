@@ -1,0 +1,7 @@
+• Faster Home screen for shops with thousands of bills
+• Safer saving: bills and payments are never lost after a crash
+• Each phone gets its own bill number series
+• Barcode scanning fixes (no double add, UPC/EAN match)
+• Sign-in, PIN and plan stored encrypted
+• Cleaner, less frequent notifications
+• Rate Billket from More > Rate Billket

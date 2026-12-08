@@ -115,10 +115,12 @@ class _PLReportScreenState extends State<PLReportScreen> {
                             _buildRow('COGS', data!['cogs'] ?? 0, isNegative: true),
                             const Divider(),
                             _buildRow('GROSS PROFIT', data!['grossProfit'] ?? 0, isBold: true, color: StitchColors.primary),
+                            if ((data!['otherIncome'] ?? 0) != 0)
+                              _buildRow('Other Income (charges on bills)', data!['otherIncome'] ?? 0),
                             const SizedBox(height: 32),
                             _buildHeader('Operating Expenses'),
                             ...data!.entries
-                                .where((e) => !['grossSales', 'salesReturn', 'netSales', 'cogs', 'grossProfit', 'totalExpenses', 'netProfit'].contains(e.key))
+                                .where((e) => !['grossSales', 'salesReturn', 'netSales', 'cogs', 'grossProfit', 'otherIncome', 'totalExpenses', 'netProfit'].contains(e.key))
                                 .map((e) => _buildRow(e.key, e.value)),
                             const Divider(),
                             _buildRow('Total Expenses', data!['totalExpenses'] ?? 0, isBold: true),

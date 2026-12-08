@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:share_plus/share_plus.dart';
+import 'dart:typed_data';
 
+import 'package:excel/excel.dart' as xl;
+
+import '../../core/error_reporter.dart';
+import '../../core/gst_reports_service.dart';
 import '../../core/models.dart';
+import '../../utils/widgets.dart';
 import '../../core/money.dart';
 import '../../core/session.dart';
 import '../../data/repositories.dart';
@@ -57,7 +62,8 @@ class _HsnSummaryScreenState extends State<HsnSummaryScreen> {
         filteredItems = items;
         loading = false;
       });
-    } catch (_) {
+    } catch (e, st) {
+      ErrorReporter.report(e, stack: st, where: 'HSN summary', message: 'Could not load the HSN summary: $e', show: true);
       if (mounted) setState(() => loading = false);
     }
   }
@@ -75,17 +81,92 @@ class _HsnSummaryScreenState extends State<HsnSummaryScreen> {
     });
   }
 
-  void _exportHsn() {
-    final csv = StringBuffer()
-      ..writeln('HSN Code,Description,UQC,Quantity,Taxable Value,GST Rate,Total Tax,Total Value');
-    for (final i in filteredItems) {
-      final taxable = i.taxableValue / 100.0;
-      final tax = i.totalTax / 100.0;
-      final val = i.totalValue / 100.0;
-      final desc = i.description.replaceAll(',', ' ');
-      csv.writeln('${i.hsn},$desc,${i.uqc},${i.totalQuantity},$taxable,${i.gstRate}%,$tax,$val');
+  /// Table 12 as an Excel file, split B2B / B2C with one row per
+  /// HSN + rate + unit, the way the GST portal asks for it.
+  Future<Uint8List> _buildHsnExcel(int bizId) async {
+    final b2b = await Repository.instance.getHsnSummary(bizId, from: widget.fromDate, to: widget.toDate, recipient: 'b2b');
+    final b2c = await Repository.instance.getHsnSummary(bizId, from: widget.fromDate, to: widget.toDate, recipient: 'b2c');
+    final book = xl.Excel.createExcel();
+    final defaultSheet = book.getDefaultSheet();
+    void sheet(String name, List<HsnTaxSummaryItem> rows) {
+      final sh = book[name];
+      sh.appendRow([
+        for (final h in ['HSN', 'Description', 'UQC', 'Total Quantity', 'Rate (%)', 'Taxable Value', 'Integrated Tax', 'Central Tax', 'State/UT Tax', 'Cess'])
+          h,
+      ]);
+      for (final r in rows) {
+        sh.appendRow([
+          r.hsn.isEmpty ? 'MISSING HSN' : r.hsn,
+          r.description,
+          r.uqc,
+          (r.uqc == 'NA' ? 0 : double.parse(r.totalQuantity.toStringAsFixed(2))),
+          (r.gstRate.toDouble()),
+          (GstReportsService.toRupees(r.taxableValue)),
+          (GstReportsService.toRupees(r.igst)),
+          (GstReportsService.toRupees(r.cgst)),
+          (GstReportsService.toRupees(r.sgst)),
+          (0),
+        ]);
+      }
     }
-    Share.share(csv.toString(), subject: 'HSN Tax Summary Export');
+
+    sheet('HSN B2B', b2b);
+    sheet('HSN B2C', b2c);
+    if (defaultSheet != null && defaultSheet != 'HSN B2B' && defaultSheet != 'HSN B2C') book.delete(defaultSheet);
+    return Uint8List.fromList(book.save()!);
+  }
+
+  Future<void> _exportHsn({required bool share}) async {
+    final bizId = context.read<Session>().businessId;
+    if (bizId == null) return;
+    final from = widget.fromDate, to = widget.toDate;
+    String d(DateTime x) => '${x.year}${x.month.toString().padLeft(2, '0')}${x.day.toString().padLeft(2, '0')}';
+    final filename = 'HSN_Summary_${from != null ? d(from) : 'all'}_${to != null ? d(to) : 'now'}.xlsx';
+    try {
+      final bytes = await _buildHsnExcel(bizId);
+      if (share) {
+        await GstReportsService.shareExportedFile(
+          bytes: bytes,
+          filename: filename,
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          subject: 'HSN Summary (GSTR-1 Table 12)',
+        );
+      } else {
+        final path = await GstReportsService.saveExportedFile(bytes: bytes, filename: filename);
+        if (mounted) showAppMessage(context, 'Saved: $path');
+      }
+    } catch (e, st) {
+      ErrorReporter.report(e, stack: st, where: 'HSN summary export', message: 'Could not create the HSN file: $e', show: true);
+    }
+  }
+
+  void _showExportOptions() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.download_rounded, color: StitchColors.primary),
+            title: const Text('Download Excel file'),
+            subtitle: const Text('Saved to your phone\'s Download folder'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _exportHsn(share: false);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.share_rounded, color: StitchColors.primary),
+            title: const Text('Share Excel file'),
+            subtitle: const Text('Send the file on WhatsApp or email to your CA'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _exportHsn(share: true);
+            },
+          ),
+        ]),
+      ),
+    );
   }
 
   @override
@@ -103,9 +184,9 @@ class _HsnSummaryScreenState extends State<HsnSummaryScreen> {
         title: const Text('HSN Tax Summary', style: TextStyle(fontWeight: FontWeight.w800)),
         actions: [
           IconButton(
-            tooltip: 'Export CSV',
+            tooltip: 'Download HSN summary',
             icon: const Icon(Icons.download_rounded, color: StitchColors.primary),
-            onPressed: _exportHsn,
+            onPressed: _showExportOptions,
           ),
         ],
       ),
@@ -261,12 +342,12 @@ class _HsnSummaryScreenState extends State<HsnSummaryScreen> {
                                           borderRadius: BorderRadius.circular(6),
                                         ),
                                         child: Text(
-                                          'HSN ${item.hsn}',
-                                          style: const TextStyle(
+                                          item.hsn.isEmpty ? 'HSN missing' : 'HSN ${item.hsn}',
+                                          style: TextStyle(
                                             fontFamily: 'monospace',
                                             fontWeight: FontWeight.w800,
                                             fontSize: 12,
-                                            color: StitchColors.primary,
+                                            color: item.hsn.isEmpty ? StitchColors.error : StitchColors.primary,
                                           ),
                                         ),
                                       ),

@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
-import '../../core/models.dart';
+import '../../data/app_database.dart';
 import '../../data/repositories.dart';
 
 class TallyExportFilter {
@@ -32,8 +32,12 @@ class TallyExportSummary {
   final int paymentCount;
   final int ledgerCount;
   final int totalVouchers;
+  /// Transactions file (import second).
   final String xml;
   final File file;
+  /// Ledgers file (import first).
+  final String mastersXml;
+  final File mastersFile;
 
   const TallyExportSummary({
     required this.salesCount,
@@ -44,6 +48,8 @@ class TallyExportSummary {
     required this.totalVouchers,
     required this.xml,
     required this.file,
+    this.mastersXml = '',
+    required this.mastersFile,
   });
 }
 
@@ -86,424 +92,275 @@ class TallyExportService {
   }) async {
     final repo = Repository.instance;
     final business = await repo.getBusiness(businessId);
-    final companyName = business?.name ?? 'BillApp Company';
+    final companyName = business?.name ?? 'Billket Company';
+    final homeState = (business?.state ?? '').trim().toLowerCase();
+    bool inRange(String d) => _isDateInRange(d, filter.startDate, filter.endDate);
 
-    // 1. Fetch parties
-    final customers = await repo.customers(businessId, includeInactive: false);
-    final suppliers = await repo.suppliers(businessId, includeInactive: false);
+    // ---- Ledger names. Tally needs every ledger a voucher uses to exist,
+    // and a name can belong to only one ledger.
+    final ledgers = <String, _Ledger>{};
+    String addLedger(String name, String parent, {String? gstin, String? state, String? dutyHead}) {
+      var n = name.trim().isEmpty ? parent : name.trim();
+      final existing = ledgers[n.toLowerCase()];
+      if (existing != null && existing.parent != parent) {
+        n = '$n ($parent)'; // same name used by a customer and a supplier
+      }
+      ledgers.putIfAbsent(n.toLowerCase(), () => _Ledger(n, parent, gstin: gstin, state: state, dutyHead: dutyHead));
+      return ledgers[n.toLowerCase()]!.name;
+    }
 
-    // 2. Fetch sales invoices
-    final allInvoices = await repo.invoices(businessId);
-    final filteredInvoices = <Invoice>[];
+    const sales = 'Sales Account', purchase = 'Purchase Account', cash = 'Cash', bank = 'Bank Account', roundOff = 'Round Off';
+    for (final (name, parent) in const [
+      (sales, 'Sales Accounts'),
+      (purchase, 'Purchase Accounts'),
+      (roundOff, 'Indirect Expenses'),
+      (cash, 'Cash-in-Hand'),
+      (bank, 'Bank Accounts'),
+    ]) {
+      addLedger(name, parent);
+    }
+    addLedger('CGST', 'Duties & Taxes', dutyHead: 'Central Tax');
+    addLedger('SGST', 'Duties & Taxes', dutyHead: 'State Tax');
+    addLedger('IGST', 'Duties & Taxes', dutyHead: 'Integrated Tax');
+
+    final customers = await repo.customers(businessId, includeInactive: true);
+    final suppliers = await repo.suppliers(businessId, includeInactive: true);
+    final customerLedger = <String, String>{};
+    final supplierLedger = <String, String>{};
+    for (final c in customers) {
+      customerLedger[c.name.trim().toLowerCase()] = addLedger(c.name, 'Sundry Debtors', gstin: c.gstin, state: c.state);
+    }
+    for (final s in suppliers) {
+      supplierLedger[s.name.trim().toLowerCase()] = addLedger(s.name, 'Sundry Creditors', gstin: s.gstin, state: s.state);
+    }
+    String customerName(String? n) => customerLedger[(n ?? '').trim().toLowerCase()] ??
+        addLedger((n ?? '').trim().isEmpty ? 'Cash Customer' : n!, 'Sundry Debtors');
+    String supplierName(String? n) => supplierLedger[(n ?? '').trim().toLowerCase()] ??
+        addLedger((n ?? '').trim().isEmpty ? 'Cash Supplier' : n!, 'Sundry Creditors');
+    String moneyLedger(String? mode) => (mode ?? 'cash').toLowerCase().contains('cash') ? cash : bank;
+
+    // ---- Vouchers (accounting mode: ledger lines only, always balanced).
+    final vouchers = StringBuffer();
+    var salesCount = 0, purchaseCount = 0, receiptCount = 0, paymentCount = 0, noteCount = 0;
+
+    // Debit = ISDEEMEDPOSITIVE Yes with a negative amount; credit = No, positive.
+    void voucher(String type, String date, String number, String party, String narration,
+        List<(String ledger, int paise)> lines, {String? billRef, String billType = 'New Ref'}) {
+      final total = lines.fold<int>(0, (a, l) => a + l.$2);
+      assert(total == 0, 'unbalanced $type $number');
+      vouchers
+        ..writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">')
+        ..writeln('          <VOUCHER VCHTYPE="${xmlEscape(type)}" ACTION="Create" OBJVIEW="Accounting Voucher View">')
+        ..writeln('            <DATE>${formatTallyDate(date)}</DATE>')
+        ..writeln('            <VOUCHERTYPENAME>${xmlEscape(type)}</VOUCHERTYPENAME>')
+        ..writeln('            <VOUCHERNUMBER>${xmlEscape(number)}</VOUCHERNUMBER>')
+        ..writeln('            <REFERENCE>${xmlEscape(number)}</REFERENCE>')
+        ..writeln('            <PARTYLEDGERNAME>${xmlEscape(party)}</PARTYLEDGERNAME>')
+        ..writeln('            <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>')
+        ..writeln('            <NARRATION>${xmlEscape(narration)}</NARRATION>');
+      for (final (ledger, paise) in lines) {
+        if (paise == 0) continue;
+        final debit = paise < 0;
+        vouchers
+          ..writeln('            <ALLLEDGERENTRIES.LIST>')
+          ..writeln('              <LEDGERNAME>${xmlEscape(ledger)}</LEDGERNAME>')
+          ..writeln('              <ISDEEMEDPOSITIVE>${debit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>')
+          ..writeln('              <AMOUNT>${debit ? '-' : ''}${formatRupees(paise)}</AMOUNT>');
+        if (ledger == party && billRef != null && billRef.isNotEmpty) {
+          vouchers
+            ..writeln('              <BILLALLOCATIONS.LIST>')
+            ..writeln('                <NAME>${xmlEscape(billRef)}</NAME>')
+            ..writeln('                <BILLTYPE>$billType</BILLTYPE>')
+            ..writeln('                <AMOUNT>${debit ? '-' : ''}${formatRupees(paise)}</AMOUNT>')
+            ..writeln('              </BILLALLOCATIONS.LIST>');
+        }
+        vouchers.writeln('            </ALLLEDGERENTRIES.LIST>');
+      }
+      vouchers
+        ..writeln('          </VOUCHER>')
+        ..writeln('        </TALLYMESSAGE>');
+    }
+
+    // Puts any rounding difference into Round Off so every voucher balances.
+    List<(String, int)> balanced(List<(String, int)> lines) {
+      final diff = lines.fold<int>(0, (a, l) => a + l.$2);
+      return diff == 0 ? lines : [...lines, (roundOff, -diff)];
+    }
+
+    // Sales invoices (cancelled bills are not sales and are left out).
     if (filter.includeSales) {
-      for (final inv in allInvoices) {
-        if (_isDateInRange(inv.date, filter.startDate, filter.endDate)) {
-          final fullInv = await repo.invoice(businessId, inv.id!);
-          filteredInvoices.add(fullInv ?? inv);
-        }
+      for (final head in await repo.invoices(businessId)) {
+        if (!inRange(head.date) || head.status.trim().toLowerCase() == 'cancelled') continue;
+        final inv = await repo.invoice(businessId, head.id!) ?? head;
+        final party = customerName(inv.customerName);
+        voucher('Sales', inv.date, inv.number, party, 'Tax Invoice ${inv.number}', balanced([
+          (party, -inv.total),
+          (sales, inv.taxable),
+          ('CGST', inv.cgst),
+          ('SGST', inv.sgst),
+          ('IGST', inv.igst),
+        ]), billRef: inv.number);
+        salesCount++;
+      }
+
+      // Credit notes (sales returns).
+      for (final r in await repo.returns(businessId)) {
+        if (r.partyType != 'customer' || !inRange(r.date) || r.status.toLowerCase() == 'cancelled') continue;
+        final party = customerName(r.partyName);
+        final inter = await _isInterReturn(businessId, r.invoiceId);
+        voucher('Credit Note', r.date, r.number, party, 'Sales return ${r.number}${r.reason == null ? '' : ' - ${r.reason}'}', balanced([
+          (party, r.total),
+          (sales, -r.taxable),
+          if (inter) ('IGST', -r.tax) else ...[('CGST', -(r.tax ~/ 2)), ('SGST', -(r.tax - r.tax ~/ 2))],
+        ]), billRef: r.number);
+        noteCount++;
       }
     }
 
-    // 3. Fetch purchases & expenses
+    // Purchases: tax from the purchase lines (input tax credit), split by state.
     final allExpenses = await repo.expenses(businessId);
-    final filteredPurchases = <Expense>[];
-    final filteredExpensePayments = <Expense>[];
-    for (final exp in allExpenses) {
-      if (_isDateInRange(exp.date, filter.startDate, filter.endDate)) {
-        if (exp.category == 'Purchase') {
-          if (filter.includePurchases) filteredPurchases.add(exp);
-        } else {
-          if (filter.includePayments) filteredExpensePayments.add(exp);
-        }
+    if (filter.includePurchases) {
+      for (final p in allExpenses.where((e) => e.category == 'Purchase' && inRange(e.date))) {
+        final party = supplierName(p.vendor);
+        final tax = await _purchaseTax(p.id);
+        final sup = suppliers.where((s) => s.name.trim().toLowerCase() == (p.vendor ?? '').trim().toLowerCase()).firstOrNull;
+        final supState = (sup?.state ?? '').trim().toLowerCase();
+        final inter = supState.isNotEmpty && homeState.isNotEmpty && supState != homeState;
+        final number = 'PUR-${p.id}';
+        voucher('Purchase', p.date, number, party, 'Purchase bill $number${p.description == null ? '' : ' - ${_plain(p.description!)}'}', balanced([
+          (party, p.amount),
+          (purchase, -(p.amount - tax)),
+          if (inter) ('IGST', -tax) else ...[('CGST', -(tax ~/ 2)), ('SGST', -(tax - tax ~/ 2))],
+        ]), billRef: number);
+        purchaseCount++;
       }
     }
 
-    // 4. Fetch payments (Receipts & Payments Out)
-    final allPayments = await repo.payments(businessId);
-    final filteredReceipts = <Payment>[];
-    final filteredPaymentsOut = <Payment>[];
-    for (final pay in allPayments) {
-      if (_isDateInRange(pay.date, filter.startDate, filter.endDate)) {
-        final isIn = pay.type == 'in' || pay.partyType == 'customer';
-        if (isIn) {
-          if (filter.includeReceipts) filteredReceipts.add(pay);
-        } else {
-          if (filter.includePayments) filteredPaymentsOut.add(pay);
-        }
+    // Money in and out.
+    for (final pay in await repo.payments(businessId)) {
+      if (!inRange(pay.date)) continue;
+      final money = moneyLedger(pay.mode);
+      final ref = pay.invoiceNumber;
+      if (pay.partyType == 'customer') {
+        if (!filter.includeReceipts) continue;
+        final party = customerName(pay.partyName);
+        voucher('Receipt', pay.date, pay.reference?.isNotEmpty == true ? pay.reference! : 'RCPT-${pay.id}', party,
+            'Received from ${pay.partyName ?? party}${pay.notes == null ? '' : ' - ${pay.notes}'}',
+            [(money, -pay.amount), (party, pay.amount)],
+            billRef: ref, billType: ref == null || ref.isEmpty ? 'On Account' : 'Agst Ref');
+        receiptCount++;
+      } else {
+        if (!filter.includePayments) continue;
+        final party = supplierName(pay.partyName);
+        voucher('Payment', pay.date, pay.reference?.isNotEmpty == true ? pay.reference! : 'PAY-${pay.id}', party,
+            'Paid to ${pay.partyName ?? party}${pay.notes == null ? '' : ' - ${pay.notes}'}',
+            [(party, -pay.amount), (money, pay.amount)],
+            billRef: ref, billType: ref == null || ref.isEmpty ? 'On Account' : 'Agst Ref');
+        paymentCount++;
       }
     }
 
-    // Build XML Content
-    final buffer = StringBuffer();
-    buffer.writeln('<?xml version="1.0" encoding="UTF-8"?>');
-    buffer.writeln('<ENVELOPE>');
-    buffer.writeln('  <HEADER>');
-    buffer.writeln('    <TALLYREQUEST>Import Data</TALLYREQUEST>');
-    buffer.writeln('  </HEADER>');
-    buffer.writeln('  <BODY>');
-    buffer.writeln('    <IMPORTDATA>');
-    buffer.writeln('      <REQUESTDESC>');
-    buffer.writeln('        <REPORTNAME>All Masters</REPORTNAME>');
-    buffer.writeln('        <STATICVARIABLES>');
-    buffer.writeln('          <SVCURRENTCOMPANY>${xmlEscape(companyName)}</SVCURRENTCOMPANY>');
-    buffer.writeln('        </STATICVARIABLES>');
-    buffer.writeln('      </REQUESTDESC>');
-    buffer.writeln('      <REQUESTDATA>');
+    if (filter.includePayments) {
+      for (final e in allExpenses.where((e) => e.category != 'Purchase' && inRange(e.date))) {
+        final ledger = addLedger(e.category.isEmpty ? 'General Expenses' : e.category, 'Indirect Expenses');
+        voucher('Payment', e.date, 'EXP-${e.id}', ledger, 'Expense: ${_plain(e.description ?? ledger)}',
+            [(ledger, -e.amount), (moneyLedger(e.mode), e.amount)]);
+        paymentCount++;
+      }
+    }
 
-    int ledgerCount = 0;
-
-    // A. Generate Master Ledgers
+    // ---- Masters file.
+    final masters = StringBuffer();
     if (filter.includeMasters) {
-      // Core Accounting Ledgers
-      final standardLedgers = [
-        ('Sales Account', 'Sales Accounts'),
-        ('Purchase Account', 'Purchase Accounts'),
-        ('CGST', 'Duties & Taxes'),
-        ('SGST', 'Duties & Taxes'),
-        ('IGST', 'Duties & Taxes'),
-        ('Round Off', 'Indirect Expenses'),
-        ('Cash', 'Cash-in-Hand'),
-        ('Bank Account', 'Bank Accounts'),
-      ];
-
-      for (final (name, parent) in standardLedgers) {
-        buffer.writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">');
-        buffer.writeln('          <LEDGER NAME="${xmlEscape(name)}" ACTION="Create">');
-        buffer.writeln('            <NAME>${xmlEscape(name)}</NAME>');
-        buffer.writeln('            <PARENT>${xmlEscape(parent)}</PARENT>');
-        buffer.writeln('            <ISBILLWISEON>No</ISBILLWISEON>');
-        buffer.writeln('            <AFFECTSSTOCK>No</AFFECTSSTOCK>');
-        buffer.writeln('          </LEDGER>');
-        buffer.writeln('        </TALLYMESSAGE>');
-        ledgerCount++;
-      }
-
-      // Customer Ledgers (Sundry Debtors)
-      for (final cust in customers) {
-        buffer.writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">');
-        buffer.writeln('          <LEDGER NAME="${xmlEscape(cust.name)}" ACTION="Create">');
-        buffer.writeln('            <NAME>${xmlEscape(cust.name)}</NAME>');
-        buffer.writeln('            <PARENT>Sundry Debtors</PARENT>');
-        buffer.writeln('            <ISBILLWISEON>Yes</ISBILLWISEON>');
-        buffer.writeln('            <AFFECTSSTOCK>No</AFFECTSSTOCK>');
-        buffer.writeln('            <COUNTRYNAME>India</COUNTRYNAME>');
-        if (cust.state != null && cust.state!.isNotEmpty) {
-          buffer.writeln('            <LEDSTATENAME>${xmlEscape(cust.state!)}</LEDSTATENAME>');
+      for (final l in ledgers.values) {
+        masters
+          ..writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">')
+          ..writeln('          <LEDGER NAME="${xmlEscape(l.name)}" ACTION="Create">')
+          ..writeln('            <NAME.LIST><NAME>${xmlEscape(l.name)}</NAME></NAME.LIST>')
+          ..writeln('            <PARENT>${xmlEscape(l.parent)}</PARENT>')
+          ..writeln('            <ISBILLWISEON>${l.parent.startsWith('Sundry') ? 'Yes' : 'No'}</ISBILLWISEON>');
+        if (l.dutyHead != null) {
+          masters
+            ..writeln('            <TAXTYPE>GST</TAXTYPE>')
+            ..writeln('            <GSTDUTYHEAD>${l.dutyHead}</GSTDUTYHEAD>');
         }
-        if (cust.gstin != null && cust.gstin!.isNotEmpty) {
-          buffer.writeln('            <PARTYGSTIN>${xmlEscape(cust.gstin!)}</PARTYGSTIN>');
+        if (l.parent.startsWith('Sundry')) {
+          final gstin = (l.gstin ?? '').trim().toUpperCase();
+          masters.writeln('            <COUNTRYNAME>India</COUNTRYNAME>');
+          if ((l.state ?? '').trim().isNotEmpty) masters.writeln('            <LEDSTATENAME>${xmlEscape(l.state!.trim())}</LEDSTATENAME>');
+          masters.writeln('            <GSTREGISTRATIONTYPE>${gstin.length == 15 ? 'Regular' : 'Unregistered/Consumer'}</GSTREGISTRATIONTYPE>');
+          if (gstin.length == 15) masters.writeln('            <PARTYGSTIN>${xmlEscape(gstin)}</PARTYGSTIN>');
         }
-        buffer.writeln('          </LEDGER>');
-        buffer.writeln('        </TALLYMESSAGE>');
-        ledgerCount++;
-      }
-
-      // Supplier Ledgers (Sundry Creditors)
-      for (final sup in suppliers) {
-        buffer.writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">');
-        buffer.writeln('          <LEDGER NAME="${xmlEscape(sup.name)}" ACTION="Create">');
-        buffer.writeln('            <NAME>${xmlEscape(sup.name)}</NAME>');
-        buffer.writeln('            <PARENT>Sundry Creditors</PARENT>');
-        buffer.writeln('            <ISBILLWISEON>Yes</ISBILLWISEON>');
-        buffer.writeln('            <AFFECTSSTOCK>No</AFFECTSSTOCK>');
-        buffer.writeln('            <COUNTRYNAME>India</COUNTRYNAME>');
-        if (sup.state != null && sup.state!.isNotEmpty) {
-          buffer.writeln('            <LEDSTATENAME>${xmlEscape(sup.state!)}</LEDSTATENAME>');
-        }
-        if (sup.gstin != null && sup.gstin!.isNotEmpty) {
-          buffer.writeln('            <PARTYGSTIN>${xmlEscape(sup.gstin!)}</PARTYGSTIN>');
-        }
-        buffer.writeln('          </LEDGER>');
-        buffer.writeln('        </TALLYMESSAGE>');
-        ledgerCount++;
+        masters
+          ..writeln('          </LEDGER>')
+          ..writeln('        </TALLYMESSAGE>');
       }
     }
 
-    // B. Generate Sales Vouchers
-    for (final inv in filteredInvoices) {
-      final tDate = formatTallyDate(inv.date);
-      final partyName = (inv.customerName != null && inv.customerName!.isNotEmpty)
-          ? inv.customerName!
-          : 'Cash Customer';
-      final invNumber = inv.number;
-      final totalPaise = inv.total;
-      final taxablePaise = inv.taxable;
-      final cgstPaise = inv.cgst;
-      final sgstPaise = inv.sgst;
-      final igstPaise = inv.igst;
-      final roundOffPaise = inv.roundOff;
+    String envelope(String report, String body) => '''<?xml version="1.0" encoding="UTF-8"?>
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>$report</REPORTNAME>
+        <STATICVARIABLES>
+          <SVCURRENTCOMPANY>${xmlEscape(companyName)}</SVCURRENTCOMPANY>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+$body      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>
+''';
 
-      buffer.writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">');
-      buffer.writeln('          <VOUCHER VCHTYPE="Sales" ACTION="Create" OBJVIEW="Invoice Voucher View">');
-      buffer.writeln('            <DATE>$tDate</DATE>');
-      buffer.writeln('            <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>');
-      buffer.writeln('            <VOUCHERNUMBER>${xmlEscape(invNumber)}</VOUCHERNUMBER>');
-      buffer.writeln('            <REFERENCE>${xmlEscape(invNumber)}</REFERENCE>');
-      buffer.writeln('            <PARTYLEDGERNAME>${xmlEscape(partyName)}</PARTYLEDGERNAME>');
-      buffer.writeln('            <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>');
-      buffer.writeln('            <ISINVOICE>Yes</ISINVOICE>');
-      buffer.writeln('            <NARRATION>Tax Invoice ${xmlEscape(invNumber)}</NARRATION>');
+    final mastersXml = envelope('All Masters', masters.toString());
+    final vouchersXml = envelope('Vouchers', vouchers.toString());
 
-      // Party Ledger Entry (Debit in Tally is deemed positive, negative amount)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>${xmlEscape(partyName)}</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>-${formatRupees(totalPaise)}</AMOUNT>');
-      buffer.writeln('              <BILLALLOCATIONS.LIST>');
-      buffer.writeln('                <NAME>${xmlEscape(invNumber)}</NAME>');
-      buffer.writeln('                <BILLTYPE>New Ref</BILLTYPE>');
-      buffer.writeln('                <AMOUNT>-${formatRupees(totalPaise)}</AMOUNT>');
-      buffer.writeln('              </BILLALLOCATIONS.LIST>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      // Sales Ledger Entry (Credit)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>Sales Account</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>${formatRupees(taxablePaise)}</AMOUNT>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      // CGST Entry
-      if (cgstPaise > 0) {
-        buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-        buffer.writeln('              <LEDGERNAME>CGST</LEDGERNAME>');
-        buffer.writeln('              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>');
-        buffer.writeln('              <AMOUNT>${formatRupees(cgstPaise)}</AMOUNT>');
-        buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-      }
-
-      // SGST Entry
-      if (sgstPaise > 0) {
-        buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-        buffer.writeln('              <LEDGERNAME>SGST</LEDGERNAME>');
-        buffer.writeln('              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>');
-        buffer.writeln('              <AMOUNT>${formatRupees(sgstPaise)}</AMOUNT>');
-        buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-      }
-
-      // IGST Entry
-      if (igstPaise > 0) {
-        buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-        buffer.writeln('              <LEDGERNAME>IGST</LEDGERNAME>');
-        buffer.writeln('              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>');
-        buffer.writeln('              <AMOUNT>${formatRupees(igstPaise)}</AMOUNT>');
-        buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-      }
-
-      // Round Off Entry
-      if (roundOffPaise != 0) {
-        final isDebit = roundOffPaise < 0;
-        buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-        buffer.writeln('              <LEDGERNAME>Round Off</LEDGERNAME>');
-        buffer.writeln('              <ISDEEMEDPOSITIVE>${isDebit ? "Yes" : "No"}</ISDEEMEDPOSITIVE>');
-        buffer.writeln('              <AMOUNT>${isDebit ? "-" : ""}${formatRupees(roundOffPaise.abs())}</AMOUNT>');
-        buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-      }
-
-      // Inventory Item Entries
-      for (final line in inv.lines) {
-        final itemName = line.name.isNotEmpty ? line.name : 'Item';
-        final qty = line.quantity > 0 ? line.quantity : 1.0;
-        final unit = line.unit != null && line.unit!.isNotEmpty ? line.unit! : 'pcs';
-        final lineAmt = (line.price * qty).round();
-
-        buffer.writeln('            <ALLINVENTORYENTRIES.LIST>');
-        buffer.writeln('              <STOCKITEMNAME>${xmlEscape(itemName)}</STOCKITEMNAME>');
-        buffer.writeln('              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>');
-        buffer.writeln('              <RATE>${formatRupees(line.price)}/$unit</RATE>');
-        buffer.writeln('              <ACTUALQTY>$qty $unit</ACTUALQTY>');
-        buffer.writeln('              <BILLEDQTY>$qty $unit</BILLEDQTY>');
-        buffer.writeln('              <AMOUNT>${formatRupees(lineAmt)}</AMOUNT>');
-        buffer.writeln('            </ALLINVENTORYENTRIES.LIST>');
-      }
-
-      buffer.writeln('          </VOUCHER>');
-      buffer.writeln('        </TALLYMESSAGE>');
-    }
-
-    // C. Generate Purchase Vouchers
-    for (final pur in filteredPurchases) {
-      final tDate = formatTallyDate(pur.date);
-      final supplierName = (pur.vendor != null && pur.vendor!.isNotEmpty)
-          ? pur.vendor!
-          : 'Supplier';
-      final purNumber = 'PUR-${pur.id}';
-      final amountPaise = pur.amount;
-
-      buffer.writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">');
-      buffer.writeln('          <VOUCHER VCHTYPE="Purchase" ACTION="Create">');
-      buffer.writeln('            <DATE>$tDate</DATE>');
-      buffer.writeln('            <VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>');
-      buffer.writeln('            <VOUCHERNUMBER>${xmlEscape(purNumber)}</VOUCHERNUMBER>');
-      buffer.writeln('            <REFERENCE>${xmlEscape(purNumber)}</REFERENCE>');
-      buffer.writeln('            <PARTYLEDGERNAME>${xmlEscape(supplierName)}</PARTYLEDGERNAME>');
-      buffer.writeln('            <NARRATION>Purchase Bill ${xmlEscape(purNumber)} - ${xmlEscape(pur.description ?? '')}</NARRATION>');
-
-      // Supplier Credited (Positive in Tally)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>${xmlEscape(supplierName)}</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>${formatRupees(amountPaise)}</AMOUNT>');
-      buffer.writeln('              <BILLALLOCATIONS.LIST>');
-      buffer.writeln('                <NAME>${xmlEscape(purNumber)}</NAME>');
-      buffer.writeln('                <BILLTYPE>New Ref</BILLTYPE>');
-      buffer.writeln('                <AMOUNT>${formatRupees(amountPaise)}</AMOUNT>');
-      buffer.writeln('              </BILLALLOCATIONS.LIST>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      // Purchase Account Debited (Negative in Tally)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>Purchase Account</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>-${formatRupees(amountPaise)}</AMOUNT>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      buffer.writeln('          </VOUCHER>');
-      buffer.writeln('        </TALLYMESSAGE>');
-    }
-
-    // D. Generate Receipt Vouchers (Payment In)
-    for (final rcpt in filteredReceipts) {
-      final tDate = formatTallyDate(rcpt.date);
-      final partyName = (rcpt.partyName != null && rcpt.partyName!.isNotEmpty)
-          ? rcpt.partyName!
-          : 'Customer';
-      final rcptNumber = (rcpt.reference != null && rcpt.reference!.isNotEmpty)
-          ? rcpt.reference!
-          : 'RCPT-${rcpt.id}';
-      final cashBankLedger = rcpt.mode == 'Bank' ? 'Bank Account' : 'Cash';
-      final amountPaise = rcpt.amount;
-
-      buffer.writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">');
-      buffer.writeln('          <VOUCHER VCHTYPE="Receipt" ACTION="Create">');
-      buffer.writeln('            <DATE>$tDate</DATE>');
-      buffer.writeln('            <VOUCHERTYPENAME>Receipt</VOUCHERTYPENAME>');
-      buffer.writeln('            <VOUCHERNUMBER>${xmlEscape(rcptNumber)}</VOUCHERNUMBER>');
-      buffer.writeln('            <PARTYLEDGERNAME>${xmlEscape(partyName)}</PARTYLEDGERNAME>');
-      buffer.writeln('            <NARRATION>Payment received from ${xmlEscape(partyName)} - ${xmlEscape(rcpt.notes ?? '')}</NARRATION>');
-
-      // Cash/Bank Debited (Negative in Tally)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>${xmlEscape(cashBankLedger)}</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>-${formatRupees(amountPaise)}</AMOUNT>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      // Customer Credited (Positive in Tally)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>${xmlEscape(partyName)}</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>${formatRupees(amountPaise)}</AMOUNT>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      buffer.writeln('          </VOUCHER>');
-      buffer.writeln('        </TALLYMESSAGE>');
-    }
-
-    // E. Generate Payment Vouchers (Payment Out)
-    for (final pay in filteredPaymentsOut) {
-      final tDate = formatTallyDate(pay.date);
-      final partyName = (pay.partyName != null && pay.partyName!.isNotEmpty)
-          ? pay.partyName!
-          : 'Supplier';
-      final payNumber = (pay.reference != null && pay.reference!.isNotEmpty)
-          ? pay.reference!
-          : 'PAY-${pay.id}';
-      final cashBankLedger = pay.mode == 'Bank' ? 'Bank Account' : 'Cash';
-      final amountPaise = pay.amount;
-
-      buffer.writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">');
-      buffer.writeln('          <VOUCHER VCHTYPE="Payment" ACTION="Create">');
-      buffer.writeln('            <DATE>$tDate</DATE>');
-      buffer.writeln('            <VOUCHERTYPENAME>Payment</VOUCHERTYPENAME>');
-      buffer.writeln('            <VOUCHERNUMBER>${xmlEscape(payNumber)}</VOUCHERNUMBER>');
-      buffer.writeln('            <PARTYLEDGERNAME>${xmlEscape(partyName)}</PARTYLEDGERNAME>');
-      buffer.writeln('            <NARRATION>Payment made to ${xmlEscape(partyName)} - ${xmlEscape(pay.notes ?? '')}</NARRATION>');
-
-      // Supplier / Expense Debited (Negative in Tally)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>${xmlEscape(partyName)}</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>-${formatRupees(amountPaise)}</AMOUNT>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      // Cash/Bank Credited (Positive in Tally)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>${xmlEscape(cashBankLedger)}</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>${formatRupees(amountPaise)}</AMOUNT>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      buffer.writeln('          </VOUCHER>');
-      buffer.writeln('        </TALLYMESSAGE>');
-    }
-
-    // F. Generate Expense Vouchers (Operating Expenses)
-    for (final exp in filteredExpensePayments) {
-      final tDate = formatTallyDate(exp.date);
-      final expenseLedger = exp.category.isNotEmpty ? exp.category : 'General Expenses';
-      final expNumber = 'EXP-${exp.id}';
-      final cashBankLedger = exp.mode == 'Bank' ? 'Bank Account' : 'Cash';
-      final amountPaise = exp.amount;
-
-      buffer.writeln('        <TALLYMESSAGE xmlns:UDF="TallyUDF">');
-      buffer.writeln('          <VOUCHER VCHTYPE="Payment" ACTION="Create">');
-      buffer.writeln('            <DATE>$tDate</DATE>');
-      buffer.writeln('            <VOUCHERTYPENAME>Payment</VOUCHERTYPENAME>');
-      buffer.writeln('            <VOUCHERNUMBER>${xmlEscape(expNumber)}</VOUCHERNUMBER>');
-      buffer.writeln('            <PARTYLEDGERNAME>${xmlEscape(expenseLedger)}</PARTYLEDGERNAME>');
-      buffer.writeln('            <NARRATION>Expense: ${xmlEscape(exp.description ?? expenseLedger)}</NARRATION>');
-
-      // Expense Account Debited (Negative in Tally)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>${xmlEscape(expenseLedger)}</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>-${formatRupees(amountPaise)}</AMOUNT>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      // Cash/Bank Credited (Positive in Tally)
-      buffer.writeln('            <ALLLEDGERENTRIES.LIST>');
-      buffer.writeln('              <LEDGERNAME>${xmlEscape(cashBankLedger)}</LEDGERNAME>');
-      buffer.writeln('              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>');
-      buffer.writeln('              <AMOUNT>${formatRupees(amountPaise)}</AMOUNT>');
-      buffer.writeln('            </ALLLEDGERENTRIES.LIST>');
-
-      buffer.writeln('          </VOUCHER>');
-      buffer.writeln('        </TALLYMESSAGE>');
-    }
-
-    // Close XML Envelope
-    buffer.writeln('      </REQUESTDATA>');
-    buffer.writeln('    </IMPORTDATA>');
-    buffer.writeln('  </BODY>');
-    buffer.writeln('</ENVELOPE>');
-
-    final xmlString = buffer.toString();
-
-    // Save to temp directory for sharing / export
-    final tempDir = outputDir ?? await getTemporaryDirectory();
-    final sanitizeBizName = companyName.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final nowStamp = DateTime.now().toIso8601String().substring(0, 10);
-    final file = File('${tempDir.path}/tally_${sanitizeBizName}_$nowStamp.xml');
-    await file.writeAsString(xmlString, flush: true);
-
-    final totalVouchers = filteredInvoices.length +
-        filteredPurchases.length +
-        filteredReceipts.length +
-        filteredPaymentsOut.length +
-        filteredExpensePayments.length;
+    final dir = outputDir ?? await getTemporaryDirectory();
+    final safeName = companyName.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final stamp = DateTime.now().toIso8601String().substring(0, 10);
+    final mastersFile = File('${dir.path}/tally_${safeName}_${stamp}_1_masters.xml');
+    final file = File('${dir.path}/tally_${safeName}_${stamp}_2_transactions.xml');
+    await mastersFile.writeAsString(mastersXml, flush: true);
+    await file.writeAsString(vouchersXml, flush: true);
 
     return TallyExportSummary(
-      salesCount: filteredInvoices.length,
-      purchaseCount: filteredPurchases.length,
-      receiptCount: filteredReceipts.length,
-      paymentCount: filteredPaymentsOut.length + filteredExpensePayments.length,
-      ledgerCount: ledgerCount,
-      totalVouchers: totalVouchers,
-      xml: xmlString,
+      salesCount: salesCount + noteCount,
+      purchaseCount: purchaseCount,
+      receiptCount: receiptCount,
+      paymentCount: paymentCount,
+      ledgerCount: filter.includeMasters ? ledgers.length : 0,
+      totalVouchers: salesCount + noteCount + purchaseCount + receiptCount + paymentCount,
+      xml: vouchersXml,
+      mastersXml: mastersXml,
       file: file,
+      mastersFile: mastersFile,
     );
   }
+
+  /// Total GST on a purchase bill, from its lines.
+  static Future<int> _purchaseTax(int? purchaseId) async {
+    if (purchaseId == null) return 0;
+    final db = await AppDatabase.instance.database;
+    final r = await db.rawQuery('SELECT COALESCE(SUM(tax), 0) AS t FROM purchase_items WHERE purchase_id = ?', [purchaseId]);
+    return (r.first['t'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Whether a credit note's original bill was inter-state (IGST).
+  static Future<bool> _isInterReturn(int businessId, int? invoiceId) async {
+    if (invoiceId == null) return false;
+    final db = await AppDatabase.instance.database;
+    final r = await db.query('invoices', columns: ['igst', 'gst_type'], where: 'business_id = ? AND id = ?', whereArgs: [businessId, invoiceId], limit: 1);
+    if (r.isEmpty) return false;
+    return ((r.first['igst'] as num?)?.toInt() ?? 0) > 0 || r.first['gst_type'] == 'inter';
+  }
+
+  /// Purchase descriptions can carry hidden item data; keep the readable part.
+  static String _plain(String s) => s.replaceAll(RegExp(r'<!--.*?-->', dotAll: true), '').trim();
 
   static bool _isDateInRange(String dateStr, DateTime? start, DateTime? end) {
     if (start == null && end == null) return true;
@@ -522,4 +379,13 @@ class TallyExportService {
       return true;
     }
   }
+}
+
+class _Ledger {
+  _Ledger(this.name, this.parent, {this.gstin, this.state, this.dutyHead});
+  final String name;
+  final String parent;
+  final String? gstin;
+  final String? state;
+  final String? dutyHead;
 }

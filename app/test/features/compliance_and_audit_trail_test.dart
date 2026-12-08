@@ -367,7 +367,7 @@ void main() {
 
       final docDet = jsonObj['doc_issue']['doc_det'][0]['docs'][0];
       expect(docDet['totnum'], 2); // 1 active + 1 cancelled = 2
-      expect(docDet['canc'], 1); // 1 cancelled
+      expect(docDet['cancel'], 1); // 1 cancelled
       expect(docDet['net_issue'], 1); // 2 - 1 = 1
 
       // 7. Test GSTR-1 CSV output

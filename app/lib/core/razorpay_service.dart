@@ -185,7 +185,12 @@ class RazorpayService {
           await _removePending(p['paymentId'].toString());
           return _ConfirmOutcome.activated;
         }
-        if (res.statusCode >= 500 || res.statusCode == 401 || res.statusCode == 408 || res.statusCode == 429) {
+        if (res.statusCode == 429) {
+          // Slow down as the server asks before the next try.
+          await Future<void>.delayed(Duration(seconds: ApiClient.retryAfterSeconds(res).clamp(1, 60)));
+          continue;
+        }
+        if (res.statusCode >= 500 || res.statusCode == 401 || res.statusCode == 408) {
           continue; // temporary: try again
         }
         try {

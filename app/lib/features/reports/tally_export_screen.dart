@@ -127,7 +127,7 @@ class _TallyExportScreenState extends State<TallyExportScreen> {
 
       if (autoShare) {
         await Share.shareXFiles(
-          [XFile(summary.file.path)],
+          [XFile(summary.mastersFile.path), XFile(summary.file.path)],
           subject: 'Tally Prime XML Export',
           text: 'Tally Prime XML Export (${summary.totalVouchers} vouchers, ${summary.ledgerCount} ledgers)',
         );
@@ -531,7 +531,7 @@ class _TallyExportScreenState extends State<TallyExportScreen> {
             width: double.infinity,
             child: OutlinedButton.icon(
               onPressed: () => Share.shareXFiles(
-                [XFile(s.file.path)],
+                [XFile(s.mastersFile.path), XFile(s.file.path)],
                 subject: 'Tally Prime XML File',
               ),
               icon: const Icon(Icons.send_rounded, size: 16),
@@ -596,11 +596,11 @@ class _TallyExportScreenState extends State<TallyExportScreen> {
             ],
           ),
           SizedBox(height: 10),
-          _StepText(number: '1', text: 'Transfer the generated XML file to your PC / Laptop.'),
-          _StepText(number: '2', text: 'Open TallyPrime and select your company.'),
-          _StepText(number: '3', text: 'Go to Top Menu → Import → Transactions (or Masters).'),
-          _StepText(number: '4', text: 'Select File format "XML" and choose the exported file.'),
-          _StepText(number: '5', text: 'Press Enter to import. All vouchers and ledgers populate instantly!'),
+          _StepText(number: '1', text: 'Copy both XML files (…_1_masters and …_2_transactions) to your PC / laptop.'),
+          _StepText(number: '2', text: 'Open TallyPrime and select your company. Enable GST in F11 if not done.'),
+          _StepText(number: '3', text: 'Import → Masters → choose the _1_masters.xml file (creates customers, suppliers, tax ledgers).'),
+          _StepText(number: '4', text: 'Import → Transactions → choose the _2_transactions.xml file (sales, credit notes, purchases, receipts, payments).'),
+          _StepText(number: '5', text: 'Cancelled bills are not exported. Check Day Book in Tally to confirm.'),
         ],
       ),
     );

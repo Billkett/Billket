@@ -80,9 +80,9 @@ class _StockSummaryReportScreenState extends State<StockSummaryReportScreen> {
 
       if (searchQuery.isNotEmpty) {
         final q = searchQuery.toLowerCase();
-        final matchName = p.name.toLowerCase().contains(q);
-        final matchSku = p.sku?.toLowerCase().contains(q) ?? false;
-        if (!matchName && !matchSku) return false;
+        // Name, SKU, HSN/SAC code or barcode.
+        final hits = [p.name, p.sku, p.hsn, p.barcode].any((f) => (f ?? '').toLowerCase().contains(q));
+        if (!hits) return false;
       }
       return true;
     }).toList();
@@ -250,7 +250,7 @@ class _StockSummaryReportScreenState extends State<StockSummaryReportScreen> {
               ),
               child: TextField(
                 decoration: const InputDecoration(
-                  hintText: 'Search product or SKU...',
+                  hintText: 'Search name, SKU, HSN or barcode',
                   hintStyle: TextStyle(fontSize: 13, color: StitchColors.textSecondary),
                   border: InputBorder.none,
                   icon: Icon(Icons.search_rounded, size: 20, color: StitchColors.textSecondary),
@@ -509,23 +509,23 @@ class _StockSummaryReportScreenState extends State<StockSummaryReportScreen> {
     final valLabel = isCost ? 'Stock Value (Cost)' : 'Stock Value (Sale)';
 
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: StitchColors.outline.withValues(alpha: 0.7)),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: badgeColor.withValues(alpha: 0.35), width: 1.2),
       ),
       child: Column(
         children: [
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(8),
+                padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                   color: const Color(0xFFF1F5F9),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Icon(Icons.inventory_2_outlined, size: 20, color: StitchColors.primary),
+                child: Icon(Icons.inventory_2_outlined, size: 24, color: badgeColor),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -537,25 +537,30 @@ class _StockSummaryReportScreenState extends State<StockSummaryReportScreen> {
                         Expanded(
                           child: Text(
                             p.name,
-                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: StitchColors.textPrimary),
-                            maxLines: 1,
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: StitchColors.textPrimary),
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(color: badgeBg, borderRadius: BorderRadius.circular(4)),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(color: badgeBg, borderRadius: BorderRadius.circular(6)),
                           child: Text(
                             badgeText,
-                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: badgeColor),
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: badgeColor),
                           ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 2),
+                    const SizedBox(height: 2),
                     Text(
-                      '${p.category ?? "General"} • SKU: ${p.sku ?? "N/A"}',
-                      style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary),
+                      [
+                        p.category ?? 'General',
+                        if ((p.sku ?? '').isNotEmpty) 'SKU ${p.sku}',
+                        if ((p.hsn ?? '').isNotEmpty) 'HSN ${p.hsn}',
+                      ].join('  •  '),
+                      style: const TextStyle(fontSize: 13, color: StitchColors.textSecondary),
                     ),
                   ],
                 ),
@@ -564,7 +569,7 @@ class _StockSummaryReportScreenState extends State<StockSummaryReportScreen> {
           ),
           const SizedBox(height: 10),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: const Color(0xFFF8FAFC),
               borderRadius: BorderRadius.circular(8),
@@ -575,25 +580,25 @@ class _StockSummaryReportScreenState extends State<StockSummaryReportScreen> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Available Stock', style: TextStyle(fontSize: 10, color: StitchColors.textSecondary)),
+                    const Text('In stock', style: TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
                     const SizedBox(height: 1),
                     Text(
                       '${p.stock} ${p.unit}',
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: isOut ? const Color(0xFFDC2626) : StitchColors.textPrimary),
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: isOut ? const Color(0xFFDC2626) : (isLow ? const Color(0xFFD97706) : StitchColors.textPrimary)),
                     ),
                   ],
                 ),
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    const Text('Buy / Sell Rate', style: TextStyle(fontSize: 10, color: StitchColors.textSecondary)),
+                    const Text('Buy / Sell rate', style: TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
                     const SizedBox(height: 1),
                     RichText(
                       text: TextSpan(
-                        style: const TextStyle(fontSize: 12, color: StitchColors.textPrimary),
+                        style: const TextStyle(fontSize: 14, color: StitchColors.textPrimary),
                         children: [
                           TextSpan(
-                            text: 'Rs ${formatPaise(p.purchasePrice)}',
+                            text: formatPaise(p.purchasePrice),
                             style: TextStyle(
                               fontWeight: isCost ? FontWeight.w800 : FontWeight.w500,
                               color: isCost ? StitchColors.primary : StitchColors.textSecondary,
@@ -615,11 +620,11 @@ class _StockSummaryReportScreenState extends State<StockSummaryReportScreen> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text(valLabel, style: const TextStyle(fontSize: 10, color: StitchColors.textSecondary)),
+                    Text(valLabel, style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
                     const SizedBox(height: 1),
                     Text(
                       formatPaise(stockVal),
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: Color(0xFF1E3A8A)),
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: Color(0xFF1E3A8A)),
                     ),
                   ],
                 ),

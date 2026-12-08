@@ -30,11 +30,9 @@ import '../returns/note_builder_screen.dart';
 import '../auth/login_screen.dart';
 import '../../l10n/app_localizations.dart';
 import '../../theme/stitch_theme.dart';
-import '../../core/restock_notification_service.dart';
 import '../../core/subscription_service.dart';
 import '../subscription/free_tier_paywall_dialog.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
-import '../inventory/restock_price_update_sheet.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
@@ -363,71 +361,38 @@ class _AppShellState extends State<AppShell> {
                     icon: const Icon(Icons.lock_outline_rounded),
                     onPressed: () => session.lock(),
                   ),
-                ListenableBuilder(
-                  listenable: RestockNotificationService.instance,
-                  builder: (context, _) {
-                    final bizId = session.businessId;
-                    return FutureBuilder<int>(
-                      future: bizId != null
-                          ? RestockNotificationService.instance.getPendingCount(bizId)
-                          : Future.value(0),
-                      builder: (context, snapshot) {
-                        final pending = snapshot.data ?? 0;
-                        return Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            IconButton(
-                              tooltip: pending > 0
-                                  ? '$pending restocked items need price/expiry review'
-                                  : 'Notifications',
-                              onPressed: () async {
-                                if (bizId != null && pending > 0) {
-                                  await RestockPriceUpdateSheet.showPending(
-                                      context,
-                                      businessId: bizId);
-                                } else {
-                                  showAppMessage(context, 'No new alerts');
-                                }
-                              },
-                              icon: Icon(
-                                pending > 0
-                                    ? Icons.notifications_active_rounded
-                                    : Icons.notifications_none_rounded,
-                                color: pending > 0 ? StitchColors.primary : null,
-                              ),
-                            ),
-                            if (pending > 0)
-                              Positioned(
-                                top: 6,
-                                right: 6,
-                                child: Container(
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: const BoxDecoration(
-                                    color: StitchColors.primary,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  constraints: const BoxConstraints(
-                                    minWidth: 16,
-                                    minHeight: 16,
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      '$pending',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.bold,
-                                        height: 1,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        );
-                      },
-                    );
-                  },
+                // Same alerts as Home's bell; tapping opens Home's alert list.
+                ValueListenableBuilder<int>(
+                  valueListenable: homeAlertCount,
+                  builder: (context, count, _) => Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      IconButton(
+                        tooltip: 'Alerts & Notifications',
+                        icon: Icon(
+                          count > 0 ? Icons.notifications_active_rounded : Icons.notifications_none_rounded,
+                          color: count > 0 ? StitchColors.primary : null,
+                        ),
+                        onPressed: () {
+                          setState(() => _index = 0);
+                          WidgetsBinding.instance.addPostFrameCallback((_) => DashboardScreen.openAlerts?.call());
+                        },
+                      ),
+                      if (count > 0)
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: Container(
+                            width: 16,
+                            height: 16,
+                            alignment: Alignment.center,
+                            decoration: const BoxDecoration(color: StitchColors.error, shape: BoxShape.circle),
+                            child: Text('$count',
+                                style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w800, height: 1)),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
                 const SizedBox(width: 4),
                 Padding(

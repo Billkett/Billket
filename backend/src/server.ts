@@ -39,6 +39,9 @@ import {
   registerLimiter,
   userLoginLimiter,
 } from './lib/rate_limiter.js';
+import { ipRequestLimiter, userRequestLimiter, isAllowedOrigin } from './lib/request_limiter.js';
+import { loggerOptions } from './lib/logger.js';
+import { encryptField, decryptField, isEncrypted, loadFieldKey, fieldKeyStatus, stripSecretFields, FieldKeyUnavailableError } from './lib/field_crypto.js';
 
 function tooManyRequests(reply: any, seconds?: number) {
   const wait = seconds ?? 900;
@@ -75,13 +78,90 @@ import { TwoFactorService } from './services/twoFactorService.js';
 import { seedPlayStoreTestAccount } from './services/playstore_seed.js';
 
 export const app = Fastify({
-  logger: config.nodeEnv !== 'production',
+  // Structured JSON logs with secrets hidden (see lib/logger.ts).
+  logger: loggerOptions(config.nodeEnv),
   trustProxy: true,
+  disableRequestLogging: false,
 });
 
+// Secret fields (portal password/token, password and PIN hashes) are removed
+// from every API response, whatever route returns a database row.
+app.addHook('preSerialization', async (_request, _reply, payload) => stripSecretFields(payload));
+
+// CORS: only Billket's own web pages may call the API from a browser.
+// The Android app sends no Origin header and is not affected.
 await app.register(fastifyCors, {
-  origin: true,
+  origin: (origin, cb) => cb(null, isAllowedOrigin(origin)),
   credentials: true,
+});
+
+// General request limits: per IP and per signed-in user, per minute.
+// The owner's superuser number (999999999) is never limited.
+const superuserIds = new Set<string>();
+void (async () => {
+  try {
+    const rows = await prisma.user.findMany({
+      where: { email: { in: ['999999999@phone.billapp.in'] } },
+      select: { id: true },
+    });
+    for (const r of rows) superuserIds.add(String(r.id));
+  } catch (e) {
+    app.log.warn({ err: e }, 'rate limit: superuser lookup failed');
+  }
+})();
+
+// Load shedding for sync: when too many sync requests are already in progress,
+// answer at once with 503 + Retry-After instead of letting them queue for
+// many seconds and time out. The app waits and syncs later; nothing is lost.
+const MAX_SYNC_IN_FLIGHT = Number(process.env.MAX_SYNC_IN_FLIGHT) > 0 ? Number(process.env.MAX_SYNC_IN_FLIGHT) : 48;
+let syncInFlight = 0;
+function releaseSyncSlot(request: any): void {
+  if (request._countedSync) {
+    request._countedSync = false; // exactly once, whichever hook runs
+    syncInFlight = Math.max(0, syncInFlight - 1);
+  }
+}
+app.addHook('onResponse', async (request) => releaseSyncSlot(request));
+app.addHook('onRequestAbort', async (request) => releaseSyncSlot(request));
+
+app.addHook('onRequest', async (request, reply) => {
+  const url = request.url.split('?')[0];
+  if (request.method === 'OPTIONS' || url === '/health') return;
+  if (url.startsWith('/api/v1/sync/')) {
+    if (syncInFlight >= MAX_SYNC_IN_FLIGHT) {
+      const wait = 15 + Math.floor(Math.random() * 30); // spread the retries
+      request.log.warn({ event: 'sync_shed', inFlight: syncInFlight }, 'server busy: sync deferred');
+      reply.header('Retry-After', String(wait));
+      return reply.code(503).send({ error: `Server busy. Your data is safe on the phone and will sync in ${wait} seconds.`, retryAfter: wait });
+    }
+    syncInFlight++;
+    (request as any)._countedSync = true;
+  }
+
+  let userKey: string | null = null;
+  const auth = request.headers.authorization;
+  if (auth?.startsWith('Bearer ')) {
+    try {
+      const sub = String(verifyAccessToken(auth.slice(7)).sub ?? '');
+      if (sub) userKey = sub;
+    } catch {
+      // Invalid or expired token: the auth check rejects it later; IP limit only.
+    }
+  }
+  if (userKey) request.log = request.log.child({ userId: userKey });
+  if (userKey && superuserIds.has(userKey)) return;
+
+  const ipWait = ipRequestLimiter.hit(clientIp(request as any));
+  const userWait = userKey ? userRequestLimiter.hit(userKey) : 0;
+  const wait = Math.max(ipWait, userWait);
+  if (wait > 0) {
+    request.log.warn({ event: 'rate_limited', wait, byUser: userWait > 0 }, 'request rate limit');
+    reply.header('Retry-After', String(wait));
+    return reply.code(429).send({
+      error: `Too many requests. Please wait ${wait} seconds and try again.`,
+      retryAfter: wait,
+    });
+  }
 });
 
 await app.register(rawBodyPlugin, {
@@ -561,6 +641,11 @@ app.post('/api/v1/auth/phone/otp', async (request, reply) => {
   const ip = clientIp(request as any);
   const sendBlock = otpSendLimiter.isBlocked(ip);
   if (sendBlock.blocked) return tooManyRequests(reply, sendBlock.remainingSeconds);
+  // A number locked after 3 wrong OTPs gets no new SMS until the 30 minutes pass.
+  if (!isLockExempt(body.phone)) {
+    const locked = accountLoginLimiter.isBlocked(accountKey(body.phone));
+    if (locked.blocked) return tooManyRequests(reply, (locked as any).remainingSeconds);
+  }
 
   const result = await TwoFactorService.getInstance().sendOtp(body.phone);
   if (result.success) otpSendLimiter.recordFailure(ip); // counts SMS sends per IP
@@ -610,6 +695,11 @@ app.post('/api/v1/auth/phone/verify', async (request, reply) => {
     if (wrongCode && !acctExempt) {
       const acct = accountLoginLimiter.recordFailure(acctKey);
       if (acct.blocked) return tooManyRequests(reply, acct.remainingSeconds);
+      const left = acct.remainingAttempts;
+      return reply.code(401).send({
+        error: `Wrong OTP. ${left} attempt${left === 1 ? '' : 's'} left before this number is locked for 30 minutes.`,
+        attemptsLeft: left,
+      });
     }
     return reply.code(401).send({ error: msg });
   }
@@ -935,17 +1025,17 @@ async function resolveTaxpayerSessionToken(
   if (!business) return { error: 'Business not found', code: 'BUSINESS_NOT_FOUND' };
 
   const username = (payload?.nicUsername || business.nicUsername || '').trim();
-  const password = (payload?.nicPassword || business.nicPassword || '').trim();
+  const password = (payload?.nicPassword || decryptField(business.nicPassword) || '').trim();
   const gstin = (payload?.sellerGstin || payload?.fromGstin || business.gstin || '').trim();
 
   // 1. Check existing active session token
   if (
     !payload?.nicUsername &&
-    business.nicSessionToken &&
+    decryptField(business.nicSessionToken) &&
     business.nicTokenExpiresAt &&
     business.nicTokenExpiresAt.getTime() > Date.now() + 60000
   ) {
-    return { token: business.nicSessionToken };
+    return { token: decryptField(business.nicSessionToken)! };
   }
 
   // 2. Authenticate if username and password are available
@@ -956,8 +1046,8 @@ async function resolveTaxpayerSessionToken(
         where: { id: businessId },
         data: {
           nicUsername: username,
-          nicPassword: password,
-          nicSessionToken: authResult.accessToken,
+          nicPassword: encryptField(password),
+          nicSessionToken: encryptField(authResult.accessToken),
           nicTokenExpiresAt: new Date(authResult.expiresAt),
         },
       });
@@ -1026,6 +1116,11 @@ app.post('/api/v1/compliance/credentials', async (request, reply) => {
   if (!username || !password) {
     return reply.code(400).send({ error: 'Username and password are required' });
   }
+  if (!fieldKeyStatus().ready) {
+    // Never store a portal password unencrypted.
+    request.log.error({ event: 'field_key_unavailable', reason: fieldKeyStatus().error }, 'cannot save NIC credentials');
+    return reply.code(503).send({ error: new FieldKeyUnavailableError().message, code: 'ENCRYPTION_UNAVAILABLE' });
+  }
 
   const business = await prisma.business.findUnique({
     where: { id: businessId },
@@ -1046,8 +1141,8 @@ app.post('/api/v1/compliance/credentials', async (request, reply) => {
       where: { id: businessId },
       data: {
         nicUsername: username,
-        nicPassword: password,
-        nicSessionToken: authResult.accessToken,
+        nicPassword: encryptField(password),
+        nicSessionToken: encryptField(authResult.accessToken),
         nicTokenExpiresAt: new Date(authResult.expiresAt),
       },
     });
@@ -3258,8 +3353,57 @@ app.post('/api/v1/subscription/webhook', {
   }
 });
 
+/**
+ * Re-saves any portal password / session token still stored as plain text in
+ * encrypted form. Idempotent; only touches rows that are not yet encrypted.
+ */
+export async function encryptExistingSecrets(): Promise<{ updated: number }> {
+  if (!fieldKeyStatus().ready) return { updated: 0 };
+  const rows = await prisma.business.findMany({
+    where: { OR: [{ nicPassword: { not: null } }, { nicSessionToken: { not: null } }] },
+    select: { id: true, nicPassword: true, nicSessionToken: true },
+  });
+  let updated = 0;
+  for (const r of rows) {
+    const data: Record<string, string> = {};
+    if (r.nicPassword && !isEncrypted(r.nicPassword)) data.nicPassword = encryptField(r.nicPassword);
+    if (r.nicSessionToken && !isEncrypted(r.nicSessionToken)) data.nicSessionToken = encryptField(r.nicSessionToken);
+    if (Object.keys(data).length) {
+      await prisma.business.update({ where: { id: r.id }, data });
+      updated++;
+    }
+  }
+  return { updated };
+}
+
+// Graceful shutdown (deploys, restarts): stop taking new requests, let the
+// ones in progress finish (up to 15 s), close the database pool, then exit.
+let shuttingDown = false;
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(sig, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    app.log.info({ event: 'shutdown', signal: sig }, 'shutting down');
+    const force = setTimeout(() => process.exit(0), 15_000);
+    force.unref();
+    app.close()
+      .then(() => prisma.$disconnect())
+      .catch(() => undefined)
+      .finally(() => process.exit(0));
+  });
+}
+
 const start = async () => {
   try {
+    await loadFieldKey();
+    const keyState = fieldKeyStatus();
+    if (keyState.ready) {
+      const r = await encryptExistingSecrets();
+      app.log.info({ event: 'field_key_loaded', reencrypted: r.updated }, 'field encryption key loaded');
+    } else {
+      app.log.error({ event: 'field_key_unavailable', reason: keyState.error },
+        'field encryption key not loaded: saving GST/NIC portal passwords is disabled');
+    }
     await bootstrapAdminUser();
     await seedPlayStoreTestAccount();
 

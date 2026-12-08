@@ -198,6 +198,31 @@ void main() {
       expect(find.text('Total Inventory Value (Sale)'), findsOneWidget);
       expect(find.text('Stock Value (Sale)'), findsOneWidget);
     });
+
+    testWidgets('Stock summary search finds items by HSN and barcode', (tester) async {
+      await tester.runAsync(() async {
+        await repo.upsertProduct(
+          Product(name: 'Basmati Rice', unit: 'kg', stock: 5, purchasePrice: 8000, salePrice: 9000, hsn: '10063020', barcode: '8901234567890'),
+          businessIdOverride: businessId,
+        );
+        await repo.upsertProduct(
+          Product(name: 'Sugar', unit: 'kg', stock: 5, purchasePrice: 4000, salePrice: 4500, hsn: '17019910'),
+          businessIdOverride: businessId,
+        );
+      });
+      await tester.pumpWidget(wrapWithSession(const StockSummaryReportScreen()));
+      await pumpUntilLoaded(tester);
+
+      await tester.enterText(find.byType(TextField).first, '1006');
+      await tester.pumpAndSettle();
+      expect(find.text('Basmati Rice'), findsOneWidget);
+      expect(find.text('Sugar'), findsNothing);
+
+      await tester.enterText(find.byType(TextField).first, '8901234567890');
+      await tester.pumpAndSettle();
+      expect(find.text('Basmati Rice'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('Task 3: Vyapar-Style Cash Flow Statement', () {

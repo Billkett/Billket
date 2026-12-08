@@ -6,8 +6,7 @@ import '../../core/money.dart';
 import '../../core/session.dart';
 import '../../data/repositories.dart';
 import '../../theme/stitch_theme.dart';
-import '../../utils/widgets.dart';
-import '../customers/customer_detail_screen.dart';
+import 'party_statement_screen.dart';
 
 class PartyStatementSelectorScreen extends StatefulWidget {
   const PartyStatementSelectorScreen({super.key});
@@ -227,7 +226,8 @@ class _PartyStatementSelectorScreenState extends State<PartyStatementSelectorScr
             if (c.id != null) {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => CustomerDetailScreen(customerId: c.id!)),
+                MaterialPageRoute(
+                    builder: (_) => PartyStatementScreen(partyType: 'customer', partyId: c.id!, partyName: c.name)),
               );
             }
           },
@@ -314,7 +314,13 @@ class _PartyStatementSelectorScreenState extends State<PartyStatementSelectorScr
 
         return InkWell(
           onTap: () {
-            showAppMessage(context, 'Supplier: ${s.name} - Ledger balance: ${formatPaise(bal)}');
+            if (s.id != null) {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => PartyStatementScreen(partyType: 'supplier', partyId: s.id!, partyName: s.name)),
+              );
+            }
           },
           borderRadius: BorderRadius.circular(12),
           child: Container(

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import Razorpay from 'razorpay';
 import { config } from '../config.js';
 import { prisma } from './db.js';
+import { clearPlanCache } from '../lib/plan_cache.js';
 
 export interface PlanFeatureMatrix {
   id: string;
@@ -779,6 +780,7 @@ async function applyCapturedSubscriptionPayment(params: {
           : plan.limits.staffUsers,
       },
     });
+    clearPlanCache(currentOrder.businessId);
 
     await tx.auditLog.create({
       data: {
