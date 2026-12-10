@@ -1,0 +1,76 @@
+/* ==========================================================================
+   Skeleton loading — shapes mirror the real layout so nothing jumps on load.
+   One shared shimmer keeps every block in phase.
+   ========================================================================== */
+.sk {
+  display: block; flex: none; max-width: 100%; border-radius: 6px;
+  background: linear-gradient(100deg, #edf1f7 30%, #f7f9fc 50%, #edf1f7 70%);
+  background-size: 300% 100%; animation: sk-shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+/* On gradient surfaces (snapshot card, plan card) */
+.sk.sk-on-dark { background: linear-gradient(100deg, rgba(255, 255, 255, 0.14) 30%, rgba(255, 255, 255, 0.3) 50%, rgba(255, 255, 255, 0.14) 70%); background-size: 300% 100%; }
+@keyframes sk-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.sk-region { animation: sk-enter 260ms ease-out both; }
+@keyframes sk-enter { from { opacity: 0; } to { opacity: 1; } }
+
+.sk-stack { display: flex; flex: 1; flex-direction: column; gap: 8px; min-width: 0; }
+.sk-end { margin-left: auto; }
+.sk-end-stack { flex: none; align-items: flex-end; }
+.sk-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
+
+/* Table */
+.sk-table { border-top: 1px solid var(--line); }
+.sk-table-head, .sk-table-row { display: grid; grid-template-columns: minmax(0, 2fr) repeat(var(--sk-cols, 3), minmax(0, 1fr)); align-items: center; gap: 24px; padding: 0 24px; }
+.sk-table-head { height: 42px; background: var(--surface-2); border-bottom: 1px solid var(--line); }
+.sk-table-row { min-height: 66px; border-bottom: 1px solid var(--line); }
+.sk-table-row:last-child { border-bottom: 0; }
+.sk-table-primary { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+/* Metrics */
+.sk-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.sk-metric { display: flex; align-items: center; gap: 14px; min-height: 112px; padding: 20px 22px; }
+
+/* Lists */
+.sk-list { border-top: 1px solid var(--line); }
+.sk-list.is-two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sk-list-row { display: flex; align-items: center; gap: 14px; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+.sk-list.is-two-column .sk-list-row:nth-child(odd) { border-right: 1px solid var(--line); }
+
+/* Tiles (bank cards) */
+.sk-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; padding: 0 24px 24px; }
+.sk-tile { display: flex; flex-direction: column; gap: 10px; min-height: 220px; padding: 20px; border-radius: 20px; background: var(--surface-2); border: 1px solid var(--line); }
+.sk-tile-top, .sk-tile-foot { display: flex; align-items: center; justify-content: space-between; }
+.sk-tile-top { margin-bottom: 18px; }
+.sk-tile-foot { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--line); }
+
+/* Page */
+.sk-page { display: flex; flex-direction: column; gap: 20px; max-width: 1280px; margin: 0 auto; }
+.sk-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin: 4px 0 8px; }
+.sk-page-head .sk-stack { gap: 12px; }
+.sk-panel { overflow: hidden; }
+.sk-panel-head { padding: 22px 24px 18px; }
+
+/* Indeterminate top bar */
+.top-progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; opacity: 0; transition: opacity 240ms ease; pointer-events: none; }
+.top-progress.is-active { opacity: 1; }
+.top-progress::before { content: ''; position: absolute; top: 0; bottom: 0; width: 38%; border-radius: 2px; background: linear-gradient(90deg, transparent, #3f51b5 30%, #2e3192 70%, transparent); animation: top-progress 1.15s cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+@keyframes top-progress { from { left: -40%; } to { left: 100%; } }
+
+@media (max-width: 1000px) {
+  .sk-list.is-two-column { grid-template-columns: 1fr; }
+  .sk-list.is-two-column .sk-list-row:nth-child(odd) { border-right: 0; }
+}
+@media (max-width: 760px) {
+  .sk-table-head, .sk-table-row { grid-template-columns: minmax(0, 1fr) auto; padding: 0 16px; }
+  .sk-table-head > :nth-child(n + 2):not(:last-child), .sk-table-row > :nth-child(n + 2):not(:last-child) { display: none; }
+  .sk-list-row { padding: 14px 16px; }
+  .sk-page-head { flex-direction: column; align-items: flex-start; }
+  .sk-page-head .sk:nth-child(3) { width: 100% !important; }
+  .sk-tiles { padding: 0 16px 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk { animation: none; background: #edf1f7; }
+  .sk.sk-on-dark { background: rgba(255, 255, 255, 0.18); }
+  .sk-region { animation: none; }
+  .top-progress::before { animation: none; left: 0; width: 100%; opacity: 0.5; }
+}

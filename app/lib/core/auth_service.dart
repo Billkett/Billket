@@ -141,6 +141,18 @@ class CloudAuthService implements AuthService {
     _initialized = true;
   }
 
+  /// Asks Google to confirm the person again and returns a fresh ID token,
+  /// without signing in to Billket (used to confirm account deletion).
+  Future<String> googleIdTokenForConfirmation() async {
+    await _ensureInitialized();
+    final account = await _googleSignIn.authenticate(scopeHint: const ['email', 'openid', 'profile']);
+    final idToken = account.authentication.idToken;
+    if (idToken == null || idToken.isEmpty) {
+      throw Exception('Google did not confirm your account. Try again.');
+    }
+    return idToken;
+  }
+
   @override
   Future<AuthSessionResult> signInWithGoogle({ApiClient? apiClient, String? businessName}) async {
     try {

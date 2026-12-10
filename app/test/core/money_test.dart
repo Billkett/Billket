@@ -44,8 +44,8 @@ void main() {
     });
 
     test('formatPaisePdf uses ASCII-safe Rs. prefix without unicode glyphs', () {
-      expect(formatPaisePdf(790000, prefixRs: true), 'Rs. 7,900');
-      expect(formatPaisePdf(-50000, prefixRs: true), '-Rs. 500');
+      expect(formatPaisePdf(790000, prefixRs: true), 'Rs. 7,900.00');
+      expect(formatPaisePdf(-50000, prefixRs: true), '-Rs. 500.00');
       expect(formatPaisePdf(1205, prefixRs: false), '12.05');
       // Must not contain the unicode rupee glyph \u20B9
       expect(formatPaisePdf(790000, prefixRs: true).contains('₹'), isFalse);

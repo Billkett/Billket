@@ -33,6 +33,18 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     authorization: `Bearer ${token}`,
     'x-business-id': business.id,
   };
+  // The compliance routes file against an invoice that exists in the business.
+  await prisma.invoice.create({
+    data: {
+      businessId: business.id,
+      number: 'INV-2026-9001',
+      customerName: 'Apex Electronics',
+      date: new Date('2026-10-10'),
+      subtotal: 5000000,
+      total: 5900000,
+      items: { create: [{ name: 'Laptop', hsn: '8471', gstRate: 18, quantity: 10, price: 500000, taxable: 5000000, tax: 900000, unit: 'pc' }] },
+    },
+  });
 
   await t.test('GET /api/v1/gst/lookup/:gstin returns complete Billbook fields', async () => {
     // 1. Pre-configured enterprise profile
@@ -173,6 +185,19 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     assert.strictEqual(cancelBody.status, 'CNL');
   });
 
+  await t.test('POST /api/v1/ewaybill/generate takes the goods from the stored invoice when the app sends none', async () => {
+    await prisma.invoice.create({ data: { businessId: business.id, number: 'INV-APP-1', customerName: 'Walk-in', date: new Date('2026-10-11'), total: 118000, items: { create: [{ name: 'Rice', hsn: '1006', gstRate: 5, quantity: 2, price: 50000, taxable: 100000, unit: 'kg' }] } } });
+    const base = { businessId: business.id, invoiceNumber: 'INV-APP-1', invoiceDate: '2026-10-11', fromGstin: '29AAAAA0000A1Z5', fromTradeName: 'Store', fromAddress: 'MG Road', fromCity: 'Bengaluru', fromPincode: '560001', fromStateCode: '29', toGstin: 'URP', toTradeName: 'Walk-in', toAddress: 'Market', toCity: 'Bengaluru', toPincode: '560002', toStateCode: '29', totalValue: 100000, totInvValue: 105000, distanceKm: 12, vehicleNo: 'ka 01 ab 1234', transportMode: 'Road' };
+    const res = await app.inject({ method: 'POST', url: '/api/v1/ewaybill/generate', headers: authHeaders, payload: base });
+    assert.strictEqual(res.statusCode, 200, res.body);
+    assert.strictEqual(JSON.parse(res.body).vehicleNo, 'KA01AB1234');
+    const saved = await prisma.invoice.findFirst({ where: { businessId: business.id, number: 'INV-APP-1' } });
+    assert.strictEqual(saved?.ewbTransportMode, 'Road');
+    const rail = await app.inject({ method: 'POST', url: '/api/v1/ewaybill/generate', headers: authHeaders, payload: { ...base, invoiceNumber: 'INV-2026-9001', vehicleNo: '', transportMode: 'Rail' } });
+    assert.strictEqual(rail.statusCode, 400);
+    assert.match(JSON.parse(rail.body).error, /transport document number/);
+  });
+
   await t.test('POST /api/v1/ewaybill/generate generates authentic 12-digit E-Way Bill and slip', async () => {
     const payload = {
       businessId: business.id,
@@ -200,6 +225,7 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
       vehicleType: 'R',
       transportMode: 'Road',
       transporterName: 'VRL Logistics',
+      items: [{ productName: 'Laptop', hsn: '8471', quantity: 10, unit: 'pc', taxableAmount: 5000000, gstRate: 18 }],
     };
 
     const res = await app.inject({
@@ -237,6 +263,7 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     const verifyRes = await app.inject({
       method: 'GET',
       url: `/api/v1/ewaybill/verify/${body.ewbNo}`,
+      headers: authHeaders,
     });
     assert.strictEqual(verifyRes.statusCode, 200);
     const verifyBody = JSON.parse(verifyRes.body);
@@ -251,6 +278,7 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     const fakeRes = await app.inject({
       method: 'GET',
       url: '/api/v1/ewaybill/verify/58575885788',
+      headers: authHeaders,
     });
     assert.strictEqual(fakeRes.statusCode, 400);
     const fakeBody = JSON.parse(fakeRes.body);

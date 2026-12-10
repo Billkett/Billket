@@ -127,6 +127,7 @@ class _InvoiceCustomizationScreenState extends State<InvoiceCustomizationScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) {
           return AlertDialog(
+        scrollable: true,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: const Row(
               children: [
@@ -354,6 +355,8 @@ class _InvoiceCustomizationScreenState extends State<InvoiceCustomizationScreen>
     bool savingBiz = false;
 
     await showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,

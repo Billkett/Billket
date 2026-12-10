@@ -1,6 +1,9 @@
 import { randomUUID } from 'crypto';
 import { prisma } from './db.js';
-import { assertBusinessQuotaAvailable, withBusinessQuotaLock, } from './subscriptionService.js';
+import { hashPassword, verifyPassword } from '../lib/crypto.js';
+import { assertBusinessQuotaAvailable, getBusinessSubscriptionStatus, withBusinessQuotaLock, } from './subscriptionService.js';
+import { isExemptAccount as isExemptBusiness } from './auth.js';
+import { publish as publishLive } from './liveEvents.js';
 export async function enqueueSync(input) {
     const normalizedOp = input.op === 'update' ? 'upsert' : input.op;
     let existing = null;
@@ -40,8 +43,18 @@ export async function enqueueSync(input) {
         }
     }
     if (existing) {
-        if (existing.status === 'failed' ||
-            (input.payload && input.payload !== existing.payload)) {
+        // A change that is still being saved (the same request sent twice at once, or a
+        // retry while the first is running): wait for it rather than saving it twice.
+        if (existing.status === 'pending')
+            existing = await settledQueueItem(existing);
+        // The same key with different data is a different change: refuse it rather than
+        // overwrite what was already saved under that key.
+        if (existing.status === 'synced' && input.payload && !samePayload(input.payload, existing.payload)) {
+            throw new Error('IDEMPOTENCY_KEY_REUSED');
+        }
+        // Only a change the server refused (or that never finished) is processed again;
+        // a saved one is answered with its original result.
+        if (existing.status === 'failed' || existing.status === 'pending') {
             await prisma.syncQueueItem.update({
                 where: { id: existing.id },
                 data: {
@@ -61,30 +74,129 @@ export async function enqueueSync(input) {
             where: { id: existing.id },
         }) ?? existing;
     }
-    const record = await prisma.syncQueueItem.create({
-        data: {
-            businessId: input.businessId,
-            entity: input.entity,
-            entityId: input.entityId,
-            op: normalizedOp,
-            payload: input.payload ?? null,
-            idempotencyKey: persistedIdempotencyKey,
-            status: 'pending',
-        },
-    });
+    let record;
+    try {
+        record = await prisma.syncQueueItem.create({
+            data: {
+                businessId: input.businessId,
+                entity: input.entity,
+                entityId: input.entityId,
+                op: normalizedOp,
+                payload: input.payload ?? null,
+                idempotencyKey: persistedIdempotencyKey,
+                status: 'pending',
+            },
+        });
+    }
+    catch (err) {
+        // Two identical requests at the same moment: the other one created the entry.
+        // Answer with its result instead of an error, and never save the change twice.
+        if (err?.code !== 'P2002' || !persistedIdempotencyKey)
+            throw err;
+        const twin = await prisma.syncQueueItem.findUnique({ where: { idempotencyKey: persistedIdempotencyKey } });
+        if (!twin)
+            throw err;
+        const settled = await settledQueueItem(twin);
+        if (settled.status === 'synced' && input.payload && !samePayload(input.payload, settled.payload)) {
+            throw new Error('IDEMPOTENCY_KEY_REUSED');
+        }
+        return settled;
+    }
     try {
         await processSyncItem(record.id);
     }
     catch (err) {
         console.error(`Failed to materialize sync item ${record.id}:`, err);
     }
-    return await prisma.syncQueueItem.findUnique({
+    const saved = await prisma.syncQueueItem.findUnique({
         where: { id: record.id },
     }) ?? record;
+    if (saved.status === 'synced')
+        publishLive(input.businessId, input.source ?? null);
+    return saved;
+}
+/** Fields that change on every send of the same change, ignored when comparing. */
+const VOLATILE_FIELDS = new Set(['updatedAt', 'updated_at', 'originDevice', 'origin_device']);
+function canonical(value) {
+    if (Array.isArray(value))
+        return value.map(canonical);
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.keys(value).filter(k => !VOLATILE_FIELDS.has(k)).sort().map(k => [k, canonical(value[k])]));
+    }
+    return value;
+}
+/** True when two payloads describe the same change (apart from send-time stamps). */
+export function samePayload(a, b) {
+    if ((a ?? null) === (b ?? null))
+        return true;
+    try {
+        return JSON.stringify(canonical(JSON.parse(a ?? 'null'))) === JSON.stringify(canonical(JSON.parse(b ?? 'null')));
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * Waits (briefly) for a change that another request is saving right now. A change
+ * left "pending" for longer than that was interrupted (its transaction rolled back),
+ * so it is returned as is and the caller processes it again.
+ */
+async function settledQueueItem(item, waitMs = 8000) {
+    const end = Date.now() + waitMs;
+    let current = item;
+    while (current?.status === 'pending' && Date.now() < end) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        current = await prisma.syncQueueItem.findUnique({ where: { id: item.id } }) ?? current;
+    }
+    return current;
+}
+/**
+ * What became of a change sent with [idempotencyKey]: lets a client whose connection
+ * dropped mid-save find out whether it was saved before trying again.
+ */
+export async function syncOperationStatus(businessId, idempotencyKey) {
+    const namespaced = `billket:v1:${encodeURIComponent(businessId)}:${encodeURIComponent(idempotencyKey)}`;
+    const item = await prisma.syncQueueItem.findFirst({
+        where: { businessId, idempotencyKey: { in: [namespaced, idempotencyKey] } },
+        select: { status: true, entity: true, entityId: true, lastError: true, syncedAt: true, payload: true },
+    });
+    if (!item)
+        return { status: 'not_found' };
+    let number = null;
+    try {
+        const stored = JSON.parse(item.payload ?? 'null');
+        if (typeof stored?.number === 'string')
+            number = stored.number;
+    }
+    catch { /* no number */ }
+    return {
+        status: item.status === 'synced' ? 'saved' : item.status === 'failed' ? 'refused' : 'in_progress',
+        entity: item.entity,
+        entityId: item.entityId,
+        error: item.status === 'failed' ? item.lastError : null,
+        number,
+        savedAt: item.syncedAt,
+    };
+}
+// Moving to the cloud: a phone that kept its bills on the device uploads all of them at
+// once. Counting those by arrival time would fill a Free plan's yearly allowance with
+// last year's bills and refuse the rest for good. During the move period, a bill dated
+// before Billket went online-only is counted by its own date instead. The period ends,
+// so back-dating can't be used to get round the allowance later.
+const CLOUD_MOVE_BEFORE = new Date(process.env.CLOUD_MOVE_BEFORE ?? '2026-12-15T00:00:00+05:30');
+const CLOUD_MOVE_UNTIL = new Date(process.env.CLOUD_MOVE_UNTIL ?? '2027-03-31T23:59:59+05:30');
+/** The bill's own date when it is a bill moving to the cloud, otherwise null. */
+export function cloudMoveDate(payload, now = new Date()) {
+    if (now > CLOUD_MOVE_UNTIL)
+        return null;
+    const date = dateVal(payload, 'date', 'invoice_date', 'invoiceDate');
+    if (!date || Number.isNaN(date.getTime()) || date >= CLOUD_MOVE_BEFORE || date > now)
+        return null;
+    return date;
 }
 async function enforceQuotaForNewSyncRecord(input, db = prisma) {
     if (input.op === 'delete')
-        return;
+        return null;
     const entity = input.entity.toLowerCase();
     const scopedId = toScopedId(input.businessId, input.entityId);
     const uid = payloadUid(input.payload, input.entityId);
@@ -106,7 +218,7 @@ async function enforceQuotaForNewSyncRecord(input, db = prisma) {
         if (!existing) {
             await assertBusinessQuotaAvailable(input.businessId, 'customers', db);
         }
-        return;
+        return null;
     }
     if (['supplier', 'suppliers'].includes(entity)) {
         const existing = await db.supplier.findFirst({
@@ -116,7 +228,7 @@ async function enforceQuotaForNewSyncRecord(input, db = prisma) {
         if (!existing) {
             await assertBusinessQuotaAvailable(input.businessId, 'suppliers', db);
         }
-        return;
+        return null;
     }
     if (['product', 'products'].includes(entity)) {
         const existing = await db.product.findFirst({
@@ -126,7 +238,7 @@ async function enforceQuotaForNewSyncRecord(input, db = prisma) {
         if (!existing) {
             await assertBusinessQuotaAvailable(input.businessId, 'products', db);
         }
-        return;
+        return null;
     }
     if (['invoice', 'invoices'].includes(entity)) {
         const number = String(input.payload.number ?? input.entityId);
@@ -136,10 +248,13 @@ async function enforceQuotaForNewSyncRecord(input, db = prisma) {
                 : { businessId: input.businessId, number },
             select: { id: true },
         });
-        if (!existing) {
+        if (existing)
+            return null;
+        const moved = cloudMoveDate(input.payload);
+        if (!moved || await countsThisPeriod(input.businessId, 'invoices', moved, db)) {
             await assertBusinessQuotaAvailable(input.businessId, 'invoices', db);
         }
-        return;
+        return moved;
     }
     const isPurchase = ['purchase', 'purchases'].includes(entity) ||
         (['expense', 'expenses'].includes(entity) &&
@@ -149,10 +264,39 @@ async function enforceQuotaForNewSyncRecord(input, db = prisma) {
             where: existsWhere(),
             select: { id: true },
         });
-        if (!existing) {
+        if (existing)
+            return null;
+        const moved = cloudMoveDate(input.payload);
+        if (!moved || await countsThisPeriod(input.businessId, 'purchases', moved, db)) {
             await assertBusinessQuotaAvailable(input.businessId, 'purchases', db);
         }
+        return moved;
     }
+    return null;
+}
+/** True when a moving bill's own date falls in the period its plan's allowance counts in. */
+async function countsThisPeriod(businessId, resource, date, db) {
+    const status = await getBusinessSubscriptionStatus(businessId, db, { only: resource });
+    return date >= new Date(status.quotaWindowStart);
+}
+/** Puts a bill that just moved to the cloud at its own date, so it counts in its own year. */
+async function placeMovedBill(db, businessId, entity, entityId, payload, date, createdSince) {
+    const uid = payloadUid(payload, entityId);
+    const ids = [...new Set([toScopedId(businessId, entityId), entityId, ...(uid ? [toScopedId(businessId, uid)] : [])])];
+    // Only a row created by this upload is moved; an existing one keeps its place.
+    const fresh = { createdAt: { gte: createdSince } };
+    if (['invoice', 'invoices'].includes(entity)) {
+        const number = String(payload.number ?? entityId);
+        await db.invoice.updateMany({
+            where: { businessId, ...fresh, OR: [...(uid ? [{ syncUid: uid }] : []), { number }] },
+            data: { createdAt: date },
+        });
+        return;
+    }
+    await db.expense.updateMany({
+        where: { businessId, ...fresh, OR: [{ id: { in: ids } }, ...(uid ? [{ syncUid: uid }] : [])] },
+        data: { createdAt: date },
+    });
 }
 export async function processSyncItem(queueItemId) {
     const item = await prisma.syncQueueItem.findUnique({ where: { id: queueItemId } });
@@ -187,8 +331,9 @@ export async function processSyncItem(queueItemId) {
                 await handleDelete(entity, item.entityId, businessId, payload, tx);
             }
             else {
+                let movedDate = null;
                 if (quotaSensitive) {
-                    await enforceQuotaForNewSyncRecord({
+                    movedDate = await enforceQuotaForNewSyncRecord({
                         businessId,
                         entity,
                         entityId: item.entityId,
@@ -196,8 +341,12 @@ export async function processSyncItem(queueItemId) {
                         payload,
                     }, tx);
                 }
+                const createdSince = new Date(Date.now() - 1000);
                 const result = await handleUpsert(entity, item.entityId, businessId, payload, tx);
                 adjustedPayload = result?.adjustedPayload ?? null;
+                if (movedDate) {
+                    await placeMovedBill(tx, businessId, normalizedEntity, item.entityId, payload, movedDate, createdSince);
+                }
             }
             await tx.syncQueueItem.update({
                 where: { id: queueItemId },
@@ -229,7 +378,10 @@ export async function processSyncItem(queueItemId) {
         if (quotaSensitive) {
             return await withBusinessQuotaLock(businessId, materialize);
         }
-        return await prisma.$transaction(materialize);
+        // Wait up to 10 s for a free connection instead of the default 2 s, so a
+        // busy moment queues the upload instead of failing it (a failure makes
+        // the phone retry, which adds even more load).
+        return await prisma.$transaction(materialize, { maxWait: 10_000, timeout: 20_000 });
     }
     catch (error) {
         await prisma.syncQueueItem.update({
@@ -303,6 +455,20 @@ function strVal(data, ...keys) {
     if (v === undefined)
         return undefined;
     return String(v);
+}
+function objectVal(data, ...keys) {
+    const value = val(data, ...keys);
+    if (value && typeof value === 'object' && !Array.isArray(value))
+        return value;
+    if (typeof value === 'string') {
+        try {
+            const parsed = JSON.parse(value);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+                return parsed;
+        }
+        catch { /* Ignore malformed optional metadata and preserve core invoice data. */ }
+    }
+    return {};
 }
 /** Parses app dates. Plain `YYYY-MM-DD` values are stored as UTC midnight so the day never shifts. */
 function dateVal(data, ...keys) {
@@ -441,6 +607,81 @@ async function resolveRef(delegate, businessId, refUid, legacyId, confirm) {
     }
     return null;
 }
+function addQty(m, productId, q) {
+    const n = Number(q);
+    if (!productId || !Number.isFinite(n) || n === 0)
+        return;
+    m.set(productId, (m.get(productId) ?? 0) + n);
+}
+const isCancelledRow = (status, data) => String(status ?? '').toLowerCase() === 'cancelled' || data?.cancelled === true || data?.cancelled === 1;
+/** Moves stock by (after - before) per product; sign -1 for sales, +1 for purchases. */
+async function applyStockDelta(db, businessId, before, after, sign) {
+    for (const pid of new Set([...before.keys(), ...after.keys()])) {
+        const d = (after.get(pid) ?? 0) - (before.get(pid) ?? 0);
+        if (Math.abs(d) < 1e-9)
+            continue;
+        await db.product.updateMany({ where: { id: pid, businessId }, data: { stock: { increment: sign * d } } });
+    }
+}
+async function invoiceQty(db, invoiceId) {
+    const m = new Map();
+    for (const it of await db.invoiceItem.findMany({ where: { invoiceId }, select: { productId: true, quantity: true } })) {
+        addQty(m, it.productId, it.quantity);
+    }
+    return m;
+}
+function purchaseItemsOf(description) {
+    const m = /<!--ITEMS:([\s\S]*)-->/.exec(description ?? '');
+    if (!m)
+        return [];
+    try {
+        const v = JSON.parse(m[1]);
+        return Array.isArray(v) ? v : [];
+    }
+    catch {
+        return [];
+    }
+}
+async function purchaseQty(db, businessId, items) {
+    const m = new Map();
+    for (const it of items) {
+        if (!it || typeof it !== 'object')
+            continue;
+        const pid = await resolveRef(db.product, businessId, val(it, 'product_uid', 'productUid'), val(it, 'product_id', 'productId'));
+        addQty(m, pid, floatVal(it, 'quantity', 'qty'));
+    }
+    return m;
+}
+const invoiceStatusFor = (total, paid) => paid <= 0 ? 'Unpaid' : paid >= total ? 'Paid' : 'Partially paid';
+/** Adds (sign 1) or removes (sign -1) a payment's amounts on the bills it pays. */
+async function applyPaymentToInvoices(db, businessId, data, fallbackInvoiceId, amount, sign) {
+    const parts = [];
+    if (Array.isArray(data.allocations) && data.allocations.length > 0) {
+        for (const a of data.allocations) {
+            if (!a || typeof a !== 'object')
+                continue;
+            const amt = intVal(a, 'amount') ?? 0;
+            if (amt <= 0)
+                continue;
+            const num = val(a, 'invoice_number', 'invoiceNumber');
+            const id = await resolveRef(db.invoice, businessId, val(a, 'invoice_uid', 'invoiceUid'), val(a, 'invoice_id', 'invoiceId'), (row) => !num || row.number === String(num));
+            if (id)
+                parts.push({ invoiceId: id, amount: amt });
+        }
+    }
+    else if (fallbackInvoiceId && amount > 0) {
+        parts.push({ invoiceId: fallbackInvoiceId, amount });
+    }
+    for (const p of parts) {
+        const inv = await db.invoice.findFirst({ where: { id: p.invoiceId, businessId }, select: { total: true, amountPaid: true, status: true } });
+        if (!inv)
+            continue;
+        const paid = Math.max(0, Math.min(inv.total, inv.amountPaid + sign * p.amount));
+        const status = isCancelledRow(inv.status) ? inv.status : invoiceStatusFor(inv.total, paid);
+        await db.invoice.update({ where: { id: p.invoiceId }, data: { amountPaid: paid, status } });
+    }
+    return parts.length > 0;
+}
 async function handleDelete(entity, entityId, businessId, data = {}, db = prisma) {
     const uid = payloadUid(data, entityId);
     const delegates = {
@@ -460,13 +701,20 @@ async function handleDelete(entity, entityId, businessId, data = {}, db = prisma
         cheque: db.cheque, cheques: db.cheque,
         return: db.return, returns: db.return,
     };
-    const delegate = delegates[entity.toLowerCase()];
+    const lowerEntity = entity.toLowerCase();
+    if (lowerEntity === 'staff' || lowerEntity === 'staff_member' || lowerEntity === 'staff_members') {
+        // Removed staff can no longer sign in; their open sessions end.
+        await deactivateStaffAccount(businessId, entityId, uid, data, db);
+        return;
+    }
+    const delegate = delegates[lowerEntity];
     if (!delegate)
-        return; // business / staff: nothing stored server-side to delete
+        return; // business: nothing stored server-side to delete
     const hasSyncUid = ['customer', 'customers', 'supplier', 'suppliers', 'product', 'products',
         'invoice', 'invoices', 'payment', 'payments', 'expense', 'expenses', 'purchase', 'purchases',
         'bank_account', 'bank_accounts', 'cheque', 'cheques'].includes(entity.toLowerCase());
     if (uid && hasSyncUid) {
+        await reverseEffectsBeforeDelete(lowerEntity, businessId, uid, db);
         const deleted = await delegate.deleteMany({ where: { businessId, syncUid: uid } });
         if (deleted.count > 0)
             return;
@@ -475,6 +723,47 @@ async function handleDelete(entity, entityId, businessId, data = {}, db = prisma
     // phone-local id, which on the server may belong to a different phone's record. Deleting
     // it could destroy data the user never deleted, so the server copy is kept; phones still
     // apply the delete from the change log, and the server copy is not streamed again.
+}
+/** A bill, purchase or payment removed or cancelled by delete: undo what it applied. */
+async function reverseEffectsBeforeDelete(entity, businessId, uid, db) {
+    if (entity === 'invoice' || entity === 'invoices') {
+        const inv = await db.invoice.findFirst({ where: { businessId, syncUid: uid }, select: { id: true, status: true, stockApplied: true } });
+        if (inv?.stockApplied && !isCancelledRow(inv.status)) {
+            await applyStockDelta(db, businessId, await invoiceQty(db, inv.id), new Map(), -1);
+            await db.invoice.update({ where: { id: inv.id }, data: { stockApplied: false } });
+        }
+    }
+    else if (entity === 'purchase' || entity === 'purchases' || entity === 'expense' || entity === 'expenses') {
+        const ex = await db.expense.findFirst({ where: { businessId, syncUid: uid }, select: { id: true, description: true, stockApplied: true } });
+        if (ex?.stockApplied) {
+            await applyStockDelta(db, businessId, await purchaseQty(db, businessId, purchaseItemsOf(ex.description)), new Map(), 1);
+            await db.expense.update({ where: { id: ex.id }, data: { stockApplied: false } });
+        }
+    }
+    else if (entity === 'payment' || entity === 'payments') {
+        const pay = await db.payment.findFirst({ where: { businessId, syncUid: uid } });
+        if (pay?.invoicesApplied) {
+            const snap = await latestPayloadFor(db, businessId, 'payment', uid);
+            await applyPaymentToInvoices(db, businessId, snap, pay.invoiceId, pay.amount, -1);
+            await db.payment.update({ where: { id: pay.id }, data: { invoicesApplied: false } });
+        }
+    }
+}
+/** The payload a record was created with (its allocations live only there). */
+async function latestPayloadFor(db, businessId, entity, uid) {
+    const rows = await db.syncQueueItem.findMany({
+        where: { businessId, entity: { in: [entity, `${entity}s`] }, op: { not: 'delete' } },
+        orderBy: { createdAt: 'desc' }, take: 200, select: { payload: true },
+    });
+    for (const r of rows) {
+        try {
+            const p = typeof r.payload === 'string' ? JSON.parse(r.payload) : r.payload;
+            if (p && (p.uid === uid || p.syncUid === uid) && Array.isArray(p.allocations))
+                return p;
+        }
+        catch { /* not JSON: skip */ }
+    }
+    return {};
 }
 async function handleUpsert(entity, entityId, businessId, data, db = prisma) {
     const scopedId = toScopedId(businessId, entityId);
@@ -524,7 +813,8 @@ async function handleUpsert(entity, entityId, businessId, data, db = prisma) {
         case 'staff':
         case 'staff_member':
         case 'staff_members': {
-            // Local tenant role
+            // Kept so staff can sign in on their own phone (mobile + PIN).
+            await upsertStaffAccount(businessId, entityId, uid, data, db);
             break;
         }
         case 'customer':
@@ -656,6 +946,7 @@ async function handleUpsert(entity, entityId, businessId, data, db = prisma) {
                 type: strVal(data, 'type'),
                 notes: strVal(data, 'notes'),
             };
+            const payBefore = uid ? await db.payment.findFirst({ where: { businessId, syncUid: uid }, select: { id: true } }) : null;
             const res = await upsertBySyncUid(db.payment, businessId, entityId, uid, (row) => amount !== undefined && row.amount === amount && dayOf(row.date) === dayOf(date), {
                 ...fields,
                 partyType: partyType ?? 'customer',
@@ -666,6 +957,13 @@ async function handleUpsert(entity, entityId, businessId, data, db = prisma) {
             }, fields, amount !== undefined && date ? { amount, date } : null);
             if (res.aliasOf)
                 return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
+            // A new payment adds to the paid amount of the bills it pays, once.
+            if (!payBefore && res.row && !res.row.invoicesApplied && !isCancelledRow(null, data) &&
+                (partyType ?? 'customer') === 'customer') {
+                if (await applyPaymentToInvoices(db, businessId, data, invoiceRef ?? null, amount ?? 0, 1)) {
+                    await db.payment.update({ where: { id: res.row.id }, data: { invoicesApplied: true } });
+                }
+            }
             break;
         }
         case 'expense':
@@ -680,6 +978,7 @@ async function handleUpsert(entity, entityId, businessId, data, db = prisma) {
                 desc = base ? `${base}<!--ITEMS:${itemJson}-->` : `<!--ITEMS:${itemJson}-->`;
             }
             const category = strVal(data, 'category') ?? (isPurchaseEntity ? 'Purchase' : undefined);
+            const exBefore = uid ? await db.expense.findFirst({ where: { businessId, syncUid: uid }, select: { id: true, description: true, stockApplied: true } }) : null;
             const date = dateVal(data, 'date');
             const amount = intVal(data, 'amount');
             const vendor = strVal(data, 'vendor', 'supplier_name', 'supplierName');
@@ -703,6 +1002,13 @@ async function handleUpsert(entity, entityId, businessId, data, db = prisma) {
             }, fields, date && category ? { category, date } : null);
             if (res.aliasOf)
                 return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
+            // Purchases add stock: new ones fully, edits by the difference, cancelled ones not at all.
+            if (res.row && norm(res.row.category) === 'purchase' && (!exBefore || exBefore.stockApplied)) {
+                const before = exBefore?.stockApplied ? await purchaseQty(db, businessId, purchaseItemsOf(exBefore.description)) : new Map();
+                const after = isCancelledRow(null, data) ? new Map() : await purchaseQty(db, businessId, purchaseItemsOf(res.row.description));
+                await applyStockDelta(db, businessId, before, after, 1);
+                await db.expense.update({ where: { id: res.row.id }, data: { stockApplied: !isCancelledRow(null, data) } });
+            }
             break;
         }
         case 'bank_account':
@@ -1126,6 +1432,7 @@ async function upsertInvoice(entityId, businessId, uid, data, db) {
     const customerId = hasCustomerInfo
         ? await resolveRef(db.customer, businessId, val(data, 'customer_uid', 'customerUid'), val(data, 'customer_id', 'customerId'), (row) => customerName === undefined || norm(row.name) === norm(customerName))
         : undefined;
+    const complianceMeta = objectVal(data, 'custom_fields_json', 'customFieldsJson');
     const fields = {
         number: finalNumber,
         customerId,
@@ -1147,8 +1454,30 @@ async function upsertInvoice(entityId, businessId, uid, data, db) {
         status: strVal(data, 'status'),
         notes: strVal(data, 'notes'),
         irn: strVal(data, 'irn'),
+        ackNo: strVal(data, 'ack_no', 'ackNo') ?? strVal(complianceMeta, 'ack_no'),
+        ackDate: strVal(data, 'ack_date', 'ackDate') ?? strVal(complianceMeta, 'ack_date'),
+        signedQrCode: strVal(data, 'signed_qr_code', 'signedQrCode') ?? strVal(complianceMeta, 'signed_qr_code'),
+        einvoiceStatus: strVal(data, 'einvoice_status', 'einvoiceStatus') ?? strVal(complianceMeta, 'einvoice_status'),
+        einvoiceCancelledAt: dateVal(data, 'einvoice_cancel_date', 'einvoiceCancelledAt') ?? dateVal(complianceMeta, 'einvoice_cancel_date'),
+        einvoiceCancelReason: strVal(data, 'einvoice_cancel_reason', 'einvoiceCancelReason') ?? strVal(complianceMeta, 'einvoice_cancel_reason'),
+        einvoiceCancelRemarks: strVal(data, 'einvoice_cancel_remarks', 'einvoiceCancelRemarks') ?? strVal(complianceMeta, 'einvoice_cancel_remarks'),
         ewbNo: strVal(data, 'eway_bill_number', 'ewbNo'),
+        ewbStatus: strVal(data, 'ewb_status', 'ewbStatus') ?? strVal(complianceMeta, 'ewb_status'),
+        ewbDate: strVal(data, 'ewb_date', 'ewbDate') ?? strVal(complianceMeta, 'ewb_date'),
+        ewbValidUntil: strVal(data, 'ewb_valid_until', 'ewbValidUntil') ?? strVal(complianceMeta, 'ewb_valid_until'),
+        ewbCancelledAt: dateVal(data, 'ewb_cancel_date', 'ewbCancelledAt') ?? dateVal(complianceMeta, 'ewb_cancel_date'),
+        ewbCancelReason: strVal(data, 'ewb_cancel_reason', 'ewbCancelReason') ?? strVal(complianceMeta, 'ewb_cancel_reason'),
+        ewbCancelRemarks: strVal(data, 'ewb_cancel_remarks', 'ewbCancelRemarks') ?? strVal(complianceMeta, 'ewb_cancel_remarks'),
+        vehicleNumber: strVal(data, 'vehicle_number', 'vehicleNumber') ?? strVal(complianceMeta, 'vehicle_number'),
+        ewbDistanceKm: intVal(data, 'distance_km', 'ewbDistanceKm') ?? intVal(complianceMeta, 'distance_km'),
+        ewbTransportMode: strVal(data, 'transport_mode', 'ewbTransportMode') ?? strVal(complianceMeta, 'transport_mode'),
+        transporterName: strVal(data, 'transporter_name', 'transporterName') ?? strVal(complianceMeta, 'transporter_name'),
+        transporterId: strVal(data, 'transporter_id', 'transporterId') ?? strVal(complianceMeta, 'transporter_id'),
+        transDocNo: strVal(data, 'trans_doc_no', 'transDocNo') ?? strVal(complianceMeta, 'trans_doc_no'),
     };
+    // Bills synced before this change never reduced server stock: leave them alone.
+    const stockTracked = !target || target.stockApplied === true;
+    const qtyBefore = target?.stockApplied && !isCancelledRow(target.status) ? await invoiceQty(db, target.id) : new Map();
     let invId;
     if (target) {
         invId = target.id;
@@ -1195,6 +1524,12 @@ async function upsertInvoice(entityId, businessId, uid, data, db) {
                 },
             });
         }
+    }
+    if (stockTracked && !aliasOf) {
+        const now = await db.invoice.findUnique({ where: { id: invId }, select: { status: true } });
+        const cancelled = isCancelledRow(now?.status, data);
+        await applyStockDelta(db, businessId, qtyBefore, cancelled ? new Map() : await invoiceQty(db, invId), -1);
+        await db.invoice.update({ where: { id: invId }, data: { stockApplied: !cancelled } });
     }
     if (adjusted || aliasOf) {
         return {
@@ -1249,6 +1584,28 @@ function decodeSyncPullCursor(raw) {
 function encodeSyncPullCursor(cursor) {
     return `c1.${Buffer.from(JSON.stringify(cursor)).toString('base64url')}`;
 }
+const PULL_TABLES = [
+    ['customer', 'Customer'], ['supplier', 'Supplier'], ['product', 'Product'], ['invoice', 'Invoice'],
+    ['quotation', 'Quotation'], ['sales_order', 'SalesOrder'], ['purchase_order', 'PurchaseOrder'],
+    ['delivery_challan', 'DeliveryChallan'], ['return', 'Return'], ['payment', 'Payment'],
+    ['expense', 'Expense'], ['bank_account', 'BankAccount'], ['cheque', 'Cheque'],
+];
+/** Sources whose table has a row for this business created at/after `since`. */
+async function tablesWithRowsSince(businessId, since) {
+    // Only on PostgreSQL (production). Tests use SQLite: scan every table.
+    if (!String(process.env.DATABASE_URL ?? '').startsWith('postgres')) {
+        return new Set(PULL_TABLES.map(([src]) => src));
+    }
+    try {
+        const sql = PULL_TABLES.map(([src, table]) => `SELECT '${src}' AS s WHERE EXISTS (SELECT 1 FROM "${table}" WHERE "businessId" = $1 AND "createdAt" >= $2)`).join(' UNION ALL ');
+        const rows = await prisma.$queryRawUnsafe(sql, businessId, since);
+        return new Set(rows.map((r) => r.s));
+    }
+    catch {
+        // If the check fails, fall back to scanning every table (old behaviour).
+        return new Set(PULL_TABLES.map(([src]) => src));
+    }
+}
 export async function pullSyncChanges(businessId, since, requestedLimit = 100) {
     const limit = Math.max(1, Math.min(500, Math.trunc(Number(requestedLimit) || 100)));
     const cursor = decodeSyncPullCursor(since);
@@ -1289,8 +1646,12 @@ export async function pullSyncChanges(businessId, since, requestedLimit = 100) {
         { source: 'cheque', delegate: prisma.cheque, logEntities: ['cheque', 'cheques'], entityFor: () => 'cheque' },
     ];
     const orderBy = [{ createdAt: 'asc' }, { id: 'asc' }];
+    // One cheap query first: which tables have any row at or after the cursor?
+    // Usually none, so a normal sync no longer runs 13 table scans (each holding
+    // a database connection). Tables with rows still get the exact query below.
+    const active = await tablesWithRowsSince(businessId, cursor ? sinceDate : new Date(0));
     const [tableRows, logRows] = await Promise.all([
-        Promise.all(tables.map((t) => t.delegate.findMany({
+        Promise.all(tables.map((t) => !active.has(t.source) ? Promise.resolve([]) : t.delegate.findMany({
             where: whereAfter(t.source),
             ...(t.include ? { include: t.include } : {}),
             take: limit + 1,
@@ -1423,4 +1784,202 @@ export async function pullSyncChanges(businessId, since, requestedLimit = 100) {
         serverTime: nextCursor,
         hasMore,
     };
+}
+// ---------------------------------------------------------------------------
+// Staff accounts (release 1.0.18)
+// ---------------------------------------------------------------------------
+/** Last 10 digits of a phone number. */
+export function staffPhoneKey(raw) {
+    const digits = String(raw ?? '').replace(/\D/g, '');
+    return digits.length > 10 ? digits.slice(-10) : digits;
+}
+async function findStaffAccount(db, businessId, entityId, uid, phone, forDelete = false) {
+    if (uid) {
+        const byUid = await db.staffAccount.findFirst({ where: { businessId, syncUid: uid } });
+        if (byUid)
+            return byUid;
+    }
+    // Fallbacks may only pick a row that is not known as a different record:
+    // a late delete of an old staff entry must not switch off the same person
+    // re-added later (new uid), and phone-local ids differ between phones.
+    // (A save is the newest truth for that phone number, so it takes the row over.)
+    const sameRecord = (row) => row && (!forDelete || !uid || !row.syncUid || row.syncUid === uid) ? row : null;
+    if (phone) {
+        const byPhone = sameRecord(await db.staffAccount.findFirst({ where: { businessId, phone } }));
+        if (byPhone)
+            return byPhone;
+    }
+    const localId = Number.parseInt(String(entityId), 10);
+    if (!phone && Number.isFinite(localId) && localId > 0) {
+        return sameRecord(await db.staffAccount.findFirst({ where: { businessId, localId, syncUid: null } }));
+    }
+    return null;
+}
+export async function upsertStaffAccount(businessId, entityId, uid, data, db = prisma, opts = {}) {
+    const phone = staffPhoneKey(data.phone);
+    if (phone.length < 10)
+        return;
+    const pin = data.pin == null ? '' : String(data.pin).trim();
+    const isActive = !(data.is_active === 0 || data.is_active === false || data.isActive === false || data.inactive === 1);
+    const role = String(data.role ?? 'cashier');
+    const roleTitle = data.role_title ?? data.roleTitle ?? null;
+    const rawPerms = data.permissions;
+    const permissions = rawPerms == null || rawPerms === ''
+        ? null
+        : (typeof rawPerms === 'string' ? rawPerms : JSON.stringify(rawPerms));
+    const localId = Number.parseInt(String(entityId), 10);
+    const existing = await findStaffAccount(db, businessId, entityId, uid, phone);
+    const pinChanged = existing
+        ? (pin ? !(existing.pinHash && await verifyPassword(pin, existing.pinHash)) : !!existing.pinHash)
+        : false;
+    // Removing access, changing the PIN, the role or the permissions signs the
+    // staff member out of their other phones.
+    const revoke = !!existing && (pinChanged ||
+        existing.isActive !== isActive ||
+        existing.role !== role ||
+        (existing.permissions ?? null) !== permissions);
+    const fields = {
+        name: String(data.name ?? existing?.name ?? 'Staff'),
+        phone,
+        role,
+        roleTitle: roleTitle == null ? null : String(roleTitle),
+        permissions,
+        isActive,
+        ...(Number.isFinite(localId) && localId > 0 ? { localId } : {}),
+        ...(uid ? { syncUid: uid } : {}),
+        ...(existing && !pinChanged ? {} : { pinHash: pin ? await hashPassword(pin) : null }),
+    };
+    // Plan limit: the owner counts as one user, so a plan for N users allows
+    // N - 1 active staff (the app checks the same). Checked by the server too,
+    // so a changed phone cannot add more. Removing staff is always allowed.
+    if (opts.enforcePlanLimit !== false && isActive && (!existing || !existing.isActive)) {
+        await assertStaffSeatAvailable(businessId, existing?.id ?? null, db);
+    }
+    if (existing) {
+        // Another row of this business may already hold the new phone number.
+        if (existing.phone !== phone) {
+            await db.staffAccount.deleteMany({ where: { businessId, phone, NOT: { id: existing.id } } });
+        }
+        await db.staffAccount.update({
+            where: { id: existing.id },
+            data: { ...fields, ...(revoke ? { tokenVersion: { increment: 1 } } : {}) },
+        });
+    }
+    else {
+        await db.staffAccount.create({ data: { businessId, ...fields } });
+    }
+}
+export class StaffLimitReachedError extends Error {
+    limit;
+    tier;
+    code = 'SUBSCRIPTION_LIMIT_REACHED';
+    statusCode = 403;
+    constructor(limit, tier) {
+        super(`Your ${tier} plan allows ${limit} user${limit === 1 ? '' : 's'} including the owner. ` +
+            'Remove a staff member or upgrade to add more.');
+        this.limit = limit;
+        this.tier = tier;
+        this.name = 'StaffLimitReachedError';
+    }
+}
+async function assertStaffSeatAvailable(businessId, exceptId, db) {
+    const business = await db.business.findUnique({
+        where: { id: businessId },
+        select: { name: true, phone: true, email: true, owner: { select: { email: true, role: true } } },
+    });
+    if (!business)
+        return;
+    if (isExemptBusiness(business.owner ?? {}, business))
+        return;
+    const status = await getBusinessSubscriptionStatus(businessId, db, { planOnly: true });
+    const limit = status.plan.limits.staffUsers;
+    if (limit === -1)
+        return;
+    const activeStaff = await db.staffAccount.count({
+        where: { businessId, isActive: true, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
+    });
+    if (activeStaff + 1 /* owner */ + 1 /* this one */ > limit) {
+        throw new StaffLimitReachedError(limit, status.planName ?? status.tier);
+    }
+}
+async function deactivateStaffAccount(businessId, entityId, uid, data, db = prisma) {
+    const existing = await findStaffAccount(db, businessId, entityId, uid, staffPhoneKey(data.phone), true);
+    if (!existing || !existing.isActive)
+        return; // already removed: nothing to end
+    await db.staffAccount.update({
+        where: { id: existing.id },
+        // The PIN is a sign-in secret: a removed staff member no longer needs one kept.
+        data: { isActive: false, pinHash: null, tokenVersion: { increment: 1 } },
+    });
+}
+/**
+ * Staff added before staff sign-in existed (or while the server was older)
+ * have no sign-in record yet. Their details are already in the sync history
+ * the owner's phones sent; replaying it in order gives each person their
+ * latest state (added, changed, removed). Safe to run again: it only fills
+ * in or updates sign-in records, never touches any other data.
+ */
+export async function backfillStaffAccounts(db = prisma, businessId) {
+    const items = await db.syncQueueItem.findMany({
+        where: {
+            entity: { in: ['staff', 'staff_member', 'staff_members'] },
+            status: { not: 'superseded' },
+            ...(businessId ? { businessId } : {}),
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { businessId: true, entityId: true, op: true, payload: true },
+    });
+    // Latest entry per person (by uid, else by phone).
+    const latest = new Map();
+    for (const item of items) {
+        let data;
+        try {
+            data = typeof item.payload === 'string' ? JSON.parse(item.payload) : (item.payload ?? {});
+        }
+        catch {
+            continue;
+        }
+        const uid = payloadUid(data, item.entityId);
+        const phone = staffPhoneKey(data.phone);
+        const key = `${item.businessId}|${uid ?? `p:${phone}`}`;
+        const prev = latest.get(key);
+        // A delete payload may lack the phone: keep the one we knew.
+        if (prev && !data.phone && prev.data.phone)
+            data = { ...data, phone: prev.data.phone };
+        latest.set(key, { businessId: item.businessId, entityId: item.entityId, op: String(item.op).toLowerCase(), data, uid });
+    }
+    let created = 0;
+    for (const e of latest.values()) {
+        if (e.op === 'delete' || e.data.is_active === 0 || e.data.is_active === false)
+            continue;
+        const phone = staffPhoneKey(e.data.phone);
+        if (phone.length < 10)
+            continue;
+        // Records the live sync already keeps are left exactly as they are.
+        const exists = await db.staffAccount.findFirst({
+            where: { businessId: e.businessId, OR: [...(e.uid ? [{ syncUid: e.uid }] : []), { phone }] },
+            select: { id: true },
+        });
+        if (exists)
+            continue;
+        // Restoring sign-ins for staff that already exist: never blocked by the plan limit.
+        await upsertStaffAccount(e.businessId, e.entityId, e.uid, e.data, db, { enforcePlanLimit: false });
+        created++;
+    }
+    return { items: items.length, people: latest.size, created };
+}
+/** Staff sign-in: the active staff accounts with this phone whose PIN matches. */
+export async function findStaffForLogin(phoneRaw, pin, businessId) {
+    const phone = staffPhoneKey(phoneRaw);
+    if (phone.length < 10 || !/^\d{4,6}$/.test(pin))
+        return null;
+    const candidates = await prisma.staffAccount.findMany({
+        where: { phone, isActive: true, ...(businessId ? { businessId } : {}) },
+        orderBy: { updatedAt: 'desc' },
+    });
+    for (const c of candidates) {
+        if (c.pinHash && await verifyPassword(pin, c.pinHash))
+            return c;
+    }
+    return null;
 }

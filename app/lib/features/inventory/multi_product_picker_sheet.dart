@@ -148,6 +148,7 @@ class _MultiProductPickerSheetState extends State<MultiProductPickerSheet> {
     final res = await showDialog<double>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
           'Quantity for ${p.name}',

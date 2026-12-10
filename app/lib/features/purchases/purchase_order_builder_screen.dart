@@ -214,6 +214,8 @@ class _PurchaseOrderBuilderScreenState extends State<PurchaseOrderBuilderScreen>
     String searchQuery = '';
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -273,6 +275,8 @@ class _PurchaseOrderBuilderScreenState extends State<PurchaseOrderBuilderScreen>
                       onPressed: () async {
                         Navigator.pop(ctx);
                         await showModalBottomSheet<void>(
+                          showDragHandle: false,
+                          useSafeArea: true,
                           context: context,
                           isScrollControlled: true,
                           builder: (subCtx) => SupplierFormSheet(
@@ -397,6 +401,8 @@ class _PurchaseOrderBuilderScreenState extends State<PurchaseOrderBuilderScreen>
     }
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -433,6 +439,7 @@ class _PurchaseOrderBuilderScreenState extends State<PurchaseOrderBuilderScreen>
           Navigator.pop(context);
           final bizId = widget.businessId ?? context.read<Session>().businessId!;
           await showModalBottomSheet<void>(
+            useSafeArea: true,
             context: context,
             isScrollControlled: true,
             builder: (context) => ProductFormSheet(
@@ -462,6 +469,7 @@ class _PurchaseOrderBuilderScreenState extends State<PurchaseOrderBuilderScreen>
     int selectedGst = l.gstRate;
 
     showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -479,7 +487,7 @@ class _PurchaseOrderBuilderScreenState extends State<PurchaseOrderBuilderScreen>
           return Padding(
             padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
             child: SafeArea(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -794,6 +802,7 @@ class _PurchaseOrderBuilderScreenState extends State<PurchaseOrderBuilderScreen>
                       final result = await showDialog<String>(
                         context: context,
                         builder: (ctx) => AlertDialog(
+        scrollable: true,
                           title: const Text('Edit Purchase Order Number'),
                           content: TextField(
                             controller: ctrl,

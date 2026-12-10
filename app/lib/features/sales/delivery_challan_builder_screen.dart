@@ -185,6 +185,8 @@ class _DeliveryChallanBuilderScreenState extends State<DeliveryChallanBuilderScr
     final bizId = context.read<Session>().businessId;
     if (bizId == null) return;
     showModalBottomSheet<Customer>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -216,6 +218,8 @@ class _DeliveryChallanBuilderScreenState extends State<DeliveryChallanBuilderScr
     }
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -387,6 +391,7 @@ class _DeliveryChallanBuilderScreenState extends State<DeliveryChallanBuilderScr
               showDialog<void>(
                 context: context,
                 builder: (ctx) => AlertDialog(
+        scrollable: true,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   title: const Row(
                     children: [
@@ -619,6 +624,7 @@ class _DeliveryChallanBuilderScreenState extends State<DeliveryChallanBuilderScr
                         ],
                       ] else ...[
                         DropdownButtonFormField<int>(
+                          isExpanded: true,
                           initialValue: customerId,
                           decoration: InputDecoration(
                             hintText: 'Select Client / Consignee',

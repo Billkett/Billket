@@ -15,6 +15,9 @@ model User {
   role         String      @default("owner") // owner, admin, manager, salesman, cashier, accountant, ca
   createdAt    DateTime    @default(now())
   tokenVersion Int         @default(0)
+  /// Terms version and timestamp accepted by this account holder.
+  termsVersion    String?
+  termsAcceptedAt DateTime?
   businesses   Business[]
   auditLogs    AuditLog[]
 }
@@ -736,4 +739,41 @@ model DeviceSyncStatus {
 
   @@unique([businessId, deviceId])
   @@index([businessId, lastSeenAt])
+}
+
+/// Account deletion requests. Personal identifiers are removed when completed.
+model PrivacyRequest {
+  id                  String    @id @default(cuid())
+  kind                String
+  channel             String    @default("app")
+  status              String
+  userId              String?
+  subjectHash         String
+  businessCount       Int       @default(0)
+  retainedPaymentCount Int      @default(0)
+  errorCode           String?
+  createdAt           DateTime  @default(now())
+  completedAt         DateTime?
+
+  @@index([status, createdAt])
+  @@index([subjectHash])
+}
+
+/// Minimal Billket payment records retained for the operator's tax obligations.
+model RetainedPaymentRecord {
+  id          String    @id @default(cuid())
+  orderId     String    @unique
+  paymentId   String?
+  tier        String
+  amount      Int
+  currency    String    @default("INR")
+  orderedAt   DateTime
+  paidAt      DateTime?
+  buyerGstin  String?
+  buyerName   String?
+  buyerState  String?
+  retainUntil DateTime
+  retainedAt  DateTime  @default(now())
+
+  @@index([retainUntil])
 }

@@ -62,6 +62,7 @@ class _QuotationDetailScreenState extends State<QuotationDetailScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Convert to Sale Invoice?'),
         content: Text(
@@ -177,6 +178,7 @@ class _QuotationDetailScreenState extends State<QuotationDetailScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Delete Quotation?'),
         content: Text('Are you sure you want to delete Quotation ${q.number}? This cannot be undone.'),

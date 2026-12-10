@@ -27,6 +27,7 @@ class HardwareScannerDialog extends StatefulWidget {
       return;
     }
     return showModalBottomSheet<void>(
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,

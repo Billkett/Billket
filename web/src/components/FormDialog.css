@@ -1,0 +1,62 @@
+.fd-backdrop { position: fixed; z-index: 70; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(15, 28, 62, 0.34); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: fd-fade 180ms ease-out; }
+@keyframes fd-fade { from { opacity: 0; } to { opacity: 1; } }
+.fd-dialog { display: flex; flex-direction: column; max-height: min(92vh, 900px); overflow: hidden; background: var(--surface); border-radius: 20px; box-shadow: var(--shadow-lg); animation: fd-in 300ms var(--ease-out); }
+@keyframes fd-in { from { opacity: 0; transform: translateY(12px) scale(0.98); } to { opacity: 1; transform: none; } }
+.fd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 24px 16px; border-bottom: 1px solid var(--line); }
+.fd-head h2 { margin: 4px 0 0; font-size: 21px; font-weight: 800; letter-spacing: -0.025em; }
+.fd-kicker { display: inline-flex; align-items: center; gap: 6px; color: var(--brand); font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+.fd-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 14px; padding: 20px 24px; overflow: auto; }
+.fd-body > .is-full, .fd-body > .fd-full { grid-column: 1 / -1; }
+.fd-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.fd-field > span { color: var(--ink-2); font-size: 13px; font-weight: 600; }
+.fd-field > span em { margin-left: 5px; color: var(--subtle); font-style: normal; font-weight: 500; }
+.fd-field > small { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.fd-field > small.fd-field-error { color: var(--danger); }
+.fd-field input, .fd-field select, .fd-field textarea {
+  width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-3); color: var(--ink); font-size: 15px; outline: 0;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur) var(--ease), background var(--dur-fast) var(--ease);
+}
+.fd-field textarea { padding: 10px 12px; resize: vertical; min-height: 76px; line-height: 1.5; }
+.fd-field input:focus, .fd-field select:focus, .fd-field textarea:focus { border-color: var(--brand); background: var(--surface); box-shadow: 0 0 0 3px var(--brand-ring); }
+.fd-field.has-error input, .fd-field.has-error select { border-color: var(--danger); background: var(--danger-soft); }
+.fd-amount { position: relative; }
+.fd-amount > i { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); font-style: normal; font-weight: 600; }
+.fd-amount input { padding-left: 28px; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.fd-segment { display: grid; gap: 3px; padding: 3px; border-radius: 10px; background: var(--surface-3); border: 1px solid var(--line); }
+.fd-segment button { min-height: 36px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fd-segment button.active { background: var(--surface); color: var(--brand); box-shadow: 0 1px 3px rgba(15, 28, 62, 0.12); }
+.fd-section-title { grid-column: 1 / -1; margin: 4px 0 -4px; color: var(--ink); font-size: 14px; font-weight: 700; }
+.fd-callout { grid-column: 1 / -1; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--brand-soft); color: var(--brand-ink); font-size: 13px; line-height: 1.5; }
+.fd-callout.is-warn { background: var(--warning-soft); color: var(--warning); }
+.fd-callout svg { flex: none; margin-top: 2px; }
+.fd-error { margin: 0 24px 4px; padding: 10px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 13px; line-height: 1.5; }
+.fd-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--surface-2); }
+.fd-note { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.fd-actions { display: flex; flex: none; gap: 8px; }
+.fd-danger { background: var(--danger) !important; border-color: var(--danger) !important; box-shadow: 0 8px 20px -8px rgba(220, 38, 38, 0.5) !important; }
+
+/* Selectable bill list (payments) */
+.fd-bills { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; }
+.fd-bill { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); cursor: pointer; transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease); }
+.fd-bill:hover { border-color: var(--line-strong); }
+.fd-bill.is-selected { border-color: var(--brand); background: var(--brand-soft); }
+.fd-bill input { width: 18px; height: 18px; flex: none; accent-color: var(--brand); }
+.fd-bill > span { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.fd-bill b { color: var(--ink); font-size: 14px; }
+.fd-bill small { color: var(--muted); font-size: 12px; }
+.fd-bill em { color: var(--ink); font-style: normal; font-weight: 700; font-variant-numeric: tabular-nums; }
+.fd-empty { grid-column: 1 / -1; padding: 14px; border-radius: 10px; background: var(--surface-2); color: var(--muted); font-size: 13px; text-align: center; }
+
+@media (max-width: 640px) {
+  .fd-backdrop { align-items: end; padding: 8px; }
+  .fd-dialog { max-height: 94vh; border-radius: 22px 22px 16px 16px; }
+  .fd-head, .fd-body { padding-left: 16px; padding-right: 16px; }
+  .fd-body { grid-template-columns: 1fr; }
+  .fd-foot { flex-direction: column; align-items: stretch; padding: 12px 16px; }
+  .fd-actions > * { flex: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .fd-backdrop, .fd-dialog { animation: none; } }
+/* A grouped block of fields inside a dialog: same two-column layout as the dialog body */
+.fd-body > .fd-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 14px; }
+.fd-grid > .is-full { grid-column: 1 / -1; }
+@media (max-width: 560px) { .fd-body > .fd-grid { grid-template-columns: 1fr; } }

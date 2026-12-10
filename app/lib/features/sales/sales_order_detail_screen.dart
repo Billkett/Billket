@@ -111,6 +111,7 @@ class _SalesOrderDetailScreenState extends State<SalesOrderDetailScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Convert to Sale Invoice?'),
         content: Text(
@@ -182,6 +183,7 @@ class _SalesOrderDetailScreenState extends State<SalesOrderDetailScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Delete Sell Order?'),
         content: Text('Are you sure you want to delete Sell Order ${o.number}? This cannot be undone.'),

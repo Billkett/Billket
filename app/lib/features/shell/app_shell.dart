@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../../core/staff_permissions.dart';
 import '../../core/client_platform.dart';
 import '../subscription/plan_gate.dart';
@@ -7,7 +8,7 @@ import 'package:provider/provider.dart';
 import '../../core/razorpay_service.dart';
 import '../../core/session.dart';
 import '../../sync/sync_engine.dart';
-import '../../sync/sync_badge.dart';
+import '../../sync/sync_progress_screen.dart';
 import '../../utils/widgets.dart';
 import '../customers/customer_form.dart';
 import '../dashboard/dashboard_screen.dart';
@@ -17,7 +18,6 @@ import '../inventory/product_list_screen.dart';
 import '../more/more_screen.dart';
 import '../payments/payment_form.dart';
 import '../purchases/purchase_builder_screen.dart';
-import '../reports/reports_menu_screen.dart';
 import '../reports/reports_screen.dart';
 import '../sales/invoice_builder_screen.dart';
 import '../sales/quotation_builder_screen.dart';
@@ -42,14 +42,23 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   int _index = 0;
+  final FabVisibility _fab = FabVisibility();
   // bumped after a quick action writes, to force the visible tab to reload
   int _dataVersion = 0;
+  // Outlined when idle, the filled version of the same icon when selected.
   static const _icons = [
-    Icons.home_filled,
-    Icons.people_alt_outlined,
+    Icons.home_outlined,
+    Icons.people_outline_rounded,
     Icons.inventory_2_outlined,
-    Icons.bar_chart_rounded,
-    Icons.more_horiz_rounded,
+    Icons.insert_chart_outlined_rounded,
+    Icons.grid_view_outlined,
+  ];
+  static const _selectedIcons = [
+    Icons.home_rounded,
+    Icons.people_rounded,
+    Icons.inventory_2_rounded,
+    Icons.insert_chart_rounded,
+    Icons.grid_view_rounded,
   ];
 
   /// Changes from another phone were applied: reload the visible tab.
@@ -57,8 +66,14 @@ class _AppShellState extends State<AppShell> {
     if (mounted) setState(() => _dataVersion++);
   }
 
+  // Leaving the app uploads what is waiting and tells the other devices this
+  // phone is up to date; coming back syncs straight away.
+  AppLifecycleListener? _lifecycle;
+
   @override
   void dispose() {
+    _lifecycle?.dispose();
+    _fab.dispose();
     SyncEngine.instance.remoteDataVersion.removeListener(_onRemoteData);
     super.dispose();
   }
@@ -67,12 +82,30 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     SyncEngine.instance.remoteDataVersion.addListener(_onRemoteData);
+    _lifecycle = AppLifecycleListener(
+      onPause: () => SyncEngine.instance.onAppPaused(),
+      onResume: SyncEngine.instance.onAppResumed,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SyncEngine.instance.refreshPending();
       final session = context.read<Session>();
       if (session.isCloudLinked) {
         SyncEngine.instance.startAutoSync();
-        SyncEngine.instance.syncNow(force: true);
+        // First time on this phone, or a phone with many changes never
+        // uploaded (Free / Starter before Billket went online-only): show the
+        // full transfer screen. Afterwards the opening sync runs quietly.
+        unawaited(() async {
+          final before = await SyncEngine.instance.hasDownloadedBefore();
+          await SyncEngine.instance.refreshPending();
+          return before && SyncEngine.instance.pendingCount <= 20;
+        }().then((before) {
+          if (!mounted) return;
+          if (before) {
+            SyncEngine.instance.syncNow(force: true);
+          } else {
+            SyncProgressScreen.run(context, firstTime: true);
+          }
+        }));
         // A plan payment whose confirmation was cut off is finished now.
         RazorpayService.instance.retryPendingConfirmations(session.token);
       }
@@ -80,21 +113,10 @@ class _AppShellState extends State<AppShell> {
     });
   }
 
-  Future<void> _syncNow() async {
-    await SyncEngine.instance.syncNow(force: true);
-    if (mounted) {
-      final sync = SyncEngine.instance;
-      if (sync.lastError != null) {
-        showAppMessage(context, 'Sync error: ${sync.lastError}', error: true);
-      } else {
-        final summary = sync.lastSyncResultSummary ?? 'Up to date';
-        showAppMessage(context, 'Cloud sync complete: $summary');
-      }
-    }
-  }
 
   void _openQuickActions() {
     showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       builder: (sheetContext) => QuickActionSheet(
         onTap: (action) {
@@ -118,6 +140,7 @@ class _AppShellState extends State<AppShell> {
     if (action.startsWith('Expense:')) {
       final category = action.substring('Expense:'.length);
       showModalBottomSheet<void>(
+        useSafeArea: true,
         context: context,
         isScrollControlled: true,
         builder: (_) => ExpenseFormSheet(
@@ -300,18 +323,23 @@ class _AppShellState extends State<AppShell> {
       case 'Party':
       case 'Customer':
         showModalBottomSheet<void>(
+          showDragHandle: false,
+          useSafeArea: true,
             context: context,
             isScrollControlled: true,
             builder: (_) => CustomerFormSheet(
                 onSaved: _reloadTabs, businessId: session.businessId!));
       case 'Supplier':
         showModalBottomSheet<void>(
+          showDragHandle: false,
+          useSafeArea: true,
             context: context,
             isScrollControlled: true,
             builder: (_) => SupplierFormSheet(
                 onSaved: _reloadTabs, businessId: session.businessId!));
       case 'Product':
         showModalBottomSheet<void>(
+          useSafeArea: true,
             context: context,
             isScrollControlled: true,
             builder: (_) => ProductFormSheet(
@@ -336,25 +364,13 @@ class _AppShellState extends State<AppShell> {
       l10n.text('reports'),
       l10n.text('more'),
     ];
-    return Scaffold(
+    return (Scaffold(
       appBar: _index == 0
           ? null
           : AppBar(
-              title: Row(children: [
-                Text(titles[_index]),
-                const SizedBox(width: 12),
-                SyncBadge(onTap: _syncNow),
-              ]),
+              // Sync status lives in its own card on the More tab, not here.
+              title: Text(titles[_index]),
               actions: [
-                if (_index == 3)
-                  IconButton(
-                    tooltip: 'All Reports & Statements',
-                    icon: const Icon(Icons.menu_book_rounded),
-                    onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                            builder: (_) => const ReportsMenuScreen())),
-                  ),
                 if (session.hasPin)
                   IconButton(
                     tooltip: 'Lock app',
@@ -432,7 +448,9 @@ class _AppShellState extends State<AppShell> {
             ),
       floatingActionButton: (_index == 0 || _index == 3)
           ? null
-          : Column(
+          : HideableFab(
+              visible: _fab,
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
@@ -467,8 +485,11 @@ class _AppShellState extends State<AppShell> {
                 ),
               ],
             ),
+            ),
       body: SafeArea(
-        child: IndexedStack(
+        child: NotificationListener<ScrollNotification>(
+          onNotification: _fab.handle,
+          child: IndexedStack(
           index: _index,
           children: [
             DashboardScreen(
@@ -484,20 +505,23 @@ class _AppShellState extends State<AppShell> {
             MoreTab(key: ValueKey('more-$_dataVersion-${session.localeCode}')),
           ],
         ),
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() {
           _index = i;
+          _fab.value = true;
         }),
         destinations: List.generate(
             titles.length,
             (i) => NavigationDestination(
                   icon: Icon(_icons[i]),
+                  selectedIcon: Icon(_selectedIcons[i]),
                   label: titles[i],
                 )),
       ),
-    );
+    ));
   }
 
   void _showUserSessionSwitcher(BuildContext context, Session session) {
@@ -530,6 +554,8 @@ class _AppShellState extends State<AppShell> {
     }
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
@@ -763,7 +789,7 @@ class QuickActionSheet extends StatelessWidget {
     row1.retainWhere(allowed);
     row2.retainWhere(allowed);
     row3.retainWhere(allowed);
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Text(l10n.text('quick_actions'),
@@ -772,36 +798,51 @@ class QuickActionSheet extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: row1
-              .map((a) => QuickAction(
-                    icon: a['icon'] as IconData,
-                    label: a['label'] as String,
-                    color: a['c'] as Color,
-                    onTap: () => onTap(a['action'] as String),
+              // Tiles share the row, so four fit on a small phone.
+              .map((a) => Expanded(
+                    child: QuickAction(
+                      icon: a['icon'] as IconData,
+                      label: a['label'] as String,
+                      color: a['c'] as Color,
+                      onTap: () => onTap(a['action'] as String),
+                    ),
                   ))
+              .followedBy(const [Expanded(child: SizedBox()), Expanded(child: SizedBox()), Expanded(child: SizedBox())])
+              .take(4)
               .toList(),
         ),
         const SizedBox(height: 14),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: row2
-              .map((a) => QuickAction(
-                    icon: a['icon'] as IconData,
-                    label: a['label'] as String,
-                    color: a['c'] as Color,
-                    onTap: () => onTap(a['action'] as String),
+              // Tiles share the row, so four fit on a small phone.
+              .map((a) => Expanded(
+                    child: QuickAction(
+                      icon: a['icon'] as IconData,
+                      label: a['label'] as String,
+                      color: a['c'] as Color,
+                      onTap: () => onTap(a['action'] as String),
+                    ),
                   ))
+              .followedBy(const [Expanded(child: SizedBox()), Expanded(child: SizedBox()), Expanded(child: SizedBox())])
+              .take(4)
               .toList(),
         ),
         const SizedBox(height: 14),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: row3
-              .map((a) => QuickAction(
-                    icon: a['icon'] as IconData,
-                    label: a['label'] as String,
-                    color: a['c'] as Color,
-                    onTap: () => onTap(a['action'] as String),
+              // Tiles share the row, so four fit on a small phone.
+              .map((a) => Expanded(
+                    child: QuickAction(
+                      icon: a['icon'] as IconData,
+                      label: a['label'] as String,
+                      color: a['c'] as Color,
+                      onTap: () => onTap(a['action'] as String),
+                    ),
                   ))
+              .followedBy(const [Expanded(child: SizedBox()), Expanded(child: SizedBox()), Expanded(child: SizedBox())])
+              .take(4)
               .toList(),
         ),
         if (session.has(StaffPermission.expenses)) ...[
@@ -821,8 +862,11 @@ class QuickActionSheet extends StatelessWidget {
             ],
           ),
         ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        // Wraps to a second line when the four buttons don't fit.
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
           children: [
             _quickExpenseBtn(l10n.text('rent'), 'Expense:Rent', Icons.apartment_rounded, const Color(0xFF3949AB)),
             _quickExpenseBtn(l10n.text('staff_salary'), 'Expense:Staff Salary', Icons.badge_outlined, const Color(0xFF00897B)),

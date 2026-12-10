@@ -57,8 +57,12 @@ android {
         release {
             // Use release signing config if key.properties is present; otherwise fail fast
             // (do NOT silently fall back to debug signing for Play Store builds).
+            // Only a release build needs the key: debug runs (flutter run) work without it.
+            val buildingRelease = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) || it.contains("bundle", ignoreCase = true) }
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
+            } else if (!buildingRelease) {
+                null
             } else {
                 throw GradleException(
                     "key.properties not found. Cannot build a release AAB without a " +

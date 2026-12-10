@@ -1,0 +1,12 @@
+.cam-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 16px; background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(6px); animation: fade-in var(--dur-fast, 160ms) ease-out; }
+.cam-dialog { width: min(460px, 100%); overflow: hidden; border-radius: 20px; background: var(--surface); box-shadow: var(--shadow-lg, 0 24px 60px rgba(15, 23, 42, 0.3)); }
+.cam-dialog header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 14px 20px; border-bottom: 1px solid var(--line); color: var(--ink); font-size: 16px; }
+.cam-view { position: relative; aspect-ratio: 4 / 3; background: #0b1020; }
+.cam-view video { width: 100%; height: 100%; object-fit: cover; }
+.cam-frame { position: absolute; inset: 28% 14%; border: 2px solid rgba(255, 255, 255, 0.9); border-radius: 14px; box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.35); }
+.cam-frame::after { content: ''; position: absolute; left: 6%; right: 6%; top: 50%; height: 2px; background: #22c55e; box-shadow: 0 0 12px #22c55e; animation: cam-sweep 1.6s ease-in-out infinite alternate; }
+@keyframes cam-sweep { from { transform: translateY(-38px); } to { transform: translateY(38px); } }
+.cam-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: #fff; font-size: 14px; text-align: center; }
+.cam-overlay.is-error { color: #fecaca; }
+.cam-dialog p { margin: 0; padding: 14px 20px 18px; color: var(--muted); font-size: 13.5px; }
+@media (prefers-reduced-motion: reduce) { .cam-frame::after { animation: none; } }

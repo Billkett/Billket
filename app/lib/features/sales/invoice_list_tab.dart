@@ -126,6 +126,7 @@ class _TransactionListTabState extends State<TransactionListTab> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: Text('Cancel payment of ${formatPaise(tx.amount)}?'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
           const Text(
@@ -213,6 +214,8 @@ class _TransactionListTabState extends State<TransactionListTab> {
     }
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -260,7 +263,7 @@ class _TransactionListTabState extends State<TransactionListTab> {
                     ),
                   ),
                   Text(
-                    tx.date,
+                    displayDate(tx.date),
                     style: const TextStyle(color: StitchColors.textSecondary, fontSize: 13, fontWeight: FontWeight.w600),
                   ),
                 ],
@@ -478,6 +481,8 @@ class _TransactionListTabState extends State<TransactionListTab> {
 
   void _showDateFilterSheet() {
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -1046,7 +1051,7 @@ class _TransactionListTabState extends State<TransactionListTab> {
                                           ),
                                           const SizedBox(height: 3),
                                           Text(
-                                            '${item.partyName ?? 'Direct'} • ${item.date} • ${item.paymentMode ?? 'Cash'}',
+                                            '${item.partyName ?? 'Direct'} • ${displayDate(item.date)} • ${item.paymentMode ?? 'Cash'}',
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary),
@@ -1059,10 +1064,21 @@ class _TransactionListTabState extends State<TransactionListTab> {
                                       crossAxisAlignment: CrossAxisAlignment.end,
                                       children: [
                                         Text(
-                                          '$prefix${formatPaise(item.amount)}',
-                                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: amountColor),
+                                          item.status.toLowerCase() == 'cancelled'
+                                              ? (item.amount == 0 ? '—' : formatPaise(item.amount))
+                                              : '$prefix${formatPaise(item.amount)}',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 14,
+                                            color: item.status.toLowerCase() == 'cancelled' ? StitchColors.textSecondary : amountColor,
+                                            decoration: item.status.toLowerCase() == 'cancelled' && item.amount != 0
+                                                ? TextDecoration.lineThrough
+                                                : null,
+                                          ),
                                         ),
-                                        if (item.type == TransactionType.sale &&
+                                        if (item.status.toLowerCase() == 'cancelled')
+                                          const SizedBox.shrink()
+                                        else if (item.type == TransactionType.sale &&
                                             item.paidAmount != null &&
                                             item.paidAmount! > 0 &&
                                             item.paidAmount! < item.amount) ...[

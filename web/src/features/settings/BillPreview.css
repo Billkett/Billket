@@ -1,0 +1,49 @@
+/* Floating live preview for Settings → Bill design */
+.bp-float {
+  --bp-accent: var(--brand);
+  position: fixed; z-index: 40; bottom: 20px; left: calc(var(--sidebar-w, 0px) + 20px);
+  display: flex; flex-direction: column; gap: 8px; padding: 10px;
+  border: 1px solid var(--line); border-radius: 18px;
+  background: color-mix(in srgb, var(--surface, #fff) 92%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: 0 1px 2px rgba(15, 28, 62, 0.06), 0 24px 48px -16px rgba(15, 28, 62, 0.35);
+  animation: bp-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes bp-in { from { opacity: 0; transform: translateY(14px) scale(0.97); } to { opacity: 1; transform: none; } }
+
+.bp-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 2px; }
+.bp-live { display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--bp-accent) 12%, transparent); color: var(--bp-accent); font-size: 11px; font-weight: 700; }
+.bp-live i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: bp-pulse 1.6s ease-in-out infinite; }
+@keyframes bp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.bp-head b { flex: 1; min-width: 0; overflow: hidden; color: var(--ink); font-size: 12.5px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.bp-head button { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; transition: background 150ms, color 150ms; }
+.bp-head button:hover { background: var(--surface-2); color: var(--ink); }
+.bp-head button:focus-visible { outline: 0; box-shadow: 0 0 0 3px var(--brand-ring); }
+
+.bp-viewport { position: relative; overflow: hidden auto; border-radius: 10px; background: #fff; box-shadow: inset 0 0 0 1px var(--line); transition: height 260ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 300ms; scrollbar-width: thin; }
+.bp-scale { transform-origin: top left; pointer-events: none; user-select: none; }
+.bp-paper { background: #fff; }
+.bp-paper .ps-sheet { padding: 30px 32px 26px; }
+.bp-paper .ps-look-band .ps-head { margin: -30px -32px 0; padding: 24px 32px 18px; }
+.bp-paper .ps-look-compact { padding: 16px 12px !important; }
+.bp-ring { position: absolute; inset: -1px; border-radius: 18px; pointer-events: none; animation: bp-ring 700ms ease-out; opacity: 0; }
+@keyframes bp-ring { 0% { opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--bp-accent) 55%, transparent); } 100% { opacity: 0; box-shadow: 0 0 0 10px color-mix(in srgb, var(--bp-accent) 0%, transparent); } }
+
+.bp-foot { margin: 0; padding: 0 2px; color: var(--muted); font-size: 11px; }
+
+.bp-pill { position: fixed; z-index: 40; bottom: 20px; left: calc(var(--sidebar-w, 0px) + 20px); display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 600; cursor: pointer; box-shadow: 0 12px 28px -12px rgba(15, 28, 62, 0.35); animation: bp-in 260ms ease-out; }
+.bp-pill svg { color: var(--bp-accent, var(--brand)); }
+.bp-pill:hover { transform: translateY(-1px); }
+
+@media (max-width: 1024px) { .bp-float, .bp-pill { left: 16px; bottom: 92px; } }
+@media (max-width: 640px) { .bp-float { left: 10px; right: 10px; bottom: 84px; } .bp-pill { left: auto; right: 14px; bottom: 84px; } }
+@media (prefers-reduced-motion: reduce) { .bp-float, .bp-pill { animation: none; transition: none; } .bp-live i, .bp-ring { animation: none; } }
+@media print { .bp-float, .bp-pill { display: none !important; } }
+
+/* Drag the card by its title bar (mouse or finger); the grip also moves it with the arrow keys. */
+.bp-head { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.bp-head .bp-grip { cursor: grab; margin-left: -4px; }
+.bp-dragging { transition: none; box-shadow: 0 1px 2px rgba(15, 28, 62, 0.08), 0 32px 64px -18px rgba(15, 28, 62, 0.45); }
+.bp-dragging, .bp-dragging .bp-head, .bp-dragging .bp-grip { cursor: grabbing; }
+.bp-moved { animation: none; }

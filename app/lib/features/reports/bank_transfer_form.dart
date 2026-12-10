@@ -80,12 +80,14 @@ class _BankTransferFormState extends State<BankTransferForm> {
               padding: const EdgeInsets.all(16),
               child: Column(children: [
                 DropdownButtonFormField<int>(
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'From Account'),
                   items: accounts?.map((a) => DropdownMenuItem(value: a.id, child: Text(a.bankName))).toList(),
                   onChanged: (v) => setState(() => fromId = v),
                 ),
                 const SizedBox(height: 16),
                 DropdownButtonFormField<int>(
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'To Account'),
                   items: accounts?.map((a) => DropdownMenuItem(value: a.id, child: Text(a.bankName))).toList(),
                   onChanged: (v) => setState(() => toId = v),

@@ -261,6 +261,7 @@ class ReminderNotifications {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
         icon: const Icon(Icons.alarm_on_rounded, color: StitchColors.primary, size: 40),
         title: const Text('Ring reminders on time', textAlign: TextAlign.center),

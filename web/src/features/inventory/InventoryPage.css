@@ -1,0 +1,60 @@
+.inventory-page { max-width: 1320px; margin: 0 auto; }
+
+/* Metrics */
+.inventory-metric { display: flex; align-items: center; gap: 14px; }
+.inventory-metric > span:last-child { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.inventory-metric small { color: var(--muted); font-size: 13px; font-weight: 550; }
+.inventory-metric b { color: var(--ink); font-size: 26px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.inventory-metric em { font-style: normal; color: var(--muted); font-size: 13px; }
+
+/* Flutter's inventory dashboard tints the warning cards: amber for low stock, red for out of stock */
+.inventory-metric.tone-peach { background: linear-gradient(180deg, #fffaf2, var(--surface) 70%); border-color: #fde8c8; }
+.inventory-metric.tone-peach small { color: var(--warning); }
+.inventory-metric.tone-paid { background: linear-gradient(180deg, #fff6f6, var(--surface) 70%); border-color: #f9d9d9; }
+.inventory-metric.tone-paid small { color: var(--danger); }
+.inventory-metric.tone-paid b { color: #b91c1c; }
+
+/* Toolbar */
+.inventory-toolbar { display: flex; align-items: center; gap: 14px; padding: 0 24px 16px; }
+.inventory-search { flex: 1; max-width: 400px; }
+.inventory-result-count { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; }
+
+/* Table */
+.product-table { min-width: 780px; }
+.product-table tbody tr { cursor: pointer; }
+.product-table td { white-space: nowrap; }
+.product-table td:first-child { min-width: 260px; }
+.product-avatar { display: inline-grid; vertical-align: middle; place-items: center; width: 40px; height: 40px; margin-right: 12px; border-radius: 12px; background: linear-gradient(140deg, var(--brand-soft), var(--brand-soft-2)); color: var(--brand); }
+.product-main { display: inline-flex; vertical-align: middle; flex-direction: column; gap: 1px; max-width: calc(100% - 56px); white-space: normal; }
+.product-main b { color: var(--ink); font-size: 15px; font-weight: 600; }
+.product-main small { color: var(--muted); font-size: 13px; }
+.product-sku { display: block; color: var(--ink-2); font-size: 14px; font-weight: 550; font-family: var(--mono); letter-spacing: -0.01em; }
+.product-table td > small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; }
+.product-price { color: var(--ink) !important; font-weight: 650; font-variant-numeric: tabular-nums; }
+.stock-badge { text-transform: none; font-variant-numeric: tabular-nums; }
+.stock-badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.product-open { display: inline-block; color: var(--subtle); font-size: 22px; line-height: 1; transition: transform var(--dur) var(--ease), color var(--dur-fast) var(--ease); }
+.product-table tbody tr:hover .product-open { color: var(--brand); transform: translateX(3px); }
+
+/* Detail */
+.product-detail-top { padding: 28px 24px 20px; text-align: center; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--surface-2), var(--surface)); }
+.product-avatar-large { width: 64px; height: 64px; margin: 0 auto 12px; border-radius: 20px; }
+.product-detail-top h2 { margin: 0 0 2px; font-size: 22px; font-weight: 700; letter-spacing: -0.025em; }
+.product-detail-top p { margin: 0; color: var(--muted); font-size: 14px; }
+.product-detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 18px 24px; }
+.product-detail-grid > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
+.product-detail-grid small { color: var(--muted); font-size: 12px; font-weight: 550; }
+.product-detail-grid b { color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.product-detail-grid .product-description { grid-column: 1 / -1; }
+.product-detail-note { display: flex; align-items: center; gap: 8px; margin: 0 24px 16px; color: var(--muted); font-size: 13px; }
+.product-detail-note svg { flex: none; color: var(--warning); }
+
+/* Form currency adornment */
+.product-form-grid label > span { position: absolute; right: 14px; top: 38px; color: var(--muted); font-size: 14px; pointer-events: none; }
+.product-form-grid label:has(> span) input { padding-right: 34px; }
+
+@media (max-width: 760px) {
+  .inventory-toolbar { flex-wrap: wrap; padding: 0 16px 14px; gap: 10px; }
+  .inventory-search { flex-basis: 100%; max-width: none; }
+  .product-detail-grid { padding: 16px 18px; }
+}

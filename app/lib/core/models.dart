@@ -2428,6 +2428,9 @@ class TrendInfo {
   final bool isNegative;
   final String formatted;
 
+  /// No real change (shown as a grey "No change", not a green 0.0% rise).
+  bool get isFlat => percent.abs() < 0.05;
+
   static TrendInfo compute(num current, num previous) {
     if (previous == 0) {
       if (current > 0) return const TrendInfo(percent: 100.0, isNegative: false, formatted: '+100%');

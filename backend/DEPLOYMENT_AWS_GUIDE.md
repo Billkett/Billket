@@ -118,8 +118,8 @@ flowchart TD
    ```env
    PORT=4000
    NODE_ENV=production
-   JWT_SECRET=billket_jwt_secret_production_ready_secure_2026
-   DATABASE_URL=postgresql://billket_user:billket_secure_password_2026@postgres:5432/billket_db?schema=public
+   JWT_SECRET=<64+ random characters, from AWS Secrets Manager>
+   DATABASE_URL=postgresql://billket_user:<DB_PASSWORD from AWS Secrets Manager>@postgres:5432/billket_db?schema=public
 
    # Executive Admin Dashboard Credentials (SECURE THESE - REQUIRED)
     ADMIN_EMAIL=admin@pricepilot.in

@@ -99,6 +99,7 @@ class _StaffListScreenState extends State<StaffListScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Deactivate Staff Member?'),
         content: Text('Are you sure you want to deactivate ${s.name}? They will lose access to billing.'),
         actions: [

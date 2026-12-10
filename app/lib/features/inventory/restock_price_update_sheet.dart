@@ -26,6 +26,8 @@ class RestockPriceUpdateSheet extends StatefulWidget {
   }) async {
     if (items.isEmpty) return;
     await showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -52,6 +54,8 @@ class RestockPriceUpdateSheet extends StatefulWidget {
     }
     if (context.mounted) {
       await showModalBottomSheet<void>(
+        showDragHandle: false,
+        useSafeArea: true,
         context: context,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
@@ -177,9 +181,10 @@ class _RestockPriceUpdateSheetState extends State<RestockPriceUpdateSheet> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       padding: EdgeInsets.fromLTRB(16, 12, 16, media.viewInsets.bottom + 16),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      // One scrolling list (header, items, buttons): with the keyboard up on a
+      // small phone, the header and buttons alone can be taller than the space.
+      child: ListView(
+        shrinkWrap: true,
         children: [
           Center(
             child: Container(
@@ -227,7 +232,7 @@ class _RestockPriceUpdateSheetState extends State<RestockPriceUpdateSheet> {
             ],
           ),
           const Divider(height: 20),
-          Flexible(
+          SizedBox(
             child: _items.isEmpty
                 ? const Padding(
                     padding: EdgeInsets.all(24),
@@ -235,6 +240,7 @@ class _RestockPriceUpdateSheetState extends State<RestockPriceUpdateSheet> {
                   )
                 : ListView.builder(
                     shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
                     itemCount: _items.length,
                     itemBuilder: (ctx, i) {
                       final item = _items[i];
@@ -296,7 +302,7 @@ class _RestockPriceUpdateSheetState extends State<RestockPriceUpdateSheet> {
                                               borderRadius: BorderRadius.circular(4),
                                             ),
                                             child: Text(
-                                              'Cost: ₹${formatPaise(item.newPurchasePrice)}',
+                                              'Cost: ${formatPaise(item.newPurchasePrice)}',
                                               style: const TextStyle(
                                                 fontSize: 10.5,
                                                 fontWeight: FontWeight.w700,
@@ -306,7 +312,7 @@ class _RestockPriceUpdateSheetState extends State<RestockPriceUpdateSheet> {
                                           ),
                                           if (item.oldPurchasePrice > 0 && item.oldPurchasePrice != item.newPurchasePrice)
                                             Text(
-                                              'Prev Cost: ₹${formatPaise(item.oldPurchasePrice)}',
+                                              'Prev Cost: ${formatPaise(item.oldPurchasePrice)}',
                                               style: const TextStyle(fontSize: 10.5, color: Colors.grey),
                                             ),
                                         ],

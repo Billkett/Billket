@@ -29,7 +29,7 @@ class PlanLockedScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: Text(featureName)),
       body: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(28),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -184,7 +184,7 @@ class DesktopPlanLockedScreen extends StatelessWidget {
                           onPressed: () => UpgradePaywallSheet.show(
                             context,
                             featureName: 'Billket on computer',
-                            description: 'Use Billket on a Windows computer or in a browser.',
+                            description: 'Use Billket in a web browser on your computer.',
                             requiredTier: SubscriptionTier.silver,
                           ),
                           icon: const Icon(Icons.workspace_premium_rounded),
@@ -374,7 +374,7 @@ Future<void> showNoPermission(BuildContext context, StaffPermission permission) 
     builder: (ctx) => Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
       clipBehavior: Clip.antiAlias,
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -415,7 +415,7 @@ Future<void> showNoPermission(BuildContext context, StaffPermission permission) 
             ),
           ),
         ],
-      ),
+      )),
     ),
   );
 }

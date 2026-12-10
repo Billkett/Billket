@@ -85,6 +85,8 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
     String acctType = existing?.accountType ?? 'Current';
 
     showModalBottomSheet(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -160,6 +162,7 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
                       const SizedBox(width: 10),
                       Expanded(
                         child: DropdownButtonFormField<String>(
+                          isExpanded: true,
                           initialValue: acctType,
                           decoration: const InputDecoration(
                             labelText: 'Type',
@@ -251,6 +254,7 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: fromAccount,
                   decoration: const InputDecoration(labelText: 'From Account', border: OutlineInputBorder()),
                   items: [
@@ -267,6 +271,7 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: toAccount,
                   decoration: const InputDecoration(labelText: 'To Account', border: OutlineInputBorder()),
                   items: [
@@ -351,6 +356,8 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
     int? selectedBankAccountId = accounts.isNotEmpty ? accounts.first.account.id : null;
 
     showModalBottomSheet(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -415,6 +422,7 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
                   const SizedBox(height: 12),
                   if (accounts.isNotEmpty)
                     DropdownButtonFormField<int>(
+                      isExpanded: true,
                       initialValue: selectedBankAccountId,
                       decoration: const InputDecoration(labelText: 'Target Bank Account', border: OutlineInputBorder()),
                       items: [
@@ -496,6 +504,7 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Mark Cheque as Bounced', style: TextStyle(fontWeight: FontWeight.w800)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -548,6 +557,8 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
     if (bizId == null) return;
 
     showModalBottomSheet(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -1376,7 +1387,7 @@ class _CashBankHubScreenState extends State<CashBankHubScreen> with SingleTicker
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      'Date: ${chq.date}${chq.clearingDate != null ? ' • Cleared: ${chq.clearingDate}' : ''}',
+                                      'Date: ${displayDate(chq.date)}${chq.clearingDate != null ? ' • Cleared: ${displayDate(chq.clearingDate)}' : ''}',
                                       style: const TextStyle(fontSize: 11, color: StitchColors.textSecondary),
                                     ),
                                     if (isBounced && chq.bounceReason != null) ...[

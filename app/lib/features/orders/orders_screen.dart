@@ -106,6 +106,7 @@ class _OrdersScreenState extends State<OrdersScreen> with SingleTickerProviderSt
 
   void _openCreateOrderSheet() {
     showModalBottomSheet<void>(
+      showDragHandle: false,
       context: context,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(

@@ -106,6 +106,93 @@ class SyncService {
     }
   }
 
+  /// Reserves the next bill number in the business-wide series. The server
+  /// hands numbers out one at a time, so two phones (or a phone and the web)
+  /// can never get the same one. Null when the server cannot answer.
+  Future<String?> nextInvoiceNumber(dynamic businessId, String prefix) async {
+    try {
+      final response = await _client.post(
+        '/api/v1/invoice-numbers/next',
+        {'prefix': prefix},
+        headers: {'X-Business-Id': businessId.toString()},
+        timeout: const Duration(seconds: 8),
+      );
+      if (response.statusCode != 200) return null;
+      final number = (jsonDecode(response.body) as Map)['number'];
+      return number is String && number.isNotEmpty ? number : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The number the next bill will most likely get (nothing is reserved).
+  Future<String?> peekInvoiceNumber(dynamic businessId, String prefix) async {
+    try {
+      final response = await _client.get(
+        '/api/v1/invoice-numbers/peek?prefix=${Uri.encodeQueryComponent(prefix)}',
+        headers: {'X-Business-Id': businessId.toString()},
+        timeout: const Duration(seconds: 5),
+      );
+      if (response.statusCode != 200) return null;
+      final number = (jsonDecode(response.body) as Map)['number'];
+      return number is String && number.isNotEmpty ? number : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Whether a number typed by hand is free on every device. Null when the
+  /// server cannot answer.
+  Future<bool?> invoiceNumberAvailable(dynamic businessId, String number) async {
+    try {
+      final response = await _client.get(
+        '/api/v1/invoice-numbers/check?number=${Uri.encodeQueryComponent(number)}',
+        headers: {'X-Business-Id': businessId.toString()},
+        timeout: const Duration(seconds: 6),
+      );
+      if (response.statusCode != 200) return null;
+      final available = (jsonDecode(response.body) as Map)['available'];
+      return available is bool ? available : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Tells the server how many changes this phone still has to upload, so the
+  /// web and other phones can ask for it to be connected. Best effort.
+  Future<bool> reportDeviceStatus(dynamic businessId, Map<String, dynamic> status) async {
+    try {
+      final response = await _client.post(
+        '/api/v1/sync/device-status',
+        status,
+        headers: {'X-Business-Id': businessId.toString()},
+        timeout: const Duration(seconds: 8),
+      );
+      return response.statusCode == 200;
+    } catch (e) {
+      ErrorReporter.note(e, where: 'Sync: report device status');
+      return false;
+    }
+  }
+
+  /// Phones of this business with their last known sync state; null when the
+  /// server cannot answer (offline, or an older server).
+  Future<List<Map<String, dynamic>>?> devices(dynamic businessId) async {
+    try {
+      final response = await _client.get(
+        '/api/v1/sync/devices',
+        headers: {'X-Business-Id': businessId.toString()},
+      );
+      if (response.statusCode != 200) return null;
+      final list = (jsonDecode(response.body) as Map)['devices'];
+      if (list is! List) return null;
+      return list.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+    } catch (e) {
+      ErrorReporter.note(e, where: 'Sync: list devices');
+      return null;
+    }
+  }
+
   Future<Map<String, dynamic>> pull(dynamic businessId, {String? since, int limit = 100}) async {
     final query = since != null && since.isNotEmpty ? '?since=$since&limit=$limit' : '?limit=$limit';
     final response = await _client.get(

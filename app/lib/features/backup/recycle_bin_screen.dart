@@ -61,6 +61,7 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: Text('Restore ${e.kindLabel.toLowerCase()}?'),
         content: Text(e.entity == 'invoice'

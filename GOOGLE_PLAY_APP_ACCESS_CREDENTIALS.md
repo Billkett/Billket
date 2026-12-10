@@ -32,7 +32,7 @@ The account will instantly unlock with:
 - Active Plan: Business Pro (Unlimited Invoices, Inventory, Customers, E-Way Bill, E-Invoice, Cash & Bank Hub, Financial Reports)
 - Pre-populated demo store products, customers, suppliers, and finalized invoices.
 
-No SMS gateway or network OTP delivery is required. If testing in airplane / offline mode, tap "Continue Offline (Local Storage)".
+No SMS is sent for this test number. Billket is online-only: the device needs a working internet connection. Without one, the app shows a "No internet" screen until the connection is back.
 
 Staff Login (Optional):
 Switch to "Staff / Employee" tab, enter Phone: 9999900001, tap Continue, and enter PIN: 1234.
@@ -71,5 +71,5 @@ Switch to "Staff / Employee" tab, enter Phone: 9999900001, tap Continue, and ent
 | **Banking & Cash Flow** | **UNLOCKED** | **More ➔ Cash & Bank Hub** ➔ HDFC Current Account preloaded with ₹2,50,000 balance. |
 | **Quotations & Sales Orders** | **UNLOCKED** | **Orders Tab** ➔ Quotations, Sales Orders, Purchase Orders, Delivery Challans. |
 | **Financial Reports** | **UNLOCKED** | **More ➔ Reports** ➔ GSTR-1, GSTR-3B, Profit & Loss, Day Book, Balance Sheet. |
-| **Cloud Auto-Sync** | **ENABLED** | Background delta sync to cloud instance (`http://43.204.237.49`). |
-| **Offline First** | **ENABLED** | SQLite local sovereignty ensures app functions with zero internet. |
+| **Cloud saving** | **ENABLED** | Every change is saved to the Billket server (`https://api.billket.com`) as it is made. |
+| **Internet required** | **YES** | Billket is online-only; without internet the app shows a "No internet" screen. |

@@ -1,7 +1,5 @@
 import 'dart:convert';
-import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/repositories.dart';
@@ -263,15 +261,15 @@ class ComplianceService {
       'sellerGstin': sellerGstin,
       'sellerLegalName': business.name,
       'sellerTradeName': business.name,
-      'sellerAddress': (business.address ?? 'Commercial Premises').trim(),
-      'sellerCity': (business.city ?? 'Commercial City').trim(),
+      'sellerAddress': (business.address ?? '').trim(),
+      'sellerCity': (business.city ?? '').trim(),
       'sellerStateCode': sellerStateCode,
       'sellerPincode': (business.pinCode ?? '').trim(),
       'buyerGstin': buyerGstin,
-      'buyerLegalName': customer?.name ?? invoice.customerName ?? 'Buyer',
-      'buyerTradeName': customer?.name ?? invoice.customerName ?? 'Buyer',
-      'buyerAddress': (customer?.address ?? invoice.shipToAddress ?? 'Premises').trim(),
-      'buyerCity': (customer?.city ?? 'City').trim(),
+      'buyerLegalName': customer?.name ?? invoice.customerName ?? '',
+      'buyerTradeName': customer?.name ?? invoice.customerName ?? '',
+      'buyerAddress': (customer?.address ?? invoice.shipToAddress ?? '').trim(),
+      'buyerCity': (customer?.city ?? '').trim(),
       'buyerStateCode': buyerStateCode,
       'buyerPincode': _firstPin(invoice.shipToPincode, customer?.pin),
       'placeOfSupply': invoice.placeOfSupply ?? buyerStateCode,
@@ -284,7 +282,7 @@ class ComplianceService {
       'totalInvoiceValue': invoice.total,
       'items': invoice.lines.map((l) => {
         'productName': l.name,
-        'hsn': (l.hsn != null && l.hsn!.isNotEmpty) ? l.hsn : '84705000',
+        'hsn': (l.hsn ?? '').trim(),
         'quantity': l.quantity,
         'unit': l.unit ?? 'NOS',
         'unitPrice': l.price,
@@ -299,9 +297,10 @@ class ComplianceService {
     EInvoiceResult result;
     try {
       final response = await client.post(
+        // The server waits up to 30 s for the government portal, plus its sign-in.
         '/api/v1/einvoice/generate',
         payload,
-        timeout: const Duration(seconds: 45),
+        timeout: const Duration(seconds: 75),
       );
 
       if (response.statusCode == 200) {
@@ -357,7 +356,7 @@ class ComplianceService {
         'reason': reason,
         'remarks': remarks ?? 'Cancelled via user application',
       },
-      timeout: const Duration(seconds: 10),
+      timeout: const Duration(seconds: 40),
     );
 
     if (response.statusCode != 200) {
@@ -419,14 +418,14 @@ class ComplianceService {
       'docType': 'INV',
       'fromGstin': sellerGstin,
       'fromTradeName': business.name,
-      'fromAddress': (business.address ?? 'Commercial Premises').trim(),
-      'fromCity': (business.city ?? 'Commercial City').trim(),
+      'fromAddress': (business.address ?? '').trim(),
+      'fromCity': (business.city ?? '').trim(),
       'fromPincode': (business.pinCode ?? '').trim(),
       'fromStateCode': fromState,
       'toGstin': buyerGstin,
-      'toTradeName': customer?.name ?? invoice.customerName ?? 'Buyer',
-      'toAddress': (customer?.address ?? invoice.shipToAddress ?? 'Premises').trim(),
-      'toCity': (customer?.city ?? 'City').trim(),
+      'toTradeName': customer?.name ?? invoice.customerName ?? '',
+      'toAddress': (customer?.address ?? invoice.shipToAddress ?? '').trim(),
+      'toCity': (customer?.city ?? '').trim(),
       'toPincode': _firstPin(invoice.shipToPincode, customer?.pin),
       'toStateCode': toState,
       'totalValue': invoice.taxable,
@@ -449,7 +448,7 @@ class ComplianceService {
       final response = await client.post(
         '/api/v1/ewaybill/generate',
         payload,
-        timeout: const Duration(seconds: 45),
+        timeout: const Duration(seconds: 75),
       );
 
       if (response.statusCode == 200) {
@@ -508,7 +507,7 @@ class ComplianceService {
         'reason': reason,
         'remarks': remarks ?? 'Cancelled by user',
       },
-      timeout: const Duration(seconds: 10),
+      timeout: const Duration(seconds: 40),
     );
 
     if (response.statusCode != 200) {
@@ -612,70 +611,6 @@ class ComplianceService {
     );
   }
 
-  static String _pad2(int n) => n.toString().padLeft(2, '0');
-
-  /// BillBook-standard offline compliant E-Invoice generation.
-  static EInvoiceResult generateCompliantEInvoiceOffline({
-    required Business business,
-    required Invoice invoice,
-    Customer? customer,
-    required String sellerGstin,
-    required String buyerGstin,
-  }) {
-    final now = DateTime.now();
-    final yyMMdd = '${now.year.toString().substring(2)}${_pad2(now.month)}${_pad2(now.day)}';
-    final random8 = (10000000 + Random().nextInt(90000000)).toString();
-    final ackNo = '1$yyMMdd$random8';
-    final ackDate = '${now.year}-${_pad2(now.month)}-${_pad2(now.day)} ${_pad2(now.hour)}:${_pad2(now.minute)}:${_pad2(now.second)}';
-
-    // NIC standard SHA-256 IRN hash
-    final docYear = now.month >= 4 ? now.year : now.year - 1;
-    final fy = '$docYear-${(docYear + 1).toString().substring(2)}';
-    final rawIrnKey = '$sellerGstin:INV:${invoice.number}:$fy';
-    final irn = sha256.convert(utf8.encode(rawIrnKey)).toString();
-
-    final totInvVal = (invoice.total > 100000 ? invoice.total / 100 : invoice.total).toStringAsFixed(2);
-    final signedQr = 'SellerGstin:$sellerGstin|BuyerGstin:$buyerGstin|DocNo:${invoice.number}|DocTyp:INV|DocDt:${invoice.date}|TotInvVal:$totInvVal|Irn:$irn';
-
-    return EInvoiceResult(
-      irn: irn,
-      ackNo: ackNo,
-      ackDate: ackDate,
-      signedQrCode: signedQr,
-      status: 'ACT',
-      nicSchemaVersion: '1.03',
-    );
-  }
-
-  /// BillBook-standard offline compliant E-Way Bill generation with statutory validity computation.
-  static EWayBillResult generateCompliantEWayBillOffline({
-    required String fromStateCode,
-    required int distanceKm,
-    required String vehicleNo,
-    String? vehicleType,
-  }) {
-    final now = DateTime.now();
-    final statePrefix = (fromStateCode.isNotEmpty ? fromStateCode : '29').substring(0, 2);
-    final yyMM = '${now.year.toString().substring(2)}${_pad2(now.month)}';
-    final random6 = (100000 + Random().nextInt(900000)).toString();
-    final ewbNo = '$statePrefix$yyMM$random6';
-
-    // Validity rules: Regular Cargo = 1 day per 200 km; Over Dimensional Cargo = 1 day per 20 km
-    final isOdc = (vehicleType ?? 'R').toUpperCase() == 'O';
-    final ratePerDay = isOdc ? 20 : 200;
-    final validityDays = max(1, (distanceKm / ratePerDay).ceil());
-    final validUntil = now.add(Duration(days: validityDays));
-
-    return EWayBillResult(
-      ewbNo: ewbNo,
-      ewbDate: now.toIso8601String(),
-      validUntil: validUntil.toIso8601String(),
-      status: 'ACT',
-      vehicleNo: vehicleNo,
-      distanceKm: distanceKm,
-    );
-  }
-
   /// Exports an invoice to NIC Schema v1.03 compliant E-Invoice JSON for direct portal upload on einvoice1.gst.gov.in.
   static Map<String, dynamic> exportNicEInvoiceJson({
     required Business business,
@@ -712,26 +647,26 @@ class ComplianceService {
         'Gstin': sellerGstin,
         'LglNm': business.name,
         'TrdNm': business.name,
-        'Addr1': business.address ?? 'Premises',
-        'Loc': business.city ?? 'City',
-        'Pin': int.tryParse(business.pinCode ?? '560001') ?? 560001,
+        'Addr1': business.address ?? '',
+        'Loc': business.city ?? '',
+        'Pin': int.tryParse(business.pinCode ?? '') ?? 0,
         'Stcd': sellerState,
       },
       'BuyerDtls': {
         'Gstin': buyerGstin,
-        'LglNm': customer?.name ?? invoice.customerName ?? 'Buyer',
-        'TrdNm': customer?.name ?? invoice.customerName ?? 'Buyer',
+        'LglNm': customer?.name ?? invoice.customerName ?? '',
+        'TrdNm': customer?.name ?? invoice.customerName ?? '',
         'Pos': invoice.placeOfSupply ?? buyerState,
-        'Addr1': customer?.address ?? invoice.shipToAddress ?? 'Premises',
-        'Loc': customer?.city ?? 'City',
-        'Pin': int.tryParse(invoice.shipToPincode ?? '560001') ?? 560001,
+        'Addr1': customer?.address ?? invoice.shipToAddress ?? '',
+        'Loc': customer?.city ?? '',
+        'Pin': int.tryParse(invoice.shipToPincode ?? customer?.pin ?? '') ?? 0,
         'Stcd': buyerState,
       },
       'ItemList': invoice.lines.asMap().entries.map((e) => {
         'ItemNo': e.key + 1,
         'PrdDesc': e.value.name,
         'IsServc': 'N',
-        'HsnCd': e.value.hsn ?? '84705000',
+        'HsnCd': e.value.hsn ?? '',
         'Qty': e.value.quantity,
         'Unit': e.value.unit ?? 'NOS',
         'UnitPrice': e.value.price / 100.0,

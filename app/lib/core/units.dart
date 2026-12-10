@@ -236,6 +236,7 @@ String formatUnitDisplay(String? unit) {
 
 Future<String?> showUnitPicker(BuildContext context, {String? currentUnit}) {
   return showModalBottomSheet<String>(
+    showDragHandle: false,
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
@@ -259,13 +260,14 @@ Future<String?> showUnitPicker(BuildContext context, {String? currentUnit}) {
           final currentClean = currentUnit?.trim().toUpperCase();
           final hasExactCode = kStandardUnits.any((u) => u.code.toLowerCase() == q);
 
-          return Container(
+          // Material (not a coloured box) so list rows show their tap ripple.
+          return Material(
+            color: Colors.white,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            clipBehavior: Clip.antiAlias,
+            child: Container(
             constraints: BoxConstraints(
               maxHeight: MediaQuery.of(context).size.height * 0.85,
-            ),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
             ),
             padding: EdgeInsets.only(
               bottom: MediaQuery.of(context).viewInsets.bottom,
@@ -485,6 +487,7 @@ Future<String?> showUnitPicker(BuildContext context, {String? currentUnit}) {
                 ],
               ),
             ),
+          ),
           );
         },
       );

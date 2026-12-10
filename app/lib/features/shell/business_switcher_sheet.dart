@@ -13,6 +13,7 @@ import 'business_edit_screen.dart';
 /// Shows a professional bottom sheet enabling multi-business switching and management.
 Future<bool?> showBusinessSwitcher(BuildContext context) {
   return showModalBottomSheet<bool>(
+    showDragHandle: false,
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,

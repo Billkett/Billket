@@ -1,0 +1,27 @@
+.docs-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.docs-toolbar { padding-top: 20px; }
+.docs-tabs { display: inline-flex; gap: 4px; margin-bottom: 18px; padding: 4px; border-radius: 12px; background: var(--surface-3); border: 1px solid var(--line); }
+.docs-tabs button { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 16px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600; transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
+.docs-tabs button span { min-width: 22px; padding: 1px 7px; border-radius: 999px; background: var(--line); color: var(--muted); font-size: 12px; }
+.docs-tabs button.active { background: var(--surface); color: var(--brand); box-shadow: 0 1px 3px rgba(15, 28, 62, 0.12); }
+.docs-tabs button.active span { background: var(--brand-soft); color: var(--brand); }
+
+.doc-status-open, .doc-status-pending, .doc-status-draft { background: var(--warning-soft); color: var(--warning); }
+.doc-status-converted, .doc-status-paid { background: var(--success-soft); color: var(--success); }
+.doc-status-finalized { background: var(--info-soft); color: var(--info); }
+.doc-status-partially-paid { background: var(--brand-soft); color: var(--brand); }
+.doc-status-cancelled, .doc-status-unpaid { background: var(--danger-soft); color: var(--danger); }
+
+.doc-sub { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; }
+.doc-extra { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: -6px 0 18px; }
+.doc-extra p { margin: 0; color: var(--text); font-size: 14px; }
+.doc-extra small { display: block; margin-bottom: 4px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.doc-danger { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--ink); font-size: 14px; }
+.doc-danger > span { margin-right: auto; font-weight: 600; }
+.doc-delete { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--danger); font-size: 14px; font-weight: 600; }
+.doc-delete:hover { background: var(--danger-soft); }
+.doc-danger .fd-danger { background: var(--danger); border-color: var(--danger); box-shadow: none; }
+.doc-copy { margin-top: 10px; }
+.docs-wait { display: inline-flex; align-items: center; gap: 10px; margin: auto; padding: 16px 22px; border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-lg); color: var(--ink); font-weight: 600; }
+.ni-backdrop:has(> .docs-wait) { align-items: center; justify-content: center; }
+@media print { .doc-danger { display: none !important; } }

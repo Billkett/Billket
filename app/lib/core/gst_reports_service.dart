@@ -1994,6 +1994,8 @@ Future<void> showGstExportModal({
   String periodLabel = 'This Month',
 }) {
   return showModalBottomSheet(
+    showDragHandle: false,
+    useSafeArea: true,
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
@@ -2054,6 +2056,7 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Row(
           children: [
@@ -2429,7 +2432,7 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
       padding: EdgeInsets.fromLTRB(20, 12, 20, MediaQuery.of(context).viewInsets.bottom + 20),
       child: SafeArea(
         top: false,
-        child: Column(
+        child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -2756,7 +2759,7 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
               ),
             ),
           ],
-        ),
+        )),
       ),
     );
   }
@@ -2882,7 +2885,7 @@ class _GstDownloadSuccessDialogState extends State<_GstDownloadSuccessDialog> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
       backgroundColor: Colors.white,
       insetPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(22, 26, 22, 22),
         child: Column(
           mainAxisSize: MainAxisSize.min,

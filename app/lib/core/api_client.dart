@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_service.dart';
@@ -13,7 +14,8 @@ class ApiClient {
     defaultValue: 'https://api.billket.com',
   );
 
-  static final ApiClient instance = ApiClient();
+  // Not final so tests can put a client with a fake network in its place.
+  static ApiClient instance = ApiClient();
 
   ApiClient({String? baseUrl, http.Client? client})
       : _explicitBaseUrl = baseUrl != null,
@@ -23,6 +25,16 @@ class ApiClient {
   }
 
   final http.Client _client;
+
+  /// This app run's id, sent with every request, so the live-updates signal for a
+  /// change this phone made itself is not sent back to it.
+  static final String liveClientId = _newLiveClientId();
+
+  static String _newLiveClientId() {
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    final r = Random.secure();
+    return 'app-${List.generate(20, (_) => chars[r.nextInt(chars.length)]).join()}';
+  }
 
   static const String _kBaseUrlKey = 'api.base_url';
   static String? _cachedBaseUrl;
@@ -185,6 +197,7 @@ class ApiClient {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
       'X-Client-Platform': clientPlatform,
+      'X-Live-Client': liveClientId,
     };
     if (_token != null && _token!.isNotEmpty) {
       headers['Authorization'] = 'Bearer $_token';
@@ -199,7 +212,10 @@ class ApiClient {
   Future<bool> _healthy(String base) async {
     try {
       final res = await _client.get(Uri.parse('$base/health')).timeout(const Duration(seconds: 8));
-      return res.statusCode == 200;
+      // "Too many requests" (429) still means the internet and the server are
+      // there (many shops can share one mobile-network address). A 503 here
+      // means the server is down or restarting: /health is never "busy".
+      return res.statusCode == 200 || res.statusCode == 429;
     } catch (_) {
       return false;
     }
@@ -572,19 +588,60 @@ class ApiClient {
     await http.delete(uri, headers: _headers());
   }
 
-  Future<void> deleteAccount() async {
-    final res = await delete('/api/v1/auth/account');
+  /// What deleting the signed-in owner account would remove.
+  Future<Map<String, dynamic>> deletionPreview() async {
+    final res = await get('/api/v1/auth/account/deletion-preview');
+    final data = _decodeMap(res.body);
+    if (res.statusCode >= 200 && res.statusCode < 300) return data;
+    throw AccountDeletionException(
+      code: data['code']?.toString() ?? 'PREVIEW_FAILED',
+      message: data['error']?.toString() ?? 'Could not load your account (Status ${res.statusCode}).',
+    );
+  }
+
+  /// Permanently deletes the signed-in owner account on the server. Needs a
+  /// recent sign-in, or one proof: [otp]+[sessionId], [googleIdToken] or [password].
+  /// Returns how many businesses were deleted. Throws [AccountDeletionException].
+  Future<int> deleteAccount({String? otp, String? sessionId, String? googleIdToken, String? password}) async {
+    await ensureReady();
+    final request = http.Request('DELETE', Uri.parse('$_baseUrl/api/v1/auth/account'))
+      ..headers.addAll(_headers())
+      ..body = jsonEncode({
+        'confirm': 'DELETE',
+        if (otp != null && otp.isNotEmpty) 'otp': otp,
+        if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
+        if (googleIdToken != null && googleIdToken.isNotEmpty) 'googleIdToken': googleIdToken,
+        if (password != null && password.isNotEmpty) 'password': password,
+      });
+    final res = await http.Response.fromStream(await _client.send(request).timeout(const Duration(seconds: 60)));
+    final data = _decodeMap(res.body);
     if (res.statusCode >= 200 && res.statusCode < 300) {
-      return;
+      return (data['businessesDeleted'] as num?)?.toInt() ?? 0;
     }
-    String error = 'Failed to delete account (Status ${res.statusCode})';
+    throw AccountDeletionException(
+      code: data['code']?.toString() ?? 'DELETION_FAILED',
+      message: data['error']?.toString() ?? 'Nothing was deleted (Status ${res.statusCode}). Please try again.',
+      signInMethod: data['signInMethod']?.toString(),
+    );
+  }
+
+  Map<String, dynamic> _decodeMap(String body) {
     try {
-      final data = jsonDecode(res.body);
-      if (data is Map && data['error'] != null) {
-        error = data['error'].toString();
-      }
+      final data = jsonDecode(body);
+      if (data is Map<String, dynamic>) return data;
     } catch (e) { ErrorReporter.note(e, where: 'Server connection: error text'); }
-    throw Exception(error);
+    return <String, dynamic>{};
   }
 }
 
+/// Account deletion was refused or failed. Nothing was deleted.
+class AccountDeletionException implements Exception {
+  AccountDeletionException({required this.code, required this.message, this.signInMethod});
+  final String code;
+  final String message;
+  /// phone, google or password: how the person must confirm it is them.
+  final String? signInMethod;
+  bool get needsConfirmation => code == 'REAUTH_REQUIRED';
+  @override
+  String toString() => message;
+}

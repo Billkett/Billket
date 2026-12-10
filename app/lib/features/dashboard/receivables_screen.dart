@@ -16,6 +16,7 @@ import '../customers/customer_detail_screen.dart';
 import '../payments/payment_form.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
 import '../../core/error_reporter.dart';
+import '../../core/dates.dart';
 
 class ReceivablesScreen extends StatefulWidget {
   const ReceivablesScreen({super.key});
@@ -88,7 +89,7 @@ class _ReceivablesScreenState extends State<ReceivablesScreen> {
       buffer.writeln();
       buffer.writeln('Pending Invoices:');
       for (final inv in item.pendingInvoices) {
-        final dueText = inv.dueDate != null && inv.dueDate!.isNotEmpty ? ' (Due: ${inv.dueDate})' : '';
+        final dueText = inv.dueDate != null && inv.dueDate!.isNotEmpty ? ' (Due: ${displayDate(inv.dueDate)})' : '';
         final overdueText = inv.isOverdue ? ' [${inv.overdueDays} days overdue]' : '';
         buffer.writeln('• #${inv.invoiceNumber}: ${formatPaise(inv.pendingAmount)}$dueText$overdueText');
       }
@@ -365,7 +366,7 @@ class _ReceivablesHero extends StatelessWidget {
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
-                  '$partyCount ${l10n.text('parties')}',
+                  '$partyCount ${partyCount == 1 && !l10n.isHindi && !l10n.isBengali ? 'party' : l10n.text('parties')}',
                   style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),
@@ -396,7 +397,7 @@ class _ReceivablesHero extends StatelessWidget {
                   const Icon(Icons.warning_amber_rounded, size: 14, color: Color(0xFFFF8A80)),
                   const SizedBox(width: 6),
                   Text(
-                    '${formatPaise(overdueAmount)} ${l10n.text('overdue').toLowerCase()} ($overdueCount ${l10n.text('parties')})',
+                    '${formatPaise(overdueAmount)} ${l10n.text('overdue').toLowerCase()} ($overdueCount ${overdueCount == 1 && !l10n.isHindi && !l10n.isBengali ? 'party' : l10n.text('parties')})',
                     style: const TextStyle(
                       color: Color(0xFFFFEBEE),
                       fontSize: 12,

@@ -74,7 +74,7 @@ class _UpdateDialog extends StatelessWidget {
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
       clipBehavior: Clip.antiAlias,
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -138,7 +138,7 @@ class _UpdateDialog extends StatelessWidget {
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 }

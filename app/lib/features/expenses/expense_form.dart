@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../core/dates.dart';
 import '../../core/models.dart';
 import '../../data/repositories.dart';
+import '../../sync/cloud_save_message.dart';
+import '../../sync/sync_engine.dart';
 import '../../l10n/app_localizations.dart';
 import '../../utils/widgets.dart';
 
@@ -82,7 +84,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
 
     setState(() => saving = true);
     try {
-      await Repository.instance.recordExpense(
+      final expenseId = await Repository.instance.recordExpense(
         businessId: widget.businessId,
         category: finalCategory,
         amount: amount,
@@ -91,7 +93,12 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
         description: _description.text.trim().isEmpty ? null : _description.text.trim(),
         vendor: _vendor.text.trim().isEmpty ? null : _vendor.text.trim(),
       );
-      if (mounted) Navigator.of(context).pop();
+      final cloud = await SyncEngine.instance.confirmCloudSave(
+          businessId: widget.businessId, entity: 'expense', entityId: expenseId);
+      if (mounted) {
+        showCloudSaveMessage(context, cloud, 'Expense');
+        Navigator.of(context).pop();
+      }
       await widget.onSaved();
     } catch (e) {
       if (mounted) showAppMessage(context, 'Could not save: $e', error: true);
@@ -187,6 +194,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
             const SizedBox(height: 14),
 
             DropdownButtonFormField<String>(
+              isExpanded: true,
               key: ValueKey(effectiveCategory),
               initialValue: effectiveCategory,
               decoration: inputDecoration('Category *'),
@@ -209,6 +217,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
             Row(children: [
               Expanded(
                 child: DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: 'Cash',
                   decoration: inputDecoration('Paid via'),
                   items: paymentModes.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
@@ -449,6 +458,7 @@ class ExpenseCategoryPickerSheet extends StatelessWidget {
 
 void showExpenseCategoryPicker(BuildContext context, {required int businessId, required Future<void> Function() onSaved}) {
   showModalBottomSheet<void>(
+    showDragHandle: false,
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.white,

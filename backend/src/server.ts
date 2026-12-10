@@ -1,17 +1,26 @@
+import { registerMonitoring, flushMonitoring } from './monitoring.js';
+import { registerReportRoutes } from './services/reportRoutes.js';
+import { registerListRoutes } from './services/listRoutes.js';
+import { registerInvoiceNumberRoutes } from './services/invoiceNumbers.js';
 import Fastify from 'fastify';
 import rawBodyPlugin from 'fastify-raw-body';
 import fastifyCors from '@fastify/cors';
+import { publish as publishLive, subscribe as subscribeLive } from './services/liveEvents.js';
 import fastifyStatic from '@fastify/static';
 import fs from 'fs';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { config } from './config.js';
+import { deleteAccount, deletionPreview, DeletionError, RECENT_SIGN_IN_SECONDS, signInMethodOf, verifyDeletionProof, purgeExpiredRetainedRecords } from './services/accountDeletion.js';
+import { TERMS_VERSION, legalStatusFor } from './services/legal.js';
 import { signAccessToken, verifyAccessToken, verifyExpiredToken } from './lib/jwt.js';
 import { hashPassword, verifyPassword } from './lib/crypto.js';
-import { planAllowsCloud, registerUser, loginUser, googleAuth, phoneAuth, deleteUserAccount, allowsManyPhones } from './services/auth.js';
+import { planAllowsCloud, registerUser, loginUser, googleAuth, phoneAuth, verifyGoogleIdToken, allowsManyPhones } from './services/auth.js';
 import { calculateInvoiceTotals } from './services/ledger.js';
-import { enqueueSync, pullSyncChanges, findStaffForLogin, staffPhoneKey, backfillStaffAccounts } from './services/sync.js';
+import { enqueueSync, syncOperationStatus, pullSyncChanges, findStaffForLogin, staffPhoneKey, backfillStaffAccounts } from './services/sync.js';
 import { assignInvoiceSeries } from './services/invoiceSeries.js';
+import { listDevices, recordDeviceReport } from './services/deviceStatus.js';
 import { prisma } from './services/db.js';
 import {
   getAdminOverview,
@@ -34,6 +43,7 @@ import {
   adminLoginLimiter,
   clientIp,
   isLockExempt,
+  LoginRateLimiter,
   otpSendLimiter,
   otpVerifyLimiter,
   registerLimiter,
@@ -74,6 +84,7 @@ import {
   subscriptionGstInPaise,
 } from './services/subscriptionService.js';
 import { sandboxService } from './services/sandboxService.js';
+import { buildEInvoiceInput, fillEWayBillInput, missingMessage } from './services/complianceRecords.js';
 import { TwoFactorService } from './services/twoFactorService.js';
 import { seedPlayStoreTestAccount } from './services/playstore_seed.js';
 
@@ -83,6 +94,7 @@ export const app = Fastify({
   trustProxy: true,
   disableRequestLogging: false,
 });
+registerMonitoring(app);
 
 // Secret fields (portal password/token, password and PIN hashes) are removed
 // from every API response, whatever route returns a database row.
@@ -94,6 +106,14 @@ await app.register(fastifyCors, {
   origin: (origin, cb) => cb(null, isAllowedOrigin(origin)),
   credentials: true,
 });
+
+function withoutSecrets<T extends Record<string, unknown>>(business: T | null | undefined) {
+  if (!business) return null;
+  const { nicPassword, nicSessionToken, nicTokenExpiresAt, ...safe } = business as T & {
+    nicPassword?: unknown; nicSessionToken?: unknown; nicTokenExpiresAt?: unknown;
+  };
+  return { ...safe, nicConfigured: Boolean(nicPassword) };
+}
 
 // General request limits: per IP and per signed-in user, per minute.
 // The owner's superuser number (999999999) is never limited.
@@ -567,7 +587,7 @@ app.post('/api/v1/auth/login', async (request, reply) => {
   if (acctBlock.blocked) return tooManyRequests(reply, (acctBlock as any).remainingSeconds);
 
   try {
-    const result = await loginUser(parsed.data);
+    const result = await loginUser({ ...parsed.data, platform: String(request.headers['x-client-platform'] ?? '') });
     userLoginLimiter.recordSuccess(ip);
     accountLoginLimiter.recordSuccess(acctKey);
     return result;
@@ -614,6 +634,7 @@ app.post('/api/v1/auth/google', async (request, reply) => {
       idToken: body?.idToken,
       googleId: body?.idToken?.slice(0, 32),
       businessName: body?.businessName,
+      platform: String(request.headers['x-client-platform'] ?? ''),
     });
     return reply.code(200).send(result);
   } catch (error) {
@@ -662,7 +683,7 @@ app.post('/api/v1/auth/phone/otp', async (request, reply) => {
 });
 
 app.post('/api/v1/auth/phone/verify', async (request, reply) => {
-  const body = request.body as { phone?: string; otp?: string; sessionId?: string; name?: string };
+  const body = request.body as { phone?: string; otp?: string; sessionId?: string; name?: string; existingOnly?: boolean };
   if (!body?.phone || !body?.otp) {
     return reply.code(400).send({ error: 'Phone and OTP are required' });
   }
@@ -683,11 +704,18 @@ app.post('/api/v1/auth/phone/verify', async (request, reply) => {
       otp: body.otp,
       sessionId: body.sessionId,
       name: body.name,
+      platform: String(request.headers['x-client-platform'] ?? ''),
+      existingOnly: body.existingOnly === true,
     });
     accountLoginLimiter.recordSuccess(acctKey);
     return reply.code(200).send(result);
   } catch (error: any) {
     const msg = error?.message || 'Phone verification failed';
+    if (msg === 'NO_ACCOUNT') {
+      // Correct code, but nobody signed up with this number: nothing was created.
+      accountLoginLimiter.recordSuccess(acctKey);
+      return reply.code(404).send({ code: 'NO_ACCOUNT', error: 'There is no Billket account for this mobile number, so there is nothing to delete.' });
+    }
     const failure = otpVerifyLimiter.recordFailure(ip);
     if (failure.blocked) return tooManyRequests(reply, failure.remainingSeconds);
     // Only a wrong code counts (not an SMS-gateway outage).
@@ -789,22 +817,100 @@ app.post('/api/v1/auth/refresh', async (request, reply) => {
   }
 });
 
+// ── Account deletion ────────────────────────────────────────────────────────
+// Owners only (staff are refused by the staff hook below). Needs a fresh proof
+// of identity: a sign-in in the last 15 minutes, or OTP / Google / password.
+const deletionLimiter = new LoginRateLimiter({ maxAttempts: 5, windowMs: 60 * 60 * 1000, lockoutMs: 60 * 60 * 1000 });
+
+app.get('/api/v1/auth/account/deletion-preview', async (request, reply) => {
+  const user = (request as any).user;
+  if (!user?.sub || user.isStaff) {
+    return reply.code(401).send({ error: 'Sign in as the account owner to see what will be deleted.', code: 'UNAUTHORIZED' });
+  }
+  try {
+    const preview = await deletionPreview(user.sub);
+    const authAt = typeof user.authAt === 'number' ? user.authAt : 0;
+    preview.recentSignIn = authAt > 0 && Date.now() / 1000 - authAt <= RECENT_SIGN_IN_SECONDS;
+    return reply.send(preview);
+  } catch (error: any) {
+    if (error instanceof DeletionError) return reply.code(error.status).send({ error: error.message, code: error.code });
+    throw error;
+  }
+});
+
 app.delete('/api/v1/auth/account', async (request, reply) => {
   const user = (request as any).user;
-  if (!user?.sub) {
+  if (!user?.sub || user.isStaff) {
     return reply.code(401).send({ error: 'Authentication required to delete account', code: 'UNAUTHORIZED' });
   }
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v.length <= 4096 ? v : undefined);
+  if (str(body.confirm) !== 'DELETE') {
+    return reply.code(400).send({ error: 'Type DELETE to confirm.', code: 'CONFIRMATION_REQUIRED' });
+  }
+  const limitKey = `delete:${user.sub}`;
+  const block = deletionLimiter.isBlocked(limitKey);
+  if (block.blocked) return tooManyRequests(reply, block.remainingSeconds);
 
+  const account = await prisma.user.findUnique({ where: { id: user.sub } });
+  if (!account) return reply.send({ success: true, alreadyDeleted: true });
   try {
-    await deleteUserAccount(user.sub);
+    await verifyDeletionProof(account, user, {
+      otp: str(body.otp), sessionId: str(body.sessionId), googleIdToken: str(body.googleIdToken), password: str(body.password),
+    }, (idToken) => verifyGoogleIdToken(idToken));
+  } catch (error: any) {
+    if (error instanceof DeletionError) {
+      if (error.code !== 'REAUTH_REQUIRED') {
+        const fail = deletionLimiter.recordFailure(limitKey);
+        if (fail.blocked) return tooManyRequests(reply, fail.remainingSeconds);
+      }
+      return reply.code(error.status).send({ error: error.message, code: error.code, signInMethod: signInMethodOf(account) });
+    }
+    throw error;
+  }
+  deletionLimiter.recordSuccess(limitKey);
+  try {
+    const channel = String(request.headers['x-client-platform'] ?? '').toLowerCase() === 'web' ? 'web' : 'app';
+    const result = await deleteAccount(user.sub, { channel });
     return reply.send({
       success: true,
-      message: 'Account and all associated tenant data permanently deleted',
+      alreadyDeleted: result.alreadyDeleted,
+      businessesDeleted: result.businessCount,
+      message: 'Your account and its business data have been permanently deleted.',
     });
   } catch (error: any) {
-    app.log.error({ error }, 'Failed to delete user account');
-    return reply.code(500).send({ error: error?.message || 'Failed to delete account' });
+    app.log.error({ code: error?.code }, 'Account deletion failed');
+    if (error instanceof DeletionError) return reply.code(error.status).send({ error: error.message, code: error.code });
+    return reply.code(500).send({ error: 'Nothing was deleted because of a server problem. Please try again.', code: 'DELETION_FAILED' });
   }
+});
+
+// ── Terms of Service acceptance ─────────────────────────────────────────────
+app.get('/api/v1/auth/legal', async (request, reply) => {
+  const user = (request as any).user;
+  if (!user?.sub || user.isStaff) {
+    return reply.send(legalStatusFor({ termsVersion: null, termsAcceptedAt: null }));
+  }
+  const account = await prisma.user.findUnique({ where: { id: user.sub }, select: { termsVersion: true, termsAcceptedAt: true } });
+  return reply.send(legalStatusFor(account ?? { termsVersion: null, termsAcceptedAt: null }));
+});
+
+app.post('/api/v1/auth/legal/accept', async (request, reply) => {
+  const user = (request as any).user;
+  if (!user?.sub || user.isStaff) return reply.code(401).send({ error: 'Authentication required', code: 'UNAUTHORIZED' });
+  const version = (request.body as any)?.termsVersion;
+  if (TERMS_VERSION === null) {
+    return reply.code(409).send({ error: 'The Terms of Service are not published yet.', code: 'TERMS_NOT_PUBLISHED' });
+  }
+  if (version !== TERMS_VERSION) {
+    return reply.code(409).send({ error: 'These Terms have changed. Reload to see the current version.', code: 'TERMS_VERSION_MISMATCH', termsVersion: TERMS_VERSION });
+  }
+  const account = await prisma.user.update({
+    where: { id: user.sub },
+    data: { termsVersion: TERMS_VERSION, termsAcceptedAt: new Date() },
+    select: { termsVersion: true, termsAcceptedAt: true },
+  });
+  return reply.send(legalStatusFor(account));
 });
 
 const gstStateCodes: Record<string, string> = {
@@ -1026,16 +1132,17 @@ async function resolveTaxpayerSessionToken(
 
   const username = (payload?.nicUsername || business.nicUsername || '').trim();
   const password = (payload?.nicPassword || decryptField(business.nicPassword) || '').trim();
+  const savedToken = decryptField(business.nicSessionToken);
   const gstin = (payload?.sellerGstin || payload?.fromGstin || business.gstin || '').trim();
 
   // 1. Check existing active session token
   if (
     !payload?.nicUsername &&
-    decryptField(business.nicSessionToken) &&
+    savedToken &&
     business.nicTokenExpiresAt &&
     business.nicTokenExpiresAt.getTime() > Date.now() + 60000
   ) {
-    return { token: decryptField(business.nicSessionToken)! };
+    return { token: savedToken };
   }
 
   // 2. Authenticate if username and password are available
@@ -1073,6 +1180,110 @@ async function resolveTaxpayerSessionToken(
   return {};
 }
 
+async function saveComplianceInvoiceChange(businessId: string, invoiceNumber: string, updates: Record<string, unknown>) {
+  await saveComplianceInvoiceChangeTx(businessId, invoiceNumber, updates);
+  // Phones and web tabs fetch the IRN / e-way bill result straight away.
+  publishLive(businessId, null);
+}
+
+async function saveComplianceInvoiceChangeTx(businessId: string, invoiceNumber: string, updates: Record<string, unknown>) {
+  await prisma.$transaction(async (tx) => {
+  await tx.invoice.updateMany({ where: { businessId, number: invoiceNumber }, data: updates as any });
+  const invoice = await tx.invoice.findFirst({ where: { businessId, number: invoiceNumber }, include: { items: true } });
+  if (!invoice) throw new Error('Invoice not found while saving compliance result');
+  const complianceMeta = {
+    ack_no: invoice.ackNo,
+    ack_date: invoice.ackDate,
+    signed_qr_code: invoice.signedQrCode,
+    einvoice_status: invoice.einvoiceStatus,
+    einvoice_cancel_date: invoice.einvoiceCancelledAt?.toISOString(),
+    einvoice_cancel_reason: invoice.einvoiceCancelReason,
+    einvoice_cancel_remarks: invoice.einvoiceCancelRemarks,
+    ewb_date: invoice.ewbDate,
+    ewb_valid_until: invoice.ewbValidUntil,
+    ewb_status: invoice.ewbStatus,
+    ewb_cancel_date: invoice.ewbCancelledAt?.toISOString(),
+    ewb_cancel_reason: invoice.ewbCancelReason,
+    ewb_cancel_remarks: invoice.ewbCancelRemarks,
+    vehicle_number: invoice.vehicleNumber,
+    distance_km: invoice.ewbDistanceKm,
+    transport_mode: invoice.ewbTransportMode,
+    transporter_name: invoice.transporterName,
+    transporter_id: invoice.transporterId,
+    trans_doc_no: invoice.transDocNo,
+  };
+  const payload = {
+    uid: invoice.syncUid ?? invoice.id,
+    number: invoice.number,
+    customer_id: invoice.customerId,
+    customer_name: invoice.customerName,
+    date: invoice.date.toISOString(),
+    due_date: invoice.dueDate?.toISOString() ?? null,
+    gst_type: invoice.gstType,
+    subtotal: invoice.subtotal,
+    discount: invoice.discount,
+    taxable: invoice.taxable,
+    cgst: invoice.cgst,
+    sgst: invoice.sgst,
+    igst: invoice.igst,
+    cess: invoice.cess,
+    round_off: invoice.roundOff,
+    total: invoice.total,
+    amount_paid: invoice.amountPaid,
+    payment_mode: invoice.paymentMode,
+    status: invoice.status,
+    notes: invoice.notes,
+    irn: invoice.irn,
+    ack_no: invoice.ackNo,
+    ack_date: invoice.ackDate,
+    signed_qr_code: invoice.signedQrCode,
+    einvoice_status: invoice.einvoiceStatus,
+    einvoice_cancel_date: invoice.einvoiceCancelledAt?.toISOString(),
+    einvoice_cancel_reason: invoice.einvoiceCancelReason,
+    einvoice_cancel_remarks: invoice.einvoiceCancelRemarks,
+    eway_bill_number: invoice.ewbNo,
+    ewb_status: invoice.ewbStatus,
+    ewb_date: invoice.ewbDate,
+    ewb_valid_until: invoice.ewbValidUntil,
+    ewb_cancel_date: invoice.ewbCancelledAt?.toISOString(),
+    ewb_cancel_reason: invoice.ewbCancelReason,
+    ewb_cancel_remarks: invoice.ewbCancelRemarks,
+    vehicle_number: invoice.vehicleNumber,
+    distance_km: invoice.ewbDistanceKm,
+    transport_mode: invoice.ewbTransportMode,
+    transporter_name: invoice.transporterName,
+    transporter_id: invoice.transporterId,
+    trans_doc_no: invoice.transDocNo,
+    custom_fields_json: JSON.stringify(complianceMeta),
+    items: invoice.items.map((item) => ({
+      id: item.id,
+      product_id: item.productId,
+      name: item.name,
+      hsn: item.hsn,
+      gst_rate: item.gstRate,
+      quantity: item.quantity,
+      price: item.price,
+      discount: item.discount,
+      taxable: item.taxable,
+      tax: item.tax,
+      unit: item.unit,
+    })),
+  };
+  await tx.syncQueueItem.create({
+    data: {
+      businessId,
+      entity: 'invoice',
+      entityId: invoice.syncUid ?? invoice.id,
+      op: 'upsert',
+      payload: JSON.stringify(payload),
+      idempotencyKey: `compliance:${invoice.id}:${randomUUID()}`,
+      status: 'synced',
+      syncedAt: new Date(),
+    },
+  });
+  });
+}
+
 // GET /api/v1/compliance/credentials - Read configuration state
 app.get('/api/v1/compliance/credentials', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, (request.query as any)?.businessId);
@@ -1106,6 +1317,9 @@ app.get('/api/v1/compliance/credentials', async (request, reply) => {
 
 // POST /api/v1/compliance/credentials - Authenticate & save NIC credentials
 app.post('/api/v1/compliance/credentials', async (request, reply) => {
+  if (config.nodeEnv !== 'test' && (!config.sandbox.apiKey || !config.sandbox.apiSecret)) {
+    return reply.code(503).send({ error: 'Sandbox provider credentials are not configured on the backend', code: 'SANDBOX_NOT_CONFIGURED' });
+  }
   const body = request.body as any;
   const businessId = await getAuthorizedBusinessId(request, reply, body?.businessId);
   if (!businessId) return;
@@ -1161,7 +1375,34 @@ app.post('/api/v1/compliance/credentials', async (request, reply) => {
 });
 
 // E-Invoice Generation (NIC Schema v1.03 via Sandbox.co.in / Compliance Engine)
+/** The server's own records behind a bill, used to build e-invoice and e-way bill requests. */
+async function complianceRecords(invoice: { id: string; businessId: string; customerId: string | null }) {
+  const [business, customer, lines] = await Promise.all([
+    prisma.business.findUniqueOrThrow({ where: { id: invoice.businessId }, select: { name: true, gstin: true, address: true, city: true, pinCode: true, state: true } }),
+    invoice.customerId
+      ? prisma.customer.findFirst({ where: { id: invoice.customerId, businessId: invoice.businessId }, select: { name: true, gstin: true, billingAddress: true, shippingAddress: true, city: true, pin: true, state: true } })
+      : Promise.resolve(null),
+    prisma.invoiceItem.findMany({ where: { invoiceId: invoice.id }, include: { product: { select: { hsn: true } } } }),
+  ]);
+  const items = lines.map((line) => ({
+    name: line.name,
+    hsn: line.hsn,
+    productHsn: line.product?.hsn ?? null,
+    gstRate: line.gstRate,
+    quantity: line.quantity,
+    price: line.price,
+    discount: line.discount,
+    taxable: line.taxable || Math.max(0, Math.round(line.price * line.quantity) - line.discount),
+    tax: line.tax,
+    unit: line.unit,
+  }));
+  return { business, customer, items };
+}
+
 app.post('/api/v1/einvoice/generate', async (request, reply) => {
+  if (config.nodeEnv !== 'test' && (!config.sandbox.apiKey || !config.sandbox.apiSecret)) {
+    return reply.code(503).send({ error: 'Sandbox provider credentials are not configured on the backend', code: 'SANDBOX_NOT_CONFIGURED' });
+  }
   const payload = request.body as any;
   if (!payload) {
     return reply.code(400).send({ error: 'Missing invoice payload for E-Invoice' });
@@ -1179,24 +1420,35 @@ app.post('/api/v1/einvoice/generate', async (request, reply) => {
     });
   }
 
+  const invoiceRecord = await prisma.invoice.findFirst({ where: { businessId, number: payload.invoiceNumber } });
+  if (!invoiceRecord) return reply.code(404).send({ error: 'Invoice was not found in this business', code: 'INVOICE_NOT_FOUND' });
+  if (invoiceRecord.irn) return reply.code(409).send({ error: 'This invoice number already has an IRN and cannot be invoiced again', code: 'IRN_ALREADY_EXISTS' });
+  if ((invoiceRecord.status ?? '').toLowerCase() === 'cancelled') return reply.code(409).send({ error: 'A cancelled bill cannot get an e-invoice', code: 'INVOICE_CANCELLED' });
+
+  // Built from the server's own records: older app versions send filler addresses and no per-item tax.
+  const records = await complianceRecords(invoiceRecord);
+  const built = buildEInvoiceInput({ payload, invoice: invoiceRecord, ...records });
+  if (built.missing.length) {
+    return reply.code(422).send({ error: missingMessage('e-invoice', built.missing), code: 'DETAILS_MISSING', missing: built.missing });
+  }
+
   const session = await resolveTaxpayerSessionToken(businessId, payload);
   if (session.error) {
     return reply.code(400).send({ error: session.error, code: session.code });
   }
 
   try {
-    const result = await sandboxService.generateEInvoice(payload, session.token);
-    if (payload.invoiceNumber) {
-      await prisma.invoice.updateMany({
-        where: { businessId, number: payload.invoiceNumber },
-        data: {
-          irn: result.irn,
-          ackNo: result.ackNo,
-          ackDate: result.ackDate,
-          signedQrCode: result.signedQrCode,
-        },
-      });
-    }
+    const result = await sandboxService.generateEInvoice(built.request, session.token);
+    await saveComplianceInvoiceChange(businessId, payload.invoiceNumber, {
+      irn: result.irn,
+      ackNo: result.ackNo,
+      ackDate: result.ackDate,
+      signedQrCode: result.signedQrCode,
+      einvoiceStatus: 'ACT',
+      einvoiceCancelledAt: null,
+      einvoiceCancelReason: null,
+      einvoiceCancelRemarks: null,
+    });
     return reply.code(200).send(result);
   } catch (err: any) {
     return reply.code(400).send({ error: err?.message || 'E-Invoice generation failed' });
@@ -1205,6 +1457,9 @@ app.post('/api/v1/einvoice/generate', async (request, reply) => {
 
 // E-Invoice Cancellation (Statutory 24h window)
 app.post('/api/v1/einvoice/cancel', async (request, reply) => {
+  if (config.nodeEnv !== 'test' && (!config.sandbox.apiKey || !config.sandbox.apiSecret)) {
+    return reply.code(503).send({ error: 'Sandbox provider credentials are not configured on the backend', code: 'SANDBOX_NOT_CONFIGURED' });
+  }
   const payload = request.body as any;
   if (!payload?.irn) {
     return reply.code(400).send({ error: 'IRN is required for cancellation' });
@@ -1213,8 +1468,20 @@ app.post('/api/v1/einvoice/cancel', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, payload.businessId);
   if (!businessId) return;
 
+  const invoiceRecord = await prisma.invoice.findFirst({ where: { businessId, irn: payload.irn } });
+  if (!invoiceRecord) return reply.code(404).send({ error: 'The IRN does not belong to an invoice in this business', code: 'IRN_NOT_FOUND' });
+  if (invoiceRecord.einvoiceStatus === 'CNL') return reply.code(409).send({ error: 'This e-invoice has already been cancelled', code: 'IRN_ALREADY_CANCELLED' });
+  const session = await resolveTaxpayerSessionToken(businessId, payload);
+  if (session.error) return reply.code(400).send({ error: session.error, code: session.code });
+
   try {
-    const result = await sandboxService.cancelEInvoice(payload);
+    const result = await sandboxService.cancelEInvoice(payload, session.token);
+    await saveComplianceInvoiceChange(businessId, invoiceRecord.number, {
+      einvoiceStatus: 'CNL',
+      einvoiceCancelledAt: new Date(),
+      einvoiceCancelReason: String(payload.reason),
+      einvoiceCancelRemarks: String(payload.remarks ?? ''),
+    });
     return reply.code(200).send(result);
   } catch (err: any) {
     return reply.code(400).send({ error: err?.message || 'E-Invoice cancellation failed' });
@@ -1223,6 +1490,9 @@ app.post('/api/v1/einvoice/cancel', async (request, reply) => {
 
 // E-Way Bill Generation (NIC Standard Form EWB-01 via Sandbox.co.in / Compliance Engine)
 app.post('/api/v1/ewaybill/generate', async (request, reply) => {
+  if (config.nodeEnv !== 'test' && (!config.sandbox.apiKey || !config.sandbox.apiSecret)) {
+    return reply.code(503).send({ error: 'Sandbox provider credentials are not configured on the backend', code: 'SANDBOX_NOT_CONFIGURED' });
+  }
   const payload = request.body as any;
   if (!payload) {
     return reply.code(400).send({ error: 'Missing payload for E-Way Bill' });
@@ -1230,6 +1500,11 @@ app.post('/api/v1/ewaybill/generate', async (request, reply) => {
 
   const businessId = await getAuthorizedBusinessId(request, reply, payload.businessId);
   if (!businessId) return;
+
+  const invoiceRecord = await prisma.invoice.findFirst({ where: { businessId, number: payload.invoiceNumber } });
+  if (!invoiceRecord) return reply.code(404).send({ error: 'Invoice was not found in this business', code: 'INVOICE_NOT_FOUND' });
+  if (invoiceRecord.ewbNo && invoiceRecord.ewbStatus !== 'CNL') return reply.code(409).send({ error: 'An active e-way bill already exists for this invoice', code: 'EWB_ALREADY_EXISTS' });
+  if ((invoiceRecord.status ?? '').toLowerCase() === 'cancelled') return reply.code(409).send({ error: 'A cancelled bill cannot get an e-way bill', code: 'INVOICE_CANCELLED' });
 
   const status = await getBusinessSubscriptionStatus(businessId, prisma, { planOnly: true });
   if (!status.plan.features.eWayBill) {
@@ -1270,22 +1545,38 @@ app.post('/api/v1/ewaybill/generate', async (request, reply) => {
     }
   }
 
+  // Addresses, goods lines and amounts from the server's own records; transport details from the request.
+  const ewbRecords = await complianceRecords(invoiceRecord);
+  const ewb = fillEWayBillInput({ payload, invoice: invoiceRecord, ...ewbRecords });
+  // An invoice with an active e-invoice gets its e-way bill from the IRN (the portal
+  // refuses a separate e-way bill for e-invoiced B2B bills).
+  if (invoiceRecord.irn && invoiceRecord.einvoiceStatus !== 'CNL') ewb.request.irn = invoiceRecord.irn;
+  if (ewb.missing.length) {
+    return reply.code(422).send({ error: missingMessage('e-way bill', ewb.missing), code: 'DETAILS_MISSING', missing: ewb.missing });
+  }
+
   const session = await resolveTaxpayerSessionToken(businessId, payload);
   if (session.error) {
     return reply.code(400).send({ error: session.error, code: session.code });
   }
 
   try {
-    const result = await sandboxService.generateEWayBill(payload, session.token);
-    if (payload.invoiceNumber) {
-      await prisma.invoice.updateMany({
-        where: { businessId, number: payload.invoiceNumber },
-        data: {
-          ewbNo: result.ewbNo,
-          ewbValidUntil: result.validUntil,
-        },
-      });
-    }
+    const result = await sandboxService.generateEWayBill(ewb.request, session.token);
+    await saveComplianceInvoiceChange(businessId, payload.invoiceNumber, {
+      ewbNo: result.ewbNo,
+      ewbDate: result.ewbDate,
+      ewbValidUntil: result.validUntil,
+      ewbStatus: 'ACT',
+      ewbCancelledAt: null,
+      ewbCancelReason: null,
+      ewbCancelRemarks: null,
+      vehicleNumber: result.vehicleNo,
+      ewbDistanceKm: result.distanceKm,
+      ewbTransportMode: ({ '1': 'Road', '2': 'Rail', '3': 'Air', '4': 'Ship' } as Record<string, string>)[String(payload.transportMode ?? '')] ?? payload.transportMode ?? 'Road',
+      transporterName: payload.transporterName ?? null,
+      transporterId: payload.transporterId ?? null,
+      transDocNo: payload.transDocNo ?? null,
+    });
     // No actor link: staff sign-ins are not User rows, and a failed link must
     // never stop the generation from being counted.
     await prisma.auditLog.create({
@@ -1302,6 +1593,9 @@ app.post('/api/v1/ewaybill/generate', async (request, reply) => {
 
 // E-Way Bill Cancellation
 app.post('/api/v1/ewaybill/cancel', async (request, reply) => {
+  if (config.nodeEnv !== 'test' && (!config.sandbox.apiKey || !config.sandbox.apiSecret)) {
+    return reply.code(503).send({ error: 'Sandbox provider credentials are not configured on the backend', code: 'SANDBOX_NOT_CONFIGURED' });
+  }
   const payload = request.body as any;
   if (!payload?.ewbNo) {
     return reply.code(400).send({ error: 'E-Way Bill Number is required for cancellation' });
@@ -1310,8 +1604,20 @@ app.post('/api/v1/ewaybill/cancel', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply, payload.businessId);
   if (!businessId) return;
 
+  const invoiceRecord = await prisma.invoice.findFirst({ where: { businessId, ewbNo: payload.ewbNo } });
+  if (!invoiceRecord) return reply.code(404).send({ error: 'The e-way bill does not belong to an invoice in this business', code: 'EWB_NOT_FOUND' });
+  if (invoiceRecord.ewbStatus === 'CNL') return reply.code(409).send({ error: 'This e-way bill has already been cancelled', code: 'EWB_ALREADY_CANCELLED' });
+  const session = await resolveTaxpayerSessionToken(businessId, payload);
+  if (session.error) return reply.code(400).send({ error: session.error, code: session.code });
+
   try {
-    const result = await sandboxService.cancelEWayBill(payload);
+    const result = await sandboxService.cancelEWayBill(payload, session.token);
+    await saveComplianceInvoiceChange(businessId, invoiceRecord.number, {
+      ewbStatus: 'CNL',
+      ewbCancelledAt: new Date(),
+      ewbCancelReason: String(payload.reason),
+      ewbCancelRemarks: String(payload.remarks ?? ''),
+    });
     return reply.code(200).send(result);
   } catch (err: any) {
     return reply.code(400).send({ error: err?.message || 'E-Way Bill cancellation failed' });
@@ -1319,24 +1625,36 @@ app.post('/api/v1/ewaybill/cancel', async (request, reply) => {
 });
 
 // E-Way Bill Verification (Sandbox.co.in GSP Gateway & statutory validity check)
-app.get('/api/v1/ewaybill/verify/:ewbNo', async (request, reply) => {
-  const ewbNo = ((request.params as any)?.ewbNo ?? '').trim();
+// Checking an e-way bill asks the government portal, which answers only with the
+// business's own e-way bill portal sign-in (NIC login saved in GST settings).
+async function verifyEWayBillRoute(request: any, reply: any, rawEwbNo: unknown) {
+  if (config.nodeEnv !== 'test' && (!config.sandbox.apiKey || !config.sandbox.apiSecret)) {
+    return reply.code(503).send({ error: 'Sandbox provider credentials are not configured on the backend', code: 'SANDBOX_NOT_CONFIGURED' });
+  }
+  const ewbNo = String(rawEwbNo ?? '').trim();
   if (!ewbNo) {
     return reply.code(400).send({ error: 'E-Way Bill Number is required for verification' });
   }
-  const result = await sandboxService.verifyEWayBill(ewbNo);
-  return reply.code(result.valid ? 200 : 400).send(result);
-});
+  const businessId = await getAuthorizedBusinessId(request, reply, (request.body as any)?.businessId);
+  if (!businessId) return reply;
+  const session = await resolveTaxpayerSessionToken(businessId, request.body ?? {});
+  try {
+    const result = await sandboxService.verifyEWayBill(ewbNo, session.token);
+    return reply.code(result.valid ? 200 : 400).send(result);
+  } catch (err: any) {
+    return reply.code(400).send({
+      success: false, valid: false, isGenuine: false, ewbNo, status: 'UNKNOWN',
+      error: session.error ?? err?.message ?? 'The e-way bill could not be checked',
+      code: session.code,
+    });
+  }
+}
 
-app.post('/api/v1/ewaybill/verify', async (request, reply) => {
-  const payload = request.body as any;
-  const ewbNo = (payload?.ewbNo ?? '').trim();
-  if (!ewbNo) {
-    return reply.code(400).send({ error: 'E-Way Bill Number is required for verification' });
-  }
-  const result = await sandboxService.verifyEWayBill(ewbNo);
-  return reply.code(result.valid ? 200 : 400).send(result);
-});
+app.get('/api/v1/ewaybill/verify/:ewbNo', async (request, reply) =>
+  verifyEWayBillRoute(request, reply, (request.params as any)?.ewbNo));
+
+app.post('/api/v1/ewaybill/verify', async (request, reply) =>
+  verifyEWayBillRoute(request, reply, (request.body as any)?.ewbNo));
 
 
 // ==========================================
@@ -1486,7 +1804,7 @@ app.post('/api/v1/auth/staff/login', async (request, reply) => {
       roleTitle: staff.roleTitle,
       permissions: staffPermissionList(staff.role, staff.permissions),
     },
-    business: !isRev && !isPaid ? { ...business, subscriptionTier: 'free' } : business,
+    business: withoutSecrets(!isRev && !isPaid ? { ...business, subscriptionTier: 'free' } : business),
   });
 });
 
@@ -1647,8 +1965,12 @@ app.addHook('preHandler', async (request, reply) => {
   const method = request.method;
   const allowed =
     (url === '/api/v1/sync/push' && method === 'POST') ||
+    (url === '/api/v1/sync/operation' && method === 'GET') ||
     (url === '/api/v1/sync/pull' && method === 'GET') ||
     (url === '/api/v1/sync/invoice-series' && method === 'POST') ||
+    url.startsWith('/api/v1/invoice-numbers/') ||
+    (url === '/api/v1/sync/device-status' && method === 'POST') ||
+    (url === '/api/v1/sync/devices' && method === 'GET') ||
     (url === '/api/v1/businesses' && method === 'GET') ||
     (url.startsWith('/api/v1/subscription') && method === 'GET') ||
     url.startsWith('/api/v1/gst/') ||
@@ -1736,9 +2058,9 @@ app.get('/api/v1/businesses', async (request) => {
     const isRev = isReviewer || b.phone === '9999999999';
     const isPaid = b.subscriptionExpiresAt && new Date(b.subscriptionExpiresAt).getTime() > now;
     if (!isRev && !isPaid) {
-      return { ...b, subscriptionTier: 'free' };
+      return withoutSecrets({ ...b, subscriptionTier: 'free' });
     }
-    return b;
+    return withoutSecrets(b);
   });
 });
 
@@ -1788,7 +2110,7 @@ app.post('/api/v1/businesses', async (request, reply) => {
       where: { id: placeholderBiz.id },
       data: parsed.data,
     });
-    return reply.code(201).send(updated);
+    return reply.code(201).send(withoutSecrets(updated));
   }
 
   try {
@@ -1807,7 +2129,7 @@ app.post('/api/v1/businesses', async (request, reply) => {
       subscriptionExpiresAt: null,
     },
   });
-  return reply.code(201).send(business);
+  return reply.code(201).send(withoutSecrets(business));
 });
 
 app.patch('/api/v1/businesses/:id', async (request, reply) => {
@@ -1829,7 +2151,7 @@ app.patch('/api/v1/businesses/:id', async (request, reply) => {
     where: { id },
     data: parsed.data,
   });
-  return reply.code(200).send(updated);
+  return reply.code(200).send(withoutSecrets(updated));
 });
 
 app.put('/api/v1/businesses/:id', async (request, reply) => {
@@ -1851,8 +2173,13 @@ app.put('/api/v1/businesses/:id', async (request, reply) => {
     where: { id },
     data: parsed.data,
   });
-  return reply.code(200).send(updated);
+  return reply.code(200).send(withoutSecrets(updated));
 });
+
+// Reports, built on the server (see services/reportRoutes.ts)
+registerReportRoutes(app, (request, reply) => getAuthorizedBusinessId(request, reply));
+registerListRoutes(app, (request, reply) => getAuthorizedBusinessId(request, reply));
+registerInvoiceNumberRoutes(app, (request, reply) => getAuthorizedBusinessId(request, reply));
 
 // Customers
 app.get('/api/v1/customers', async (request, reply) => {
@@ -2562,7 +2889,7 @@ async function refuseIfPlanLacks(reply: any, businessId: string, feature: 'sync'
   if (await planAllowsCloud(businessId, feature)) return false;
   reply.code(402).send({
     error: feature === 'sync'
-      ? 'Sync between phones is part of the Silver plan and above. Your data is safe on your phone.'
+      ? 'This business cannot use the cloud right now.'
       : 'Cloud backup and restore are part of the Starter plan and above. Your data is safe on your phone.',
     code: 'PLAN_REQUIRED',
     feature,
@@ -2575,6 +2902,13 @@ async function refuseIfPlanLacks(reply: any, businessId: string, feature: 'sync'
 // keeps its changes) instead of failing as a server error.
 function businessErrorReply(reply: any, err: any): boolean {
   const msg = String(err?.message ?? '');
+  if (msg === 'IDEMPOTENCY_KEY_REUSED') {
+    reply.code(409).send({
+      error: 'This change was already saved with different details. Reload and make the change again.',
+      code: msg,
+    });
+    return true;
+  }
   if (msg === 'BUSINESS_REQUIRED' || msg === 'BUSINESS_NOT_FOUND' || msg === 'ACCESS_DENIED_TO_BUSINESS') {
     reply.code(409).send({
       error: msg === 'BUSINESS_REQUIRED'
@@ -2596,7 +2930,22 @@ app.post('/api/v1/sync/push', async (request, reply) => {
   }
 });
 
+// Did a change reach the server? Used after the connection dropped mid-save, so the
+// client neither reports a false failure nor saves the same bill twice.
+app.get('/api/v1/sync/operation', async (request, reply) => {
+  const q = request.query as { businessId?: string; key?: string };
+  if (!q?.key || q.key.length > 300) return reply.code(400).send({ error: 'key is required' });
+  try {
+    const businessId = await resolveBusinessIdForSync(request, q.businessId ?? '');
+    return reply.send(await syncOperationStatus(businessId, q.key));
+  } catch (err) {
+    if (businessErrorReply(reply, err)) return;
+    throw err;
+  }
+});
+
 async function handleSyncPush(request: any, reply: any) {
+  const source = liveSourceOf(request);
   const planChecked = new Map<string, boolean>();
   const planRefused = async (bizId: string): Promise<boolean> => {
     if (!planChecked.has(bizId)) planChecked.set(bizId, await planAllowsCloud(bizId, 'sync'));
@@ -2630,7 +2979,7 @@ async function handleSyncPush(request: any, reply: any) {
       const resolvedBizId = await resolveBusinessIdForSync(request, item.businessId);
       if (await planRefused(resolvedBizId)) return refuseIfPlanLacks(reply, resolvedBizId, 'sync').then(() => reply);
       if (staffSkips(request, item)) { records.push(skippedRecord(item)); continue; }
-      const rec = await enqueueSync({ ...item, businessId: resolvedBizId });
+      const rec = await enqueueSync({ ...item, businessId: resolvedBizId, source });
       if (rec.status === 'failed') {
         hasFailure = true;
         failureMsg = rec.lastError || `Failed to process sync item for ${rec.entity}:${rec.entityId}`;
@@ -2653,7 +3002,7 @@ async function handleSyncPush(request: any, reply: any) {
       const resolvedBizId = await resolveBusinessIdForSync(request, item.businessId);
       if (await planRefused(resolvedBizId)) return refuseIfPlanLacks(reply, resolvedBizId, 'sync').then(() => reply);
       if (staffSkips(request, item)) { records.push(skippedRecord(item)); continue; }
-      const rec = await enqueueSync({ ...item, businessId: resolvedBizId });
+      const rec = await enqueueSync({ ...item, businessId: resolvedBizId, source });
       if (rec.status === 'failed') {
         hasFailure = true;
         failureMsg = rec.lastError || `Failed to process sync item for ${rec.entity}:${rec.entityId}`;
@@ -2685,6 +3034,7 @@ async function handleSyncPush(request: any, reply: any) {
     op: parsed.data.op,
     payload: parsed.data.payload ?? null,
     idempotencyKey: parsed.data.idempotencyKey ?? null,
+    source,
   });
 
   if (record.status === 'failed') {
@@ -2716,6 +3066,118 @@ app.post('/api/v1/sync/invoice-series', async (request, reply) => {
     request.log.error({ err }, 'invoice series assignment failed');
     return reply.code(500).send({ error: 'Could not assign an invoice series' });
   }
+});
+
+// Each phone reports, while online, how many changes it still has to upload.
+// The web and other phones then know to ask for that phone to be connected.
+app.post('/api/v1/sync/device-status', async (request, reply) => {
+  const rawBusinessId = String(request.headers['x-business-id'] ?? (request.body as any)?.businessId ?? '');
+  let businessId: string;
+  try {
+    businessId = await resolveBusinessIdForSync(request, rawBusinessId);
+  } catch {
+    return reply.code(400).send({ error: 'Missing or unresolvable business ID' });
+  }
+  if (await refuseIfPlanLacks(reply, businessId, 'sync')) return reply;
+  const parsed = z.object({
+    deviceId: z.string().min(8).max(128),
+    deviceName: z.string().max(200).optional().nullable(),
+    platform: z.string().max(100).optional().nullable(),
+    appVersion: z.string().max(100).optional().nullable(),
+    pendingCount: z.number().int().min(0).max(10_000_000),
+    failedCount: z.number().int().min(0).max(10_000_000).default(0),
+    lastError: z.string().max(2000).optional().nullable(),
+    oldestPendingAt: z.string().max(64).optional().nullable(),
+    appState: z.enum(['active', 'background']).default('active'),
+    lastSyncAt: z.string().max(64).optional().nullable(),
+  }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: 'Invalid device status', details: parsed.error.issues });
+  await recordDeviceReport(businessId, parsed.data);
+  return reply.send({ ok: true });
+});
+
+app.get('/api/v1/sync/devices', async (request, reply) => {
+  const rawBusinessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
+  let businessId: string;
+  try {
+    businessId = await resolveBusinessIdForSync(request, rawBusinessId);
+  } catch {
+    return reply.code(400).send({ error: 'Missing or unresolvable business ID' });
+  }
+  return reply.send({ devices: await listDevices(businessId), serverTime: new Date().toISOString() });
+});
+
+/** The id a phone or web tab gives itself for live updates (x-live-client). */
+function liveSourceOf(request: any): string | null {
+  const raw = String(request.headers['x-live-client'] ?? '').trim();
+  return /^[A-Za-z0-9_-]{8,64}$/.test(raw) ? raw : null;
+}
+
+// Live updates (Server-Sent Events). The connection only carries "something changed"
+// signals; the device then pulls the changes through /sync/pull as usual. It is closed
+// after 30 minutes so the device reconnects and its sign-in is checked again.
+app.get('/api/v1/sync/live', async (request, reply) => {
+  const rawBusinessId = String(request.headers['x-business-id'] ?? (request.query as any)?.businessId ?? '');
+  let businessId: string;
+  try {
+    businessId = await resolveBusinessIdForSync(request, rawBusinessId);
+  } catch {
+    return reply.code(400).send({ error: 'Missing or unresolvable business ID' });
+  }
+  const client = liveSourceOf(request);
+  const headers: Record<string, any> = {
+    ...reply.getHeaders(),
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    // Tells nginx not to hold the signals back.
+    'x-accel-buffering': 'no',
+  };
+
+  let closed = false;
+  let ping: NodeJS.Timeout | undefined;
+  let maxLife: NodeJS.Timeout | undefined;
+  const res = reply.raw;
+  const write = (chunk: string) => {
+    if (!closed) res.write(chunk);
+  };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (ping) clearInterval(ping);
+    if (maxLife) clearTimeout(maxLife);
+    unsubscribe?.();
+    try { res.end(); } catch { /* already gone */ }
+  };
+  const unsubscribe = subscribeLive(
+    businessId,
+    (event) => write(`event: changes
+data: ${JSON.stringify(event)}
+
+`),
+    close,
+  );
+
+  reply.hijack();
+  if (!unsubscribe) {
+    res.writeHead(503, { ...headers, 'content-type': 'application/json', 'retry-after': '30' });
+    res.end(JSON.stringify({ error: 'Live updates are busy. Try again shortly.' }));
+    return;
+  }
+  res.writeHead(200, headers);
+  write(`retry: 5000
+event: ready
+data: ${JSON.stringify({ at: new Date().toISOString(), client })}
+
+`);
+  ping = setInterval(() => write(`: ping
+
+`), 20_000);
+  ping.unref?.();
+  maxLife = setTimeout(close, 30 * 60_000);
+  maxLife.unref?.();
+  request.raw.on('close', close);
+  res.on('error', close);
 });
 
 app.get('/api/v1/sync/pull', async (request, reply) => {
@@ -2930,7 +3392,7 @@ app.post('/api/v1/admin/login', async (request, reply) => {
   }
 
   try {
-    const result = await loginUser(parsed.data);
+    const result = await loginUser({ ...parsed.data, platform: String(request.headers['x-client-platform'] ?? '') });
     if (result.user.role !== 'admin' && result.user.role !== 'superadmin') {
       adminLoginLimiter.recordFailure(adminIp);
       return reply.code(403).send({ error: 'Access denied: Requires administrator privileges' });
@@ -3148,6 +3610,48 @@ app.get('/api/v1/admin/health', async (request, reply) => {
 });
 
 // Cloud Backups
+// Privacy requests (account deletions). No names, phones or emails are stored.
+app.get('/api/v1/admin/privacy-requests', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const status = String((request.query as any)?.status ?? '').trim();
+  const rows = await prisma.privacyRequest.findMany({
+    where: status ? { status } : {},
+    orderBy: { createdAt: 'desc' },
+    take: 200,
+  });
+  const [completed, failed, retained] = await Promise.all([
+    prisma.privacyRequest.count({ where: { status: 'completed' } }),
+    prisma.privacyRequest.count({ where: { status: 'failed' } }),
+    prisma.retainedPaymentRecord.count(),
+  ]);
+  return reply.send({
+    summary: { completed, failed, retainedPaymentRecords: retained },
+    requests: rows.map((r) => ({
+      id: r.id, kind: r.kind, channel: r.channel, status: r.status,
+      subject: `${r.subjectHash.slice(0, 10)}…`, businessCount: r.businessCount,
+      retainedPaymentCount: r.retainedPaymentCount, errorCode: r.errorCode,
+      createdAt: r.createdAt, completedAt: r.completedAt, canRetry: r.status === 'failed' && !!r.userId,
+    })),
+  });
+});
+
+// Finish a deletion the account holder already confirmed but the server failed to complete.
+app.post('/api/v1/admin/privacy-requests/:id/retry', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const row = await prisma.privacyRequest.findUnique({ where: { id: (request.params as any).id } });
+  if (!row || row.status !== 'failed' || !row.userId) {
+    return reply.code(404).send({ error: 'No failed request to finish.', code: 'NOT_FOUND' });
+  }
+  try {
+    const result = await deleteAccount(row.userId, { channel: row.channel });
+    await prisma.privacyRequest.update({ where: { id: row.id }, data: { userId: null, status: 'completed', completedAt: new Date() } }).catch(() => undefined);
+    await prisma.auditLog.create({ data: { actorId: (request as any).user.sub, action: 'FINISH_ACCOUNT_DELETION', entity: 'PrivacyRequest', entityId: row.id } });
+    return reply.send({ success: true, alreadyDeleted: result.alreadyDeleted });
+  } catch (error: any) {
+    return reply.code(500).send({ error: 'Still failing. Check the server logs.', code: 'DELETION_FAILED' });
+  }
+});
+
 app.post('/api/v1/admin/backups', async (request, reply) => {
   if (!requireAdminRole(request, reply)) return;
   const user = (request as any).user;
@@ -3412,6 +3916,14 @@ const start = async () => {
     await app.listen({ port: config.port, host: '0.0.0.0' });
     app.log.info(`Server listening at http://localhost:${config.port}`);
 
+    // Billket's own payment records kept after an account deletion are removed
+    // once their legal retention period ends (checked daily).
+    const purgeRetained = () => purgeExpiredRetainedRecords()
+      .then((n) => { if (n > 0) app.log.info({ removed: n }, 'Expired retained payment records removed'); })
+      .catch((err) => app.log.error({ err: err?.message }, 'Retained record purge failed'));
+    void purgeRetained();
+    setInterval(purgeRetained, 24 * 60 * 60 * 1000).unref();
+
     // Staff added before staff sign-in existed get their sign-in record from
     // the sync history (idempotent; never blocks or stops the server).
     backfillStaffAccounts()
@@ -3428,6 +3940,7 @@ const start = async () => {
     setInterval(reconcilePayments, 10 * 60_000).unref();
   } catch (error) {
     app.log.error(error);
+    await flushMonitoring();
     process.exit(1);
   }
 };

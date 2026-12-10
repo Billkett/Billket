@@ -5,7 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/money.dart';
 import '../../core/models.dart';
 import '../../data/repositories.dart';
-import '../../finance/ledger_entry_tile.dart';
+import '../../core/dates.dart';
 import '../../finance/simple_invoice_row.dart';
 import '../../finance/simple_quotation_row.dart';
 import '../../core/session.dart';
@@ -26,17 +26,6 @@ class CustomerDetailScreen extends StatefulWidget {
   State<CustomerDetailScreen> createState() => _CustomerDetailScreenState();
 }
 
-class _TimelineEntry {
-  _TimelineEntry({
-    required this.date,
-    required this.id,
-    required this.widget,
-  });
-
-  final String date;
-  final int id;
-  final Widget widget;
-}
 
 class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
   Customer? customer;
@@ -75,6 +64,8 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
     final c = customer;
     if (c == null) return;
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -147,7 +138,7 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
                           Expanded(
                             child: _labelValue(
                               'Credit limit',
-                              formatPaise(c.creditLimit),
+                              c.creditLimit > 0 ? formatPaise(c.creditLimit) : 'Not set',
                               StitchColors.textSecondary,
                             ),
                           ),
@@ -244,13 +235,15 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
     );
   }
 
-  /// Full chronological Statement including Estimates, Invoices, and Payments
+  /// Account statement: every money movement with this customer, oldest
+  /// first, opening balance on top, each bill once (tap to open it), and the
+  /// running balance after every row. Quotations are not money, so they live
+  /// only in the Quotations tab.
   List<Widget> _statementSection() {
     final invs = invoiceList;
-    final quotes = quotationList;
     final led = ledger;
 
-    if (invs == null || quotes == null || led == null) {
+    if (invs == null || led == null) {
       return const [
         Padding(
           padding: EdgeInsets.all(32),
@@ -258,94 +251,96 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
         ),
       ];
     }
-
-    final entries = <_TimelineEntry>[];
-
-    // 1. Add Estimates (Quotations)
-    for (final q in quotes) {
-      entries.add(_TimelineEntry(
-        date: q.date,
-        id: q.id ?? 0,
-        widget: Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: SimpleQuotationRow(
-            quotation: q,
-            onTap: () => Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => QuotationDetailScreen(quotationId: q.id!)))
-                .then((_) => _load()),
-            onShare: () async {
-              final biz = await Repository.instance.getBusiness(context.read<Session>().businessId!);
-              if (biz != null) await shareQuotation(business: biz, quotation: q);
-            },
-            onConvert: q.status.toLowerCase() == 'converted'
-                ? null
-                : () async {
-                    try {
-                      final invId = await Repository.instance.convertQuotationToInvoice(q.id!);
-                      if (!mounted) return;
-                      showAppMessage(context, 'Quotation converted to Invoice ✓');
-                      _load();
-                      Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => InvoiceDetailScreen(invoiceId: invId)),
-                      );
-                    } catch (e) {
-                      if (mounted && showIfQuotaError(context, e)) { return; }
-                      if (mounted) showAppMessage(context, 'Convert failed: $e', error: true);
-                    }
-                  },
-          ),
-        ),
-      ));
-    }
-
-    // 2. Add Invoices
-    for (final inv in invs) {
-      entries.add(_TimelineEntry(
-        date: inv.date,
-        id: inv.id ?? 0,
-        widget: Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: SimpleInvoiceRow(
-            invoice: inv,
-            onTap: () => Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => InvoiceDetailScreen(invoiceId: inv.id!)))
-                .then((_) => _load()),
-          ),
-        ),
-      ));
-    }
-
-    // 3. Add Payments & Opening balances from Ledger (skip invoice sales since they're already listed above)
-    for (final entry in led) {
-      final isSaleInvoice = entry.note != null &&
-          (entry.note!.startsWith('Sale #') || entry.note!.startsWith('Invoice #'));
-      if (isSaleInvoice) continue;
-
-      entries.add(_TimelineEntry(
-        date: entry.date,
-        id: entry.id ?? 0,
-        widget: LedgerEntryTile(entry: entry, mode: 'due'),
-      ));
-    }
-
-    if (entries.isEmpty) {
+    if (led.isEmpty) {
       return const [
         AppEmptyState(
           icon: Icons.receipt_long_rounded,
           title: 'No transactions yet',
-          subtitle: 'Quotations, sales, and payments for this contact will show here.',
+          subtitle: 'Sales, payments and the opening balance for this customer will show here.',
         ),
       ];
     }
 
-    // Sort all chronological transactions newest first
-    entries.sort((a, b) {
-      final dateComp = b.date.compareTo(a.date);
-      if (dateComp != 0) return dateComp;
-      return b.id.compareTo(a.id);
-    });
+    final billsById = {for (final i in invs) if (i.id != null) i.id!: i};
+    bool isOpening(LedgerEntry e) =>
+        e.refType == null && (e.note ?? '').toLowerCase().startsWith('opening balance');
+    final ordered = [...led]..sort((a, b) {
+        final oa = isOpening(a) ? 0 : 1;
+        final ob = isOpening(b) ? 0 : 1;
+        if (oa != ob) return oa - ob;
+        final byDate = a.date.compareTo(b.date);
+        if (byDate != 0) return byDate;
+        return (a.id ?? 0).compareTo(b.id ?? 0);
+      });
 
-    return entries.map((e) => e.widget).toList();
+    var running = 0;
+    final rows = <Widget>[];
+    for (final e in ordered) {
+      running += e.debit - e.credit;
+      final bill = (e.refType == 'invoice' || e.refType == 'invoice_cancel') ? billsById[e.refId] : null;
+      final String title;
+      final String kind;
+      if (isOpening(e)) {
+        title = (e.note ?? '').toLowerCase().contains('adjustment') ? 'Opening balance adjustment' : 'Opening balance';
+        kind = 'Opening';
+      } else if (e.refType == 'invoice') {
+        title = bill?.number ?? _cleanNote(e.note) ?? 'Sale';
+        kind = 'Sale';
+      } else if (e.refType == 'invoice_cancel') {
+        title = '${bill?.number ?? _cleanNote(e.note) ?? 'Sale'} cancelled';
+        kind = 'Cancelled';
+      } else if (e.refType == 'payment') {
+        title = _cleanNote(e.note) ?? 'Payment received';
+        kind = 'Payment';
+      } else if (e.refType == 'return') {
+        title = _cleanNote(e.note) ?? 'Sales return';
+        kind = 'Return';
+      } else {
+        title = _cleanNote(e.note) ?? 'Adjustment';
+        kind = '';
+      }
+      rows.add(_StatementRow(
+        title: title,
+        subtitle: kind.isEmpty ? displayDate(e.date) : '$kind • ${displayDate(e.date)}',
+        change: e.debit - e.credit,
+        balance: running,
+        onTap: bill?.id == null
+            ? null
+            : () => Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => InvoiceDetailScreen(invoiceId: bill!.id!)))
+                .then((_) => _load()),
+      ));
+    }
+
+    return [
+      const Padding(
+        padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+        child: Row(children: [
+          Expanded(child: Text('Oldest first', style: TextStyle(fontSize: 11.5, color: StitchColors.textSecondary))),
+          Text('Balance', style: TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
+        ]),
+      ),
+      AppCard(
+        padding: EdgeInsets.zero,
+        child: Column(children: [
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) const Divider(height: 1),
+            rows[i],
+          ],
+        ]),
+      ),
+    ];
+  }
+
+  /// A ledger note without the customer's name ("Payment — Aarav Retail").
+  String? _cleanNote(String? note) {
+    var n = (note ?? '').trim();
+    final name = customer?.name.trim() ?? '';
+    if (name.isNotEmpty) {
+      n = n.replaceAll(RegExp('\\s*[—-]\\s*${RegExp.escape(name)}\$'), '');
+      n = n.replaceAll(RegExp('^${RegExp.escape(name)}\\s*[—-]\\s*'), '');
+    }
+    return n.isEmpty ? null : n;
   }
 
   /// Invoices Section
@@ -455,4 +450,68 @@ class RowString {
   RowString(this.items);
   final List<String?> items;
   String join(String sep) => items.where((e) => e != null && e.isNotEmpty).join(sep);
+}
+/// One row of the customer statement: what happened, the amount it changed
+/// the balance by, and the balance after it.
+class _StatementRow extends StatelessWidget {
+  const _StatementRow({
+    required this.title,
+    required this.subtitle,
+    required this.change,
+    required this.balance,
+    this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  /// + = customer owes more (sale), - = owes less (payment, return).
+  final int change;
+  final int balance;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final owesMore = change > 0;
+    final color = change == 0
+        ? StitchColors.textSecondary
+        : (owesMore ? StitchColors.warning : StitchColors.success);
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Flexible(
+                  child: Text(title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                ),
+                if (onTap != null) ...[
+                  const SizedBox(width: 2),
+                  const Icon(Icons.chevron_right_rounded, size: 16, color: StitchColors.textSecondary),
+                ],
+              ]),
+              const SizedBox(height: 2),
+              Text(subtitle, style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text(
+              change == 0 ? '—' : '${owesMore ? '+' : '−'}${formatPaise(change.abs())}',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              formatPaise(balance),
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: StitchColors.textPrimary),
+            ),
+          ]),
+        ]),
+      ),
+    );
+  }
 }

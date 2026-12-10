@@ -385,8 +385,11 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
             width: 1,
           ),
         ),
+        alignment: Alignment.center,
         child: Text(
           label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w700,
@@ -464,10 +467,6 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
                         style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: StitchColors.textPrimary),
                       ),
                     ),
-                    _buildPartyTypePill('customer', 'Customer'),
-                    const SizedBox(width: 6),
-                    _buildPartyTypePill('supplier', 'Supplier'),
-                    const SizedBox(width: 4),
                     IconButton(
                       icon: const Icon(Icons.close_rounded, size: 22),
                       visualDensity: VisualDensity.compact,
@@ -476,6 +475,18 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
                   ],
                 ),
               ),
+
+              // Customer / Supplier choice on its own row, so the title
+              // keeps its full width on small phones and with large text.
+              if (!_isEdit)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: Row(children: [
+                    Expanded(child: _buildPartyTypePill('customer', 'Customer')),
+                    const SizedBox(width: 8),
+                    Expanded(child: _buildPartyTypePill('supplier', 'Supplier')),
+                  ]),
+                ),
 
               const Divider(height: 1),
 
@@ -746,7 +757,8 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
                             ),
                           ),
                           const SizedBox(width: 8),
-                          GestureDetector(
+                          Expanded(
+                           child: GestureDetector(
                             onTap: () {
                               setState(() {
                                 _sameAsBilling = !_sameAsBilling;
@@ -759,6 +771,7 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
                               'Shipping address same as billing address',
                               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: StitchColors.textPrimary),
                             ),
+                           ),
                           ),
                         ],
                       ),
@@ -803,6 +816,7 @@ class _PartyFormSheetState extends State<PartyFormSheet> {
                       // Credit / Payment Terms Dropdown
                       DropdownButtonFormField<int>(
                         key: ValueKey(_paymentTerms),
+                        isExpanded: true,
                         initialValue: isCustomer ? _paymentTerms : _creditPeriod,
                         decoration: inputDecoration(isCustomer ? 'Credit / payment terms' : 'Credit period').copyWith(
                           prefixIcon: const Icon(Icons.schedule_rounded, size: 20),

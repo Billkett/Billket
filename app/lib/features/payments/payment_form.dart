@@ -6,6 +6,8 @@ import '../../core/models.dart';
 import '../../core/money.dart';
 import '../../core/session.dart';
 import '../../data/repositories.dart';
+import '../../sync/cloud_save_message.dart';
+import '../../sync/sync_engine.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import '../customers/customer_form.dart';
@@ -128,6 +130,7 @@ class _PaymentFormScreenState extends State<PaymentFormScreen> {
     final businessId = context.read<Session>().businessId;
     if (businessId == null) return;
     final picked = await showModalBottomSheet<_PartySelection>(
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -193,8 +196,9 @@ class _PaymentFormScreenState extends State<PaymentFormScreen> {
     }
     setState(() => saving = true);
     try {
-      await Repository.instance.recordPayment(
-        businessId: context.read<Session>().businessId!,
+      final businessId = context.read<Session>().businessId!;
+      final paymentId = await Repository.instance.recordPayment(
+        businessId: businessId,
         partyType: widget.partyType,
         amount: amount,
         date: date,
@@ -205,7 +209,11 @@ class _PaymentFormScreenState extends State<PaymentFormScreen> {
         requestUid: _saveUid,
       );
       _saveUid = Repository.newSyncUid(); // next save is a new record
-      if (mounted) Navigator.of(context).pop(true);
+      final cloud = await SyncEngine.instance.confirmCloudSave(
+          businessId: businessId, entity: 'payment', entityId: paymentId);
+      if (!mounted) return;
+      showCloudSaveMessage(context, cloud, 'Payment');
+      Navigator.of(context).pop(true);
     } catch (e) {
       if (mounted) showAppMessage(context, 'Could not save: $e', error: true);
     } finally {
@@ -404,6 +412,7 @@ class _PartyPickerSheetState extends State<_PartyPickerSheet> {
   Future<void> _addNewParty() async {
     if (widget.isCustomer) {
       await showModalBottomSheet<void>(
+        showDragHandle: false,
         context: context,
         isScrollControlled: true,
         builder: (context) => CustomerFormSheet(
@@ -413,6 +422,7 @@ class _PartyPickerSheetState extends State<_PartyPickerSheet> {
       );
     } else {
       await showModalBottomSheet<void>(
+        showDragHandle: false,
         context: context,
         isScrollControlled: true,
         builder: (context) => SupplierFormSheet(

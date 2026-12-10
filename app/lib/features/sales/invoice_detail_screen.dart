@@ -125,12 +125,13 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     if (inv == null || biz == null) return;
 
     final selected = await showModalBottomSheet<InvoicePaperSize>(
+      useSafeArea: true,
       context: context,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -218,13 +219,14 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     if (upiUri == null) return;
 
     showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -396,9 +398,26 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
         .then((_) => _load());
   }
 
+  /// A bill reported to the GST portal (e-invoice IRN or e-way bill) must not
+  /// change on this side only: the portal copy would no longer match.
+  bool _blockedByGstFiling(Invoice inv, {required bool cancelling}) {
+    final what = inv.hasEInvoice ? 'an e-invoice (IRN)' : inv.hasEWayBill ? 'an e-way bill' : null;
+    if (what == null) return false;
+    showAppMessage(
+      context,
+      cancelling
+          ? 'This bill has $what. Cancel the ${inv.hasEInvoice ? 'e-invoice' : 'e-way bill'} first in the GST section, then cancel the bill.'
+          : 'This bill has $what, so it can no longer be edited. To correct it, issue a credit or debit note, '
+              'or cancel the ${inv.hasEInvoice ? 'e-invoice' : 'e-way bill'} and the bill and make a new one.',
+      error: true,
+    );
+    return true;
+  }
+
   Future<void> _editInvoice() async {
     final inv = invoice;
     if (inv == null || inv.id == null) return;
+    if (_blockedByGstFiling(inv, cancelling: false)) return;
     final session = context.read<Session>();
     // The 15-minute window starts when the bill was made, not at midnight.
     final madeAt = await Repository.instance.invoiceCreatedAt(inv.businessId ?? session.businessId ?? 0, inv.id!);
@@ -430,6 +449,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     final inv = invoice;
     final biz = business;
     if (inv == null || biz == null || inv.id == null) return;
+    if (_blockedByGstFiling(inv, cancelling: true)) return;
     final session = context.read<Session>();
     if (!session.has(StaffPermission.salesDelete)) {
       await showNoPermission(context, StaffPermission.salesDelete);
@@ -446,6 +466,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [

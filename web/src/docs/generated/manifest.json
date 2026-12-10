@@ -1,0 +1,1515 @@
+[
+ {
+  "route": "/docs/getting-started/introduction",
+  "file": "./content/getting-started/introduction.md",
+  "category": "getting-started",
+  "slug": "introduction",
+  "title": "What is Billket?",
+  "description": "Billket is billing, stock and GST software for Indian shops and small businesses, on Android phones and in a web browser.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/getting-started/quickstart",
+   "/docs/getting-started/how-billket-works",
+   "/docs/plans/plans-and-limits"
+  ]
+ },
+ {
+  "route": "/docs/getting-started/quickstart",
+  "file": "./content/getting-started/quickstart.md",
+  "category": "getting-started",
+  "slug": "quickstart",
+  "title": "Quickstart — your first bill",
+  "description": "Go from a new account to a saved, shared GST bill in about ten minutes: business details, one item, one customer and one bill.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/billing/create-invoice",
+   "/docs/inventory/add-items",
+   "/docs/parties/add-parties"
+  ]
+ },
+ {
+  "route": "/docs/getting-started/create-account",
+  "file": "./content/getting-started/create-account.md",
+  "category": "getting-started",
+  "slug": "create-account",
+  "title": "Create your account",
+  "description": "Sign up for Billket with your mobile number and a one-time code. No password is needed, and the same number works on the app and the web.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/getting-started/business-setup",
+   "/docs/account/sign-in-and-otp",
+   "/docs/troubleshooting/otp-not-received"
+  ]
+ },
+ {
+  "route": "/docs/getting-started/business-setup",
+  "file": "./content/getting-started/business-setup.md",
+  "category": "getting-started",
+  "slug": "business-setup",
+  "title": "Set up your business",
+  "description": "Enter your business name, address, GST registration and invoice prefix so your bills carry the right details from the first one.",
+  "order": 4,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/gst/gst-setup",
+   "/docs/billing/invoice-numbering",
+   "/docs/billing/bill-design"
+  ]
+ },
+ {
+  "route": "/docs/getting-started/finding-your-way",
+  "file": "./content/getting-started/finding-your-way.md",
+  "category": "getting-started",
+  "slug": "finding-your-way",
+  "title": "Finding your way around",
+  "description": "Where everything is in the Billket Android app and web app — tabs, the Sale and + buttons, the More menu, the web sidebar and search.",
+  "order": 5,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/reports/home-figures",
+   "/docs/getting-started/quickstart"
+  ]
+ },
+ {
+  "route": "/docs/getting-started/how-billket-works",
+  "file": "./content/getting-started/how-billket-works.md",
+  "category": "getting-started",
+  "slug": "how-billket-works",
+  "title": "How Billket works online",
+  "description": "Why Billket needs an internet connection, what you see when the connection drops, and how Billket makes sure a bill is never saved twice.",
+  "order": 6,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/troubleshooting/connection-problems",
+   "/docs/troubleshooting/bill-not-confirmed",
+   "/docs/team/several-phones"
+  ]
+ },
+ {
+  "route": "/docs/billing/create-invoice",
+  "file": "./content/billing/create-invoice.md",
+  "category": "billing",
+  "slug": "create-invoice",
+  "title": "Make a sales bill",
+  "description": "Create a GST or non-GST bill step by step — pick the customer, add items, apply discounts, take payment and save.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/billing/gst-on-bills",
+   "/docs/billing/bill-payments",
+   "/docs/billing/print-and-share",
+   "/docs/billing/invoice-numbering"
+  ]
+ },
+ {
+  "route": "/docs/billing/gst-on-bills",
+  "file": "./content/billing/gst-on-bills.md",
+  "category": "billing",
+  "slug": "gst-on-bills",
+  "title": "GST on your bills",
+  "description": "How Billket works out CGST, SGST and IGST, when to use tax-inclusive prices, place of supply, B2B bills and reverse charge.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/gst/gst-setup",
+   "/docs/gst/gst-reports",
+   "/docs/inventory/prices-and-tax"
+  ]
+ },
+ {
+  "route": "/docs/billing/discounts-and-charges",
+  "file": "./content/billing/discounts-and-charges.md",
+  "category": "billing",
+  "slug": "discounts-and-charges",
+  "title": "Discounts and extra charges",
+  "description": "Give a discount on an item or on the whole bill, and add delivery, packing or TCS charges, and see how each affects GST.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/billing/create-invoice",
+   "/docs/billing/gst-on-bills"
+  ]
+ },
+ {
+  "route": "/docs/billing/invoice-numbering",
+  "file": "./content/billing/invoice-numbering.md",
+  "category": "billing",
+  "slug": "invoice-numbering",
+  "title": "Bill numbers",
+  "description": "How Billket numbers your bills, why a number is never used twice even on several phones, why gaps can appear, and when to type a number yourself.",
+  "order": 4,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/getting-started/business-setup",
+   "/docs/team/several-phones",
+   "/docs/billing/edit-and-cancel"
+  ]
+ },
+ {
+  "route": "/docs/billing/bill-payments",
+  "file": "./content/billing/bill-payments.md",
+  "category": "billing",
+  "slug": "bill-payments",
+  "title": "Payments on bills",
+  "description": "Record full, part or later payments against a bill, choose the payment mode, add a UPI QR to bills, and track what customers owe.",
+  "order": 5,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/money/record-payments",
+   "/docs/parties/balances-and-statements",
+   "/docs/parties/payment-reminders"
+  ]
+ },
+ {
+  "route": "/docs/billing/print-and-share",
+  "file": "./content/billing/print-and-share.md",
+  "category": "billing",
+  "slug": "print-and-share",
+  "title": "Print and share bills",
+  "description": "Print bills on A4, A5 or 80 mm and 58 mm thermal paper, preview the PDF, and share bills on WhatsApp or any app.",
+  "order": 6,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/billing/bill-design",
+   "/docs/troubleshooting/printing-and-sharing",
+   "/docs/plans/plans-and-limits"
+  ]
+ },
+ {
+  "route": "/docs/billing/edit-and-cancel",
+  "file": "./content/billing/edit-and-cancel.md",
+  "category": "billing",
+  "slug": "edit-and-cancel",
+  "title": "Edit or cancel a bill",
+  "description": "Change a saved bill, cancel one that shouldn't count, and handle money already paid on a cancelled bill, with the record GST rules expect.",
+  "order": 7,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/billing/sales-returns",
+   "/docs/team/activity-and-recycle-bin",
+   "/docs/billing/invoice-numbering"
+  ]
+ },
+ {
+  "route": "/docs/billing/sales-returns",
+  "file": "./content/billing/sales-returns.md",
+  "category": "billing",
+  "slug": "sales-returns",
+  "title": "Sales returns (credit notes)",
+  "description": "Record goods a customer returns with a credit note, put the stock back, and either refund the money or adjust it against their balance.",
+  "order": 8,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "starter",
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/billing/edit-and-cancel",
+   "/docs/purchases/purchase-returns",
+   "/docs/gst/gst-reports"
+  ]
+ },
+ {
+  "route": "/docs/billing/bill-design",
+  "file": "./content/billing/bill-design.md",
+  "category": "billing",
+  "slug": "bill-design",
+  "title": "Bill design",
+  "description": "Choose a bill template, add your logo, brand colour, signature, bank details and UPI QR, and decide which details appear on your bills.",
+  "order": 9,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/billing/print-and-share",
+   "/docs/getting-started/business-setup"
+  ]
+ },
+ {
+  "route": "/docs/sales-documents/quotations",
+  "file": "./content/sales-documents/quotations.md",
+  "category": "sales-documents",
+  "slug": "quotations",
+  "title": "Quotations (estimates)",
+  "description": "Send customers a price quotation before they buy, then turn the accepted quotation into a sales bill in one step.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "starter",
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/sales-documents/sales-orders-and-challans",
+   "/docs/billing/create-invoice"
+  ]
+ },
+ {
+  "route": "/docs/sales-documents/sales-orders-and-challans",
+  "file": "./content/sales-documents/sales-orders-and-challans.md",
+  "category": "sales-documents",
+  "slug": "sales-orders-and-challans",
+  "title": "Sales orders and delivery challans",
+  "description": "Record customer orders before billing, send goods with a delivery challan, and convert either one into a tax invoice when you bill.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/sales-documents/quotations",
+   "/docs/purchases/purchase-orders",
+   "/docs/gst/e-way-bills"
+  ]
+ },
+ {
+  "route": "/docs/inventory/add-items",
+  "file": "./content/inventory/add-items.md",
+  "category": "inventory",
+  "slug": "add-items",
+  "title": "Add items",
+  "description": "Add the products and services you sell, with prices, GST rate, HSN code, unit and opening stock, and keep the list tidy with categories and brands.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/inventory/prices-and-tax",
+   "/docs/inventory/stock-levels",
+   "/docs/inventory/import-items"
+  ]
+ },
+ {
+  "route": "/docs/inventory/prices-and-tax",
+  "file": "./content/inventory/prices-and-tax.md",
+  "category": "inventory",
+  "slug": "prices-and-tax",
+  "title": "Prices, units and tax",
+  "description": "Set sale, purchase, MRP, wholesale and minimum prices, choose units, and decide whether a price includes GST.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/inventory/add-items",
+   "/docs/billing/gst-on-bills",
+   "/docs/billing/discounts-and-charges"
+  ]
+ },
+ {
+  "route": "/docs/inventory/stock-levels",
+  "file": "./content/inventory/stock-levels.md",
+  "category": "inventory",
+  "slug": "stock-levels",
+  "title": "How stock is counted",
+  "description": "How bills, purchases, returns and cancellations change your stock automatically, and how to add, remove or correct stock by hand.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/inventory/stock-alerts",
+   "/docs/reports/stock-and-party-reports",
+   "/docs/troubleshooting/numbers-dont-match"
+  ]
+ },
+ {
+  "route": "/docs/inventory/stock-alerts",
+  "file": "./content/inventory/stock-alerts.md",
+  "category": "inventory",
+  "slug": "stock-alerts",
+  "title": "Stock alerts and expiry",
+  "description": "Get warned when items run low, are out of stock or near their expiry date, and track batches and serial or IMEI numbers.",
+  "order": 4,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/inventory/stock-levels",
+   "/docs/inventory/add-items"
+  ]
+ },
+ {
+  "route": "/docs/inventory/barcodes",
+  "file": "./content/inventory/barcodes.md",
+  "category": "inventory",
+  "slug": "barcodes",
+  "title": "Barcodes and scanners",
+  "description": "Scan barcodes with the phone camera or a hardware scanner to add items to bills quickly, and give items your own barcode values.",
+  "order": 5,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/billing/create-invoice",
+   "/docs/inventory/add-items"
+  ]
+ },
+ {
+  "route": "/docs/inventory/import-items",
+  "file": "./content/inventory/import-items.md",
+  "category": "inventory",
+  "slug": "import-items",
+  "title": "Import items and parties",
+  "description": "Bring products, customers and suppliers into Billket from Excel or Google Sheets using a CSV file, and what each column should contain.",
+  "order": 6,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/inventory/add-items",
+   "/docs/parties/add-parties",
+   "/docs/account/backup-and-export"
+  ]
+ },
+ {
+  "route": "/docs/parties/add-parties",
+  "file": "./content/parties/add-parties.md",
+  "category": "parties",
+  "slug": "add-parties",
+  "title": "Add customers and suppliers",
+  "description": "Add parties with their phone, GSTIN, address, opening balance, credit limit and payment terms, so bills, balances and GST come out right.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/parties/balances-and-statements",
+   "/docs/billing/gst-on-bills",
+   "/docs/inventory/import-items"
+  ]
+ },
+ {
+  "route": "/docs/parties/balances-and-statements",
+  "file": "./content/parties/balances-and-statements.md",
+  "category": "parties",
+  "slug": "balances-and-statements",
+  "title": "Balances and statements",
+  "description": "See what each customer owes you and what you owe each supplier, open a party's statement with a running balance, and share it.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/parties/payment-reminders",
+   "/docs/reports/stock-and-party-reports",
+   "/docs/money/record-payments"
+  ]
+ },
+ {
+  "route": "/docs/parties/payment-reminders",
+  "file": "./content/parties/payment-reminders.md",
+  "category": "parties",
+  "slug": "payment-reminders",
+  "title": "Payment reminders",
+  "description": "See which bills are overdue, send customers a payment reminder on WhatsApp, and get daily reminders on your phone for payments falling due.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "starter",
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/parties/balances-and-statements",
+   "/docs/billing/bill-payments"
+  ]
+ },
+ {
+  "route": "/docs/purchases/record-purchase",
+  "file": "./content/purchases/record-purchase.md",
+  "category": "purchases",
+  "slug": "record-purchase",
+  "title": "Record a purchase",
+  "description": "Enter supplier bills so your stock goes up, your costs and profit are right, your supplier balance is tracked and GST input credit is counted.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/purchases/pay-suppliers",
+   "/docs/purchases/purchase-orders",
+   "/docs/gst/gstr-2b-check"
+  ]
+ },
+ {
+  "route": "/docs/purchases/purchase-orders",
+  "file": "./content/purchases/purchase-orders.md",
+  "category": "purchases",
+  "slug": "purchase-orders",
+  "title": "Purchase orders",
+  "description": "Send suppliers a purchase order, then turn it into a purchase bill when the goods arrive. Stock changes only when you convert it.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/purchases/record-purchase",
+   "/docs/sales-documents/sales-orders-and-challans"
+  ]
+ },
+ {
+  "route": "/docs/purchases/purchase-returns",
+  "file": "./content/purchases/purchase-returns.md",
+  "category": "purchases",
+  "slug": "purchase-returns",
+  "title": "Purchase returns (debit notes)",
+  "description": "Return goods to a supplier with a debit note, reduce your stock and what you owe them, and keep your GST input credit correct.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "starter",
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/purchases/record-purchase",
+   "/docs/billing/sales-returns"
+  ]
+ },
+ {
+  "route": "/docs/purchases/pay-suppliers",
+  "file": "./content/purchases/pay-suppliers.md",
+  "category": "purchases",
+  "slug": "pay-suppliers",
+  "title": "Pay suppliers",
+  "description": "Record money you pay suppliers, settle their bills fully or in part, and see what you still owe each one.",
+  "order": 4,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/money/record-payments",
+   "/docs/parties/balances-and-statements",
+   "/docs/money/cash-and-bank"
+  ]
+ },
+ {
+  "route": "/docs/money/record-payments",
+  "file": "./content/money/record-payments.md",
+  "category": "money",
+  "slug": "record-payments",
+  "title": "Record payments",
+  "description": "Record money received from customers and paid to suppliers, link it to bills, keep advances, and choose cash or a bank account.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/billing/bill-payments",
+   "/docs/purchases/pay-suppliers",
+   "/docs/money/cash-and-bank"
+  ]
+ },
+ {
+  "route": "/docs/money/expenses",
+  "file": "./content/money/expenses.md",
+  "category": "money",
+  "slug": "expenses",
+  "title": "Expenses",
+  "description": "Record rent, salaries, repairs and other business costs in seconds, with your own categories, so profit and loss shows what you really earned.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/reports/profit-and-loss",
+   "/docs/money/cash-and-bank"
+  ]
+ },
+ {
+  "route": "/docs/money/cash-and-bank",
+  "file": "./content/money/cash-and-bank.md",
+  "category": "money",
+  "slug": "cash-and-bank",
+  "title": "Cash and bank",
+  "description": "Track cash in hand and every bank account, move money between them, keep a cheque register, and see each account's passbook.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/money/record-payments",
+   "/docs/reports/balance-sheet-and-cash-flow"
+  ]
+ },
+ {
+  "route": "/docs/reports/reports-overview",
+  "file": "./content/reports/reports-overview.md",
+  "category": "reports",
+  "slug": "reports-overview",
+  "title": "Reports overview",
+  "description": "Every report in Billket, where to find it, which plan includes it, how date ranges work and how to download or share a report.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/reports/profit-and-loss",
+   "/docs/reports/home-figures",
+   "/docs/reports/exports"
+  ]
+ },
+ {
+  "route": "/docs/reports/home-figures",
+  "file": "./content/reports/home-figures.md",
+  "category": "reports",
+  "slug": "home-figures",
+  "title": "Home screen figures",
+  "description": "What Today's Snapshot, To Collect, To Pay, the alerts and the web Overview figures mean, and which records each one counts.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/reports/reports-overview",
+   "/docs/parties/balances-and-statements",
+   "/docs/inventory/stock-alerts"
+  ]
+ },
+ {
+  "route": "/docs/reports/profit-and-loss",
+  "file": "./content/reports/profit-and-loss.md",
+  "category": "reports",
+  "slug": "profit-and-loss",
+  "title": "Profit and loss",
+  "description": "How Billket works out gross sales, returns, cost of goods sold, gross profit, expenses and net profit, with a worked example.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "starter",
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/reports/reports-overview",
+   "/docs/money/expenses",
+   "/docs/purchases/record-purchase"
+  ]
+ },
+ {
+  "route": "/docs/reports/balance-sheet-and-cash-flow",
+  "file": "./content/reports/balance-sheet-and-cash-flow.md",
+  "category": "reports",
+  "slug": "balance-sheet-and-cash-flow",
+  "title": "Balance sheet and cash flow",
+  "description": "What your business owns and owes today, and how money moved in and out of cash and bank in a period, with how each figure is worked out.",
+  "order": 4,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/reports/profit-and-loss",
+   "/docs/money/cash-and-bank",
+   "/docs/reports/reports-overview"
+  ]
+ },
+ {
+  "route": "/docs/reports/sales-reports",
+  "file": "./content/reports/sales-reports.md",
+  "category": "reports",
+  "slug": "sales-reports",
+  "title": "Sales summary, bill-wise profit and day book",
+  "description": "See sales by day and by item, the profit earned on each bill, and every transaction in a period in one list.",
+  "order": 5,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "starter",
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/reports/profit-and-loss",
+   "/docs/reports/reports-overview"
+  ]
+ },
+ {
+  "route": "/docs/reports/stock-and-party-reports",
+  "file": "./content/reports/stock-and-party-reports.md",
+  "category": "reports",
+  "slug": "stock-and-party-reports",
+  "title": "Stock and party reports",
+  "description": "The stock summary with quantities and values, low-stock lists, party statements, and lists of what customers owe and what you owe suppliers.",
+  "order": 6,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/inventory/stock-levels",
+   "/docs/parties/balances-and-statements"
+  ]
+ },
+ {
+  "route": "/docs/reports/exports",
+  "file": "./content/reports/exports.md",
+  "category": "reports",
+  "slug": "exports",
+  "title": "Export to Excel and Tally",
+  "description": "Download your reports and records as spreadsheet files, and send sales, purchases and ledgers to TallyPrime for your accountant.",
+  "order": 7,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "starter",
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/reports/reports-overview",
+   "/docs/account/backup-and-export",
+   "/docs/gst/gst-reports"
+  ]
+ },
+ {
+  "route": "/docs/gst/gst-setup",
+  "file": "./content/gst/gst-setup.md",
+  "category": "gst",
+  "slug": "gst-setup",
+  "title": "GST setup",
+  "description": "Turn on GST for your business, add your GSTIN and state, and set up items and parties so every bill and GST report comes out right.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/billing/gst-on-bills",
+   "/docs/gst/gst-reports",
+   "/docs/getting-started/business-setup"
+  ]
+ },
+ {
+  "route": "/docs/gst/gst-reports",
+  "file": "./content/gst/gst-reports.md",
+  "category": "gst",
+  "slug": "gst-reports",
+  "title": "GST reports",
+  "description": "Prepare your GST returns with Billket's GSTR-1, GSTR-3B summary and HSN summary, and understand how each figure is worked out.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/gst/gstr-2b-check",
+   "/docs/gst/gst-setup",
+   "/docs/reports/exports"
+  ]
+ },
+ {
+  "route": "/docs/gst/gstr-2b-check",
+  "file": "./content/gst/gstr-2b-check.md",
+  "category": "gst",
+  "slug": "gstr-2b-check",
+  "title": "GSTR-2B check",
+  "description": "Review the GST on your purchases against what suppliers have reported, see which purchases need attention, and what Billket's check can and can't tell you.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/gst/gst-reports",
+   "/docs/purchases/record-purchase"
+  ]
+ },
+ {
+  "route": "/docs/gst/e-invoices",
+  "file": "./content/gst/e-invoices.md",
+  "category": "gst",
+  "slug": "e-invoices",
+  "title": "E-invoices (IRN)",
+  "description": "Connect Billket to the government e-invoice system, generate an IRN and signed QR code for business bills, and print them on the invoice.",
+  "order": 4,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/gst/e-way-bills",
+   "/docs/gst/gst-setup",
+   "/docs/billing/print-and-share"
+  ]
+ },
+ {
+  "route": "/docs/gst/e-way-bills",
+  "file": "./content/gst/e-way-bills.md",
+  "category": "gst",
+  "slug": "e-way-bills",
+  "title": "E-way bills",
+  "description": "Generate e-way bills for goods you move, from the bill itself, with vehicle and transport details, and print the EWB-01 slip.",
+  "order": 5,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/gst/e-invoices",
+   "/docs/sales-documents/sales-orders-and-challans"
+  ]
+ },
+ {
+  "route": "/docs/team/multiple-businesses",
+  "file": "./content/team/multiple-businesses.md",
+  "category": "team",
+  "slug": "multiple-businesses",
+  "title": "Several businesses",
+  "description": "Keep more than one business in one Billket account, switch between them, and understand what each business keeps separate.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/getting-started/business-setup",
+   "/docs/plans/plans-and-limits"
+  ]
+ },
+ {
+  "route": "/docs/team/staff-and-roles",
+  "file": "./content/team/staff-and-roles.md",
+  "category": "team",
+  "slug": "staff-and-roles",
+  "title": "Staff and roles",
+  "description": "Add staff, give each one a role such as Cashier or Accountant, change exactly what they can do, and remove access when someone leaves.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/team/staff-sign-in",
+   "/docs/team/activity-and-recycle-bin",
+   "/docs/plans/plans-and-limits"
+  ]
+ },
+ {
+  "route": "/docs/team/staff-sign-in",
+  "file": "./content/team/staff-sign-in.md",
+  "category": "team",
+  "slug": "staff-sign-in",
+  "title": "How staff sign in",
+  "description": "How staff sign in with the owner's number, their own number and a 4-digit PIN, and what to do when a PIN is forgotten or sign-in is locked.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/team/staff-and-roles",
+   "/docs/troubleshooting/sign-in-problems"
+  ]
+ },
+ {
+  "route": "/docs/team/several-phones",
+  "file": "./content/team/several-phones.md",
+  "category": "team",
+  "slug": "several-phones",
+  "title": "Several phones on one business",
+  "description": "Use Billket on more than one phone and the web app at once, see every device using your business, and give each phone a name.",
+  "order": 4,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/getting-started/how-billket-works",
+   "/docs/billing/invoice-numbering",
+   "/docs/team/staff-sign-in"
+  ]
+ },
+ {
+  "route": "/docs/team/activity-and-recycle-bin",
+  "file": "./content/team/activity-and-recycle-bin.md",
+  "category": "team",
+  "slug": "activity-and-recycle-bin",
+  "title": "Activity log and recycle bin",
+  "description": "See who created, changed or cancelled what and when, and restore records deleted in the last 12 hours.",
+  "order": 5,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/team/staff-and-roles",
+   "/docs/billing/edit-and-cancel"
+  ]
+ },
+ {
+  "route": "/docs/plans/plans-and-limits",
+  "file": "./content/plans/plans-and-limits.md",
+  "category": "plans",
+  "slug": "plans-and-limits",
+  "title": "Plans and limits",
+  "description": "Compare Billket's Free, Starter, Silver, Gold and Business Pro plans — prices, limits and what each one includes.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/plans/upgrade-and-pay",
+   "/docs/plans/expiry-and-renewal",
+   "/docs/troubleshooting/feature-locked"
+  ]
+ },
+ {
+  "route": "/docs/plans/upgrade-and-pay",
+  "file": "./content/plans/upgrade-and-pay.md",
+  "category": "plans",
+  "slug": "upgrade-and-pay",
+  "title": "Upgrade and pay",
+  "description": "Buy or upgrade a Billket plan in the app or on the web, pay by UPI, card or net banking, and how credit from your current plan works.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/plans/plans-and-limits",
+   "/docs/troubleshooting/payment-not-activated",
+   "/docs/plans/expiry-and-renewal"
+  ]
+ },
+ {
+  "route": "/docs/plans/expiry-and-renewal",
+  "file": "./content/plans/expiry-and-renewal.md",
+  "category": "plans",
+  "slug": "expiry-and-renewal",
+  "title": "Expiry and renewal",
+  "description": "What happens when a paid plan reaches its end date, how to renew, and why your records stay safe and downloadable.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "starter",
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/plans/upgrade-and-pay",
+   "/docs/plans/plans-and-limits",
+   "/docs/account/backup-and-export"
+  ]
+ },
+ {
+  "route": "/docs/account/sign-in-and-otp",
+  "file": "./content/account/sign-in-and-otp.md",
+  "category": "account",
+  "slug": "sign-in-and-otp",
+  "title": "Signing in and staying secure",
+  "description": "How OTP sign-in works, how to keep your Billket account safe, signing out of a phone, and what to do if you think someone else has access.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/account/app-lock",
+   "/docs/troubleshooting/otp-not-received",
+   "/docs/team/staff-sign-in"
+  ]
+ },
+ {
+  "route": "/docs/account/app-lock",
+  "file": "./content/account/app-lock.md",
+  "category": "account",
+  "slug": "app-lock",
+  "title": "App lock and screen security",
+  "description": "Protect Billket on your phone with a PIN or fingerprint, lock it instantly, and stop screenshots of your business screens.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/account/sign-in-and-otp",
+   "/docs/team/staff-sign-in"
+  ]
+ },
+ {
+  "route": "/docs/account/your-data",
+  "file": "./content/account/your-data.md",
+  "category": "account",
+  "slug": "your-data",
+  "title": "Your data and privacy",
+  "description": "What Billket keeps about your business, who can see it, your responsibilities for customer details, and where to read the full Privacy Policy.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/account/backup-and-export",
+   "/docs/account/delete-account"
+  ]
+ },
+ {
+  "route": "/docs/account/backup-and-export",
+  "file": "./content/account/backup-and-export.md",
+  "category": "account",
+  "slug": "backup-and-export",
+  "title": "Backups and exporting your data",
+  "description": "Download a full copy of your business records, keep cloud backup files, restore from a backup, and what each option is for.",
+  "order": 4,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/reports/exports",
+   "/docs/account/delete-account",
+   "/docs/plans/expiry-and-renewal"
+  ]
+ },
+ {
+  "route": "/docs/account/delete-account",
+  "file": "./content/account/delete-account.md",
+  "category": "account",
+  "slug": "delete-account",
+  "title": "Delete your account",
+  "description": "Delete your Billket account and business data from the app or the website, what is deleted, what must be kept by law, and how staff access is removed.",
+  "order": 5,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/account/backup-and-export",
+   "/docs/account/your-data",
+   "/docs/team/staff-and-roles"
+  ]
+ },
+ {
+  "route": "/docs/troubleshooting/connection-problems",
+  "file": "./content/troubleshooting/connection-problems.md",
+  "category": "troubleshooting",
+  "slug": "connection-problems",
+  "title": "Billket can't connect",
+  "description": "What to do when Billket shows \"No internet connection\" or \"Can't reach Billket\", and how to tell a network problem from a Billket problem.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/getting-started/how-billket-works",
+   "/docs/troubleshooting/bill-not-confirmed"
+  ]
+ },
+ {
+  "route": "/docs/troubleshooting/bill-not-confirmed",
+  "file": "./content/troubleshooting/bill-not-confirmed.md",
+  "category": "troubleshooting",
+  "slug": "bill-not-confirmed",
+  "title": "A bill says \"not confirmed\"",
+  "description": "What to do when a bill or payment was being saved as the connection dropped, how Billket checks whether it was saved, and how to avoid a duplicate.",
+  "order": 2,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/getting-started/how-billket-works",
+   "/docs/troubleshooting/connection-problems",
+   "/docs/billing/invoice-numbering"
+  ]
+ },
+ {
+  "route": "/docs/troubleshooting/otp-not-received",
+  "file": "./content/troubleshooting/otp-not-received.md",
+  "category": "troubleshooting",
+  "slug": "otp-not-received",
+  "title": "OTP not received",
+  "description": "What to do when the sign-in code SMS doesn't arrive, arrives late, or Billket says the code is wrong or sign-in is paused.",
+  "order": 3,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/account/sign-in-and-otp",
+   "/docs/troubleshooting/sign-in-problems"
+  ]
+ },
+ {
+  "route": "/docs/troubleshooting/sign-in-problems",
+  "file": "./content/troubleshooting/sign-in-problems.md",
+  "category": "troubleshooting",
+  "slug": "sign-in-problems",
+  "title": "Staff can't sign in",
+  "description": "Fix staff sign-in problems — wrong PIN, wrong owner number, deactivated staff, and plans that don't include extra users.",
+  "order": 4,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "silver",
+   "gold",
+   "business_pro"
+  ],
+  "related": [
+   "/docs/team/staff-sign-in",
+   "/docs/team/staff-and-roles"
+  ]
+ },
+ {
+  "route": "/docs/troubleshooting/payment-not-activated",
+  "file": "./content/troubleshooting/payment-not-activated.md",
+  "category": "troubleshooting",
+  "slug": "payment-not-activated",
+  "title": "Paid, but the plan didn't change",
+  "description": "What to do when money was taken for a Billket plan but the plan didn't change, the payment window closed early, or Billket keeps confirming the payment.",
+  "order": 5,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/plans/upgrade-and-pay",
+   "/docs/plans/plans-and-limits"
+  ]
+ },
+ {
+  "route": "/docs/troubleshooting/numbers-dont-match",
+  "file": "./content/troubleshooting/numbers-dont-match.md",
+  "category": "troubleshooting",
+  "slug": "numbers-dont-match",
+  "title": "Figures don't match",
+  "description": "Find out why stock, a customer balance, cash or a report total differs from what you expect, and how to correct it without breaking your records.",
+  "order": 6,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/inventory/stock-levels",
+   "/docs/parties/balances-and-statements",
+   "/docs/reports/profit-and-loss"
+  ]
+ },
+ {
+  "route": "/docs/troubleshooting/printing-and-sharing",
+  "file": "./content/troubleshooting/printing-and-sharing.md",
+  "category": "troubleshooting",
+  "slug": "printing-and-sharing",
+  "title": "Printing and sharing problems",
+  "description": "Fix bills that print cut off, blank or in the wrong size, thermal printers that don't respond, and bills that won't share on WhatsApp.",
+  "order": 7,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/billing/print-and-share",
+   "/docs/billing/bill-design"
+  ]
+ },
+ {
+  "route": "/docs/troubleshooting/app-problems",
+  "file": "./content/troubleshooting/app-problems.md",
+  "category": "troubleshooting",
+  "slug": "app-problems",
+  "title": "App crashes, updates and slow screens",
+  "description": "What to do when the Billket app closes unexpectedly, won't update, or a screen is slow, and how to report a problem usefully.",
+  "order": 8,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/troubleshooting/connection-problems"
+  ]
+ },
+ {
+  "route": "/docs/troubleshooting/feature-locked",
+  "file": "./content/troubleshooting/feature-locked.md",
+  "category": "troubleshooting",
+  "slug": "feature-locked",
+  "title": "A feature is locked or a limit is reached",
+  "description": "What it means when Billket says a feature isn't in your plan or a limit is reached, and your options, including what still works.",
+  "order": 9,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": [
+   "/docs/plans/plans-and-limits",
+   "/docs/plans/upgrade-and-pay",
+   "/docs/plans/expiry-and-renewal"
+  ]
+ },
+ {
+  "route": "/docs/changelog",
+  "file": "./content/changelog.md",
+  "category": "",
+  "slug": "changelog",
+  "title": "What's new",
+  "description": "Release notes for Billket — new features, improvements and fixes in each version of the Android app and the Billket service.",
+  "order": 1,
+  "lastUpdated": "2026-12-10",
+  "platforms": [
+   "android",
+   "web"
+  ],
+  "plans": [
+   "all"
+  ],
+  "related": []
+ }
+]

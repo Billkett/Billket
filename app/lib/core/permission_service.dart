@@ -108,6 +108,8 @@ class PermissionService {
     if (!context.mounted) return;
 
     await showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isDismissible: false,
       enableDrag: false,
@@ -125,6 +127,7 @@ class PermissionService {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
@@ -210,7 +213,7 @@ class _InitialPermissionsSheetState extends State<_InitialPermissionsSheet> {
       ),
       child: SafeArea(
         top: false,
-        child: Column(
+        child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -375,7 +378,7 @@ class _InitialPermissionsSheetState extends State<_InitialPermissionsSheet> {
               ),
             ),
           ],
-        ),
+        )),
       ),
     );
   }

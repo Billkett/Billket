@@ -21,6 +21,8 @@ class CloudBackupSheet extends StatefulWidget {
 
   static Future<void> show(BuildContext context) {
     return showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -153,6 +155,7 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Restore Cloud Backup?'),
         content: Text(
           'Restoring "${backup.filename}" (${backup.sizeFormatted}) will roll back your local transactions to ${DateFormat('dd MMM yyyy, hh:mm a').format(backup.createdAt)}.\n\nA safety failover copy will be preserved.',
@@ -237,7 +240,7 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       padding: EdgeInsets.fromLTRB(20, 12, 20, MediaQuery.of(context).viewInsets.bottom + 24),
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -277,7 +280,7 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      isLinked ? 'Encrypted AWS Cloud Vault Active' : 'Offline Mode (Local Storage)',
+                      isLinked ? 'Encrypted AWS Cloud Vault Active' : 'Not signed in to Billket Cloud',
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -477,7 +480,7 @@ class _CloudBackupSheetState extends State<CloudBackupSheet> {
               ),
           ],
         ],
-      ),
+      )),
     );
   }
 }

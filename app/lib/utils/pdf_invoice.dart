@@ -551,7 +551,7 @@ Future<Uint8List> buildDocumentPdf({
   // Aggregate HSN breakdown
   final hsnMap = <String, _GstBreakupItem>{};
   for (final l in productLines) {
-    final hsnCode = (l.hsn != null && l.hsn!.trim().isNotEmpty) ? l.hsn!.trim() : 'OTHER';
+    final hsnCode = (l.hsn != null && l.hsn!.trim().isNotEmpty) ? l.hsn!.trim() : '-';
     final key = '${hsnCode}_${l.gstRate}';
     final item = hsnMap.putIfAbsent(key, () => _GstBreakupItem(hsn: hsnCode, gstRate: l.gstRate));
     item.taxable += l.taxable;
@@ -622,12 +622,12 @@ Future<Uint8List> buildDocumentPdf({
     colIdx++;
   }
 
-  tableColWidths[colIdx] = const pw.FixedColumnWidth(48);
+  tableColWidths[colIdx] = const pw.FixedColumnWidth(64);
   tableCellAlignments[colIdx] = pw.Alignment.centerRight;
   colIdx++;
 
   if (customSettings.showDiscountColumn) {
-    tableColWidths[colIdx] = const pw.FixedColumnWidth(38);
+    tableColWidths[colIdx] = const pw.FixedColumnWidth(50);
     tableCellAlignments[colIdx] = pw.Alignment.centerRight;
     colIdx++;
   }
@@ -638,7 +638,7 @@ Future<Uint8List> buildDocumentPdf({
     colIdx++;
   }
 
-  tableColWidths[colIdx] = const pw.FixedColumnWidth(55);
+  tableColWidths[colIdx] = const pw.FixedColumnWidth(72);
   tableCellAlignments[colIdx] = pw.Alignment.centerRight;
   colIdx++;
 
@@ -1616,17 +1616,17 @@ Future<Uint8List> buildDocumentPdf({
               gstProAligns[gIdx] = pw.Alignment.centerRight;
               gIdx++;
             }
-            gstProWidths[gIdx] = const pw.FixedColumnWidth(42);
+            gstProWidths[gIdx] = const pw.FixedColumnWidth(54);
             gstProAligns[gIdx] = pw.Alignment.centerRight;
             gIdx++;
 
             if (customSettings.showDiscountColumn) {
-              gstProWidths[gIdx] = const pw.FixedColumnWidth(32);
+              gstProWidths[gIdx] = const pw.FixedColumnWidth(40);
               gstProAligns[gIdx] = pw.Alignment.centerRight;
               gIdx++;
             }
 
-            gstProWidths[gIdx] = const pw.FixedColumnWidth(46);
+            gstProWidths[gIdx] = const pw.FixedColumnWidth(56);
             gstProAligns[gIdx] = pw.Alignment.centerRight;
             gIdx++;
 
@@ -1634,13 +1634,13 @@ Future<Uint8List> buildDocumentPdf({
               gstProWidths[gIdx] = const pw.FixedColumnWidth(28);
               gstProAligns[gIdx] = pw.Alignment.center;
               gIdx++;
-              gstProWidths[gIdx] = const pw.FixedColumnWidth(38);
+              gstProWidths[gIdx] = const pw.FixedColumnWidth(50);
               gstProAligns[gIdx] = pw.Alignment.centerRight;
               gIdx++;
               gstProWidths[gIdx] = const pw.FixedColumnWidth(28);
               gstProAligns[gIdx] = pw.Alignment.center;
               gIdx++;
-              gstProWidths[gIdx] = const pw.FixedColumnWidth(38);
+              gstProWidths[gIdx] = const pw.FixedColumnWidth(50);
               gstProAligns[gIdx] = pw.Alignment.centerRight;
               gIdx++;
             } else {
@@ -3848,12 +3848,12 @@ Future<Uint8List> _buildA5LandscapeDocumentPdf({
   a5Aligns[colIdx] = pw.Alignment.centerRight;
   colIdx++;
 
-  a5ColWidths[colIdx] = const pw.FixedColumnWidth(50);
+  a5ColWidths[colIdx] = const pw.FixedColumnWidth(64);
   a5Aligns[colIdx] = pw.Alignment.centerRight;
   colIdx++;
 
   if (customSettings.showDiscountColumn) {
-    a5ColWidths[colIdx] = const pw.FixedColumnWidth(38);
+    a5ColWidths[colIdx] = const pw.FixedColumnWidth(46);
     a5Aligns[colIdx] = pw.Alignment.centerRight;
     colIdx++;
   }

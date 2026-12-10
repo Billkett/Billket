@@ -19,6 +19,7 @@ class FreeTierPaywallDialog extends StatelessWidget {
     _hasPromptedThisSession = true;
 
     await showModalBottomSheet<void>(
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -36,7 +37,7 @@ class FreeTierPaywallDialog extends StatelessWidget {
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       padding: EdgeInsets.fromLTRB(24, 12, 24, bottomPadding + 20),
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           // Drag handle
@@ -167,9 +168,13 @@ class FreeTierPaywallDialog extends StatelessWidget {
                 children: [
                   Icon(Icons.shopping_bag_rounded, size: 18),
                   SizedBox(width: 8),
-                  Text(
-                    'Choose a Subscription Plan',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                  Flexible(
+                    child: Text(
+                      'Choose a Subscription Plan',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ],
               ),
@@ -190,7 +195,7 @@ class FreeTierPaywallDialog extends StatelessWidget {
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 

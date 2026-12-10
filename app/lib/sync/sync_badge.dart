@@ -5,6 +5,7 @@ import '../features/auth/login_screen.dart';
 import '../theme/stitch_theme.dart';
 import '../utils/widgets.dart';
 import 'sync_engine.dart';
+import 'sync_progress_screen.dart';
 
 /// Clean, stateful cloud sync badge with 4 reactive states:
 /// 🔵 Syncing (Spinning indicator)
@@ -24,9 +25,13 @@ class SyncBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sync = context.watch<SyncEngine>();
-    final isBusy = sync.syncing;
-    final hasError = sync.lastError != null && sync.lastError!.isNotEmpty;
+    // Online-only: a change is saved to the cloud within a second. The badge
+    // shows "Saving…" only while something is on its way up; quiet background
+    // checks for other devices' changes do not flicker it.
     final hasPending = sync.pendingCount > 0;
+    final isBusy = sync.syncing && hasPending;
+    final hasError = sync.lastError != null && sync.lastError!.isNotEmpty &&
+        (sync.isAuthError || sync.queueHealth.stuck > 0 || hasPending);
 
     final Color color;
     final Widget icon;
@@ -42,29 +47,29 @@ class SyncBadge extends StatelessWidget {
           valueColor: AlwaysStoppedAnimation<Color>(color),
         ),
       );
-      label = 'Syncing...';
+      label = 'Saving…';
     } else if (hasError) {
       color = StitchColors.error;
       icon = Icon(sync.isAuthError ? Icons.lock_clock_outlined : Icons.sync_problem_rounded, size: 14, color: color);
-      label = sync.isAuthError ? 'Session expired' : 'Sync error';
+      label = sync.isAuthError ? 'Session expired' : 'Not saved';
     } else if (hasPending) {
       color = StitchColors.warning;
       icon = Icon(Icons.cloud_upload_outlined, size: 14, color: color);
-      label = '${sync.pendingCount} to sync';
+      label = 'Saving…';
     } else {
       color = StitchColors.success;
       icon = Icon(Icons.cloud_done_outlined, size: 14, color: color);
-      label = 'Synced';
+      label = 'Saved';
     }
 
     return Tooltip(
       message: isBusy
-          ? 'Syncing with cloud...'
+          ? 'Saving to Billket Cloud…'
           : hasError
-              ? 'Sync error: ${sync.lastError ?? 'Tap to retry'}'
+              ? 'Not saved: ${sync.lastError ?? 'tap to try again'}'
               : hasPending
-                  ? '${sync.pendingCount} changes waiting to upload — Tap to sync now'
-                  : 'All cloud changes synced — Tap to refresh',
+                  ? 'Saving ${sync.pendingCount} ${sync.pendingCount == 1 ? 'change' : 'changes'} to the cloud'
+                  : 'Everything is saved in Billket Cloud. Tap to refresh.',
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -78,15 +83,7 @@ class SyncBadge extends StatelessWidget {
                   _showAuthExpiredSheet(context);
                   return;
                 }
-                await sync.syncNow(force: true);
-                if (context.mounted) {
-                  if (sync.lastError != null) {
-                    showAppMessage(context, 'Sync failed: ${sync.lastError}');
-                  } else {
-                    final summary = sync.lastSyncResultSummary ?? 'Up to date';
-                    showAppMessage(context, 'Cloud sync complete: $summary');
-                  }
-                }
+                await SyncProgressScreen.run(context);
               },
           borderRadius: BorderRadius.circular(999),
           child: Container(
@@ -127,6 +124,8 @@ class SyncBadge extends StatelessWidget {
 
   void _showAuthExpiredSheet(BuildContext context) {
     showModalBottomSheet(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
@@ -135,7 +134,7 @@ class SyncBadge extends StatelessWidget {
           color: Colors.white,
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
-        child: Column(
+        child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -197,8 +196,106 @@ class SyncBadge extends StatelessWidget {
               child: const Text('Dismiss (Stay Offline)', style: TextStyle(color: StitchColors.textSecondary)),
             ),
           ],
-        ),
+        )),
       ),
+    );
+  }
+}
+
+/// Sync status as a card (More tab): whether every change is saved in
+/// Billket Cloud, with a "Sync now" button. Replaces the small "Saved" badge
+/// that used to sit in every tab's top bar.
+class SyncStatusCard extends StatelessWidget {
+  const SyncStatusCard({super.key, this.embedded = false});
+
+  /// Drawn as a plain row inside another card (no border of its own).
+  final bool embedded;
+
+  static String _ago(DateTime? at) {
+    if (at == null) return 'Not synced yet on this phone';
+    final d = DateTime.now().difference(at);
+    if (d.inSeconds < 60) return 'Last synced just now';
+    if (d.inMinutes < 60) return 'Last synced ${d.inMinutes} min ago';
+    if (d.inHours < 24) return 'Last synced ${d.inHours} h ago';
+    return 'Last synced ${d.inDays} ${d.inDays == 1 ? 'day' : 'days'} ago';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sync = context.watch<SyncEngine>();
+    final hasPending = sync.pendingCount > 0;
+    final isBusy = sync.syncing && hasPending;
+    final hasError = sync.lastError != null && sync.lastError!.isNotEmpty &&
+        (sync.isAuthError || sync.queueHealth.stuck > 0 || hasPending);
+
+    final Color color;
+    final IconData icon;
+    final String title;
+    final String subtitle;
+    if (isBusy || (hasPending && !hasError)) {
+      color = StitchColors.primary;
+      icon = Icons.cloud_upload_outlined;
+      title = 'Saving ${sync.pendingCount} ${sync.pendingCount == 1 ? 'change' : 'changes'}…';
+      subtitle = 'Keep the app open for a moment';
+    } else if (hasError) {
+      color = StitchColors.error;
+      icon = sync.isAuthError ? Icons.lock_clock_outlined : Icons.sync_problem_rounded;
+      title = sync.isAuthError ? 'Session expired' : 'Some changes are not saved';
+      subtitle = sync.isAuthError ? 'Sign in again to keep saving' : 'Tap Sync now to try again';
+    } else {
+      color = StitchColors.success;
+      icon = Icons.cloud_done_outlined;
+      title = 'All changes saved';
+      subtitle = _ago(sync.lastSyncedAt);
+    }
+
+    Future<void> syncNow() async {
+      if (sync.syncing) {
+        showAppMessage(context, 'Sync is already running');
+        return;
+      }
+      if (sync.isAuthError) {
+        const SyncBadge()._showAuthExpiredSheet(context);
+        return;
+      }
+      await SyncProgressScreen.run(context);
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+      decoration: embedded
+          ? null
+          : BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: StitchColors.outline),
+            ),
+      child: Row(children: [
+        Container(
+          width: embedded ? 38 : 40,
+          height: embedded ? 38 : 40,
+          decoration: BoxDecoration(color: color.withValues(alpha: 0.1), shape: BoxShape.circle),
+          child: isBusy
+              ? Padding(
+                  padding: EdgeInsets.all(embedded ? 10 : 11),
+                  child: CircularProgressIndicator(strokeWidth: 2, valueColor: AlwaysStoppedAnimation<Color>(color)),
+                )
+              : Icon(icon, size: 21, color: color),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 2),
+            Text(subtitle, style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
+          ]),
+        ),
+        TextButton.icon(
+          onPressed: syncNow,
+          icon: const Icon(Icons.sync_rounded, size: 18),
+          label: const Text('Sync now'),
+        ),
+      ]),
     );
   }
 }

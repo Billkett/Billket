@@ -2,6 +2,8 @@ import '../../core/staff_cloud_login.dart';
 import '../../core/login_guard.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../core/legal_links.dart';
+import '../../theme/stitch_theme.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -25,13 +27,11 @@ class LoginScreen extends StatefulWidget {
     this.isModal = false,
     this.initialStaffMode = false,
     this.onSuccess,
-    this.onOffline,
   });
 
   final bool isModal;
   final bool initialStaffMode;
   final VoidCallback? onSuccess;
-  final VoidCallback? onOffline;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -71,6 +71,7 @@ class _LoginScreenState extends State<LoginScreen> {
         showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
+        scrollable: true,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
             icon: const Icon(Icons.phonelink_lock_rounded, size: 36),
             title: const Text('Signed out on this phone'),
@@ -110,7 +111,7 @@ class _LoginScreenState extends State<LoginScreen> {
         elevation: 8,
         backgroundColor: Colors.white,
         insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 28, 24, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -162,28 +163,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ),
               ),
-              if (showOfflineOption && (widget.onOffline != null || Navigator.canPop(context))) ...[
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  height: 40,
-                  child: TextButton.icon(
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      _continueOffline();
-                    },
-                    icon: const Icon(Icons.offline_bolt_outlined, size: 16, color: Color(0xFF4F46E5)),
-                    label: const Text(
-                      'Continue Offline',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13.5,
-                        color: Color(0xFF4F46E5),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
             ],
           ),
         ),
@@ -271,17 +250,33 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _finishLogin(AuthSessionResult result, String successMessage) async {
     final session = context.read<Session>();
-    await session.linkCloudSession(result);
-    await session.switchOwnerSession(name: result.user.displayName.isNotEmpty ? result.user.displayName : 'Owner');
+    // While the account's business is restored, nothing else may decide "no
+    // business yet" (that showed the setup form, then jumped home by itself)
+    // or create a second copy of the business.
+    session.signingIn = true;
+    try {
+      await session.linkCloudSession(result);
+      await session.switchOwnerSession(name: result.user.displayName.isNotEmpty ? result.user.displayName : 'Owner');
+      await _restoreAndOpen(session, result, successMessage);
+    } finally {
+      session.signingIn = false;
+    }
+  }
 
-    // Start auto sync and immediately push existing local/test records to cloud
+  /// The business is on this phone and selected: start the cloud and report
+  /// success (the app then opens it).
+  Future<void> _opened(String successMessage) async {
+    // This phone's own bill series first (quick, online now), so a second
+    // phone never starts billing in the main series.
+    await SyncEngine.instance.ensureInvoiceSeries();
     SyncEngine.instance.startAutoSync();
-    SyncEngine.instance.syncNow(force: true);
-
     if (!mounted) return;
     setState(() => _phoneBusy = false);
     showAppMessage(context, successMessage);
     widget.onSuccess?.call();
+  }
+
+  Future<void> _restoreAndOpen(Session session, AuthSessionResult result, String successMessage) async {
 
     final cleanPhone = (result.user.phone ?? _phoneController.text).trim();
     final isPlayStoreTest = cleanPhone == '9999999999' ||
@@ -335,6 +330,8 @@ class _LoginScreenState extends State<LoginScreen> {
         status: 'active',
         businessId: activeBusinessId,
       );
+      unawaited(SyncEngine.instance.syncNow(force: true));
+      await _opened(successMessage);
 
       if (!mounted) return;
       if (Navigator.canPop(context)) {
@@ -454,6 +451,19 @@ class _LoginScreenState extends State<LoginScreen> {
       );
       if (configured != null) {
         activeBusinessId = configured.id;
+      } else if (result.isNewUser) {
+        // A brand-new account: the setup form creates the business.
+        if (!mounted) return;
+        setState(() => _phoneBusy = false);
+        if (widget.onSuccess != null) {
+          widget.onSuccess!.call();
+        } else {
+          Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => BusinessSetupScreen(phone: result.user.phone ?? _phoneController.text.trim())),
+            (route) => false,
+          );
+        }
+        return;
       } else {
         final fresh = Business(
           name: result.businessName ?? (cleanPhone.isNotEmpty ? 'User ${cleanPhone.length >= 4 ? cleanPhone.substring(cleanPhone.length - 4) : cleanPhone}\'s Business' : 'My Business'),
@@ -470,8 +480,9 @@ class _LoginScreenState extends State<LoginScreen> {
       await session.switchBusiness(activeBusinessId);
     }
 
-    // Pull remote changes from cloud
+    // Bring in the business's data, then open it.
     await SyncEngine.instance.syncNow(force: true);
+    await _opened(successMessage);
 
     final activeBiz = activeBusinessId != null
         ? await Repository.instance.getBusiness(activeBusinessId)
@@ -881,6 +892,8 @@ class _LoginScreenState extends State<LoginScreen> {
     final formKey = GlobalKey<FormState>();
 
     await showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -894,7 +907,7 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
           child: Form(
             key: formKey,
-            child: Column(
+            child: SingleChildScrollView(child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1012,7 +1025,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ),
               ],
-            ),
+            )),
           ),
         ),
       ),
@@ -1038,21 +1051,15 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _continueOffline() {
-    widget.onOffline?.call();
-    if (Navigator.canPop(context)) {
-      Navigator.pop(context, false);
-    }
-  }
-
   void _showLanguageSheet(BuildContext context, Session session) {
     showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Column(
+        child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1098,7 +1105,7 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
             const SizedBox(height: 12),
           ],
-        ),
+        )),
       ),
     );
   }
@@ -1872,22 +1879,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   ],
 
                   const SizedBox(height: 20),
-
-
-
-                  // Offline First Option
-                  TextButton.icon(
-                    onPressed: _continueOffline,
-                    icon: const Icon(Icons.offline_bolt_outlined, size: 16, color: Color(0xFF64748B)),
-                    label: Text(
-                      isBn ? 'অফলাইনে চালু রাখুন (লোকাল মেমোরি)' : isHi ? 'ऑफ़लाइन जारी रखें (स्थानीय मेमोरी)' : 'Continue Offline (Local Storage)',
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF64748B),
-                      ),
-                    ),
-                  ),
+                  const _LegalNotice(),
                   const SizedBox(height: 12),
                 ],
               ),
@@ -1938,4 +1930,32 @@ Future<StaffMember?> resolveDemoCashier(String phone, StaffMember? found) async 
   );
   final staffId = await repo.upsertStaffMember(created);
   return created.copyWith(id: staffId);
+}
+
+/// Shown under sign-in: links to the Terms and Privacy Policy (opened in the
+/// browser) and the age requirement.
+class _LegalNotice extends StatelessWidget {
+  const _LegalNotice();
+  @override
+  Widget build(BuildContext context) {
+    const muted = TextStyle(fontSize: 12, height: 1.45, color: Color(0xFF64748B));
+    const link = TextStyle(fontSize: 12, height: 1.45, color: StitchColors.primary, fontWeight: FontWeight.w700, decoration: TextDecoration.underline);
+    return Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        const Text('By continuing you agree to the ', style: muted),
+        InkWell(
+          onTap: () => LegalLinks.open(context, LegalLinks.terms),
+          child: const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Text('Terms of Service', style: link)),
+        ),
+        const Text(' and confirm you have read the ', style: muted),
+        InkWell(
+          onTap: () => LegalLinks.open(context, LegalLinks.privacy),
+          child: const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Text('Privacy Policy', style: link)),
+        ),
+        const Text('. You must be 18 or older.', style: muted),
+      ],
+    );
+  }
 }

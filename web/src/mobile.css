@@ -1,0 +1,60 @@
+/* ==========================================================================
+   Phone alignment pass.
+   Page stylesheets load lazily after this file, so rules are scoped under
+   .content-wrap to win over them without !important.
+   ========================================================================== */
+
+/* The closed side menu sits off-screen; its shadow must not show as a grey
+   strip down the left edge of every page. */
+@media (max-width: 880px) {
+  .sidebar:not(.sidebar-open) { box-shadow: none; }
+}
+
+@media (max-width: 640px) {
+  /* ---- Page heading actions ----
+     Buttons fill each row edge to edge instead of leaving ragged gaps; the
+     main action takes a full row of its own. */
+  .content-wrap :is(.sales-title-row, .parties-title-row, .inventory-title-row, .finance-heading, .banking-heading) { gap: 14px; }
+  .content-wrap :is(.sales-title-row, .parties-title-row, .inventory-title-row, .finance-heading, .banking-heading) > :is(div, button):last-child:not(:first-child) { width: 100%; }
+  .content-wrap :is(.sales-title-row, .parties-title-row, .inventory-title-row, .finance-heading, .banking-heading) > div:last-child:not(:first-child) { display: flex; flex-wrap: wrap; gap: 8px; }
+  .content-wrap :is(.sales-title-row, .parties-title-row, .inventory-title-row, .finance-heading, .banking-heading) > div:last-child:not(:first-child) > :is(button, a) { flex: 1 1 auto; justify-content: center; margin: 0; }
+  .content-wrap :is(.sales-title-row, .parties-title-row, .inventory-title-row, .finance-heading, .banking-heading) > div:last-child:not(:first-child) > .primary-button { flex-basis: 100%; }
+  .content-wrap :is(.sales-title-row, .parties-title-row, .inventory-title-row, .finance-heading, .banking-heading) > button:last-child:not(:first-child) { justify-content: center; }
+
+  /* ---- Metric cards ----
+     One compact row each: icon, label and note on the left, figure on the
+     right — the same shape the Payments page already uses. */
+  .content-wrap :is(.sales-summary, .inventory-metrics) { gap: 8px; margin-bottom: 18px; }
+  .content-wrap :is(.sales-metric, .inventory-metric) { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 16px; }
+  .content-wrap :is(.metric-symbol, .inventory-metric-icon) { width: 36px; height: 36px; border-radius: 11px; }
+  .content-wrap .sales-metric > div,
+  .content-wrap .inventory-metric > span:last-child {
+    display: grid; flex: 1; min-width: 0; grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "label value" "note value"; align-items: center; column-gap: 10px;
+  }
+  .content-wrap .sales-metric > div > small,
+  .content-wrap .inventory-metric > span:last-child > small { grid-area: label; }
+  .content-wrap .sales-metric > div > span,
+  .content-wrap .inventory-metric > span:last-child > em { grid-area: note; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .content-wrap .sales-metric > div > b,
+  .content-wrap .inventory-metric > span:last-child > b { grid-area: value; margin: 0; font-size: 20px; text-align: right; }
+
+  /* ---- Cash & bank cards: big rupee figures fit their half-width card ---- */
+  .content-wrap .banking-summary { gap: 8px; }
+  .content-wrap .banking-summary-card { padding: 14px; column-gap: 10px; }
+  .content-wrap .banking-summary-card > b { font-size: 18px; overflow-wrap: anywhere; }
+  .content-wrap .banking-summary-card > small { font-size: 12px; }
+
+  /* ---- Product rows: code and category line up under the name, not the icon ---- */
+  .content-wrap .product-table td:nth-child(2),
+  .content-wrap .product-table td:nth-child(3) { padding-left: 52px !important; }
+
+  /* ---- Home quick actions: a lone last tile spans the full row ---- */
+  .content-wrap .dash-quick > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+  /* ---- Import page: the tab strip scrolls inside its card instead of
+     pushing the whole page wider than the phone ---- */
+  .content-wrap .imp-grid > * { min-width: 0; }
+  .content-wrap .imp-card .docs-tabs { display: flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .content-wrap .imp-card .docs-tabs button { flex: none; padding: 0 12px; white-space: nowrap; }
+}

@@ -803,11 +803,12 @@ test('DELETE /api/v1/auth/account permanently wipes user and business data', asy
   });
   assert.equal(custRes.statusCode, 201);
 
-  // Call DELETE /api/v1/auth/account
+  // Call DELETE /api/v1/auth/account (typed confirmation; the sign-in above is recent)
   const delRes = await app.inject({
     method: 'DELETE',
     url: '/api/v1/auth/account',
     headers: { authorization: `Bearer ${token}` },
+    payload: { confirm: 'DELETE' },
   });
   assert.equal(delRes.statusCode, 200);
   const delBody = delRes.json() as any;

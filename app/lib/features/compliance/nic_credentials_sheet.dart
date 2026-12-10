@@ -14,6 +14,7 @@ class NicCredentialsSheet extends StatefulWidget {
 
   static Future<void> show(BuildContext context, {VoidCallback? onSaved}) {
     return showModalBottomSheet(
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -217,12 +218,14 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                     children: [
                       Icon(Icons.info_outline_rounded, size: 16, color: Colors.blue.shade700),
                       const SizedBox(width: 6),
-                      Text(
-                        '1-Minute Government Setup (Free)',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.blue.shade900,
+                      Expanded(
+                        child: Text(
+                          '1-Minute Government Setup (Free)',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.blue.shade900,
+                          ),
                         ),
                       ),
                     ],

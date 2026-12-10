@@ -452,6 +452,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
               children: [
                 Expanded(
                   child: DropdownButtonFormField<int>(
+                    isExpanded: true,
                     initialValue: gstRate,
                     decoration: inputDecoration('GST %'),
                     items: const [

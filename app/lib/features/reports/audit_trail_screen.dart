@@ -203,6 +203,7 @@ class _AuditTrailScreenState extends State<AuditTrailScreen> {
     } catch (e) { ErrorReporter.note(e, where: 'Audit: after'); }
 
     showModalBottomSheet(
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -510,7 +511,7 @@ class _AuditTrailScreenState extends State<AuditTrailScreen> {
                     showModalBottomSheet(
                       context: context,
                       builder: (bctx) => SafeArea(
-                        child: Column(
+                        child: SingleChildScrollView(child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             ListTile(
@@ -557,7 +558,7 @@ class _AuditTrailScreenState extends State<AuditTrailScreen> {
                               },
                             ),
                           ],
-                        ),
+                        )),
                       ),
                     );
                   },

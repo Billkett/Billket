@@ -66,12 +66,12 @@ All private API keys, database credentials, and secrets are centralized in **one
 ```env
 PORT=4000
 NODE_ENV=production
-DATABASE_URL=postgresql://billket_user:billket_secure_password_2026@postgres:5432/billket_db?schema=public
-JWT_SECRET=billket_super_secure_production_jwt_secret_token_2026_xyz!
+DATABASE_URL=postgresql://billket_user:<DB_PASSWORD from AWS Secrets Manager>@postgres:5432/billket_db?schema=public
+JWT_SECRET=<64+ random characters, from AWS Secrets Manager>
 
 # Executive Web Admin Dashboard Login (/admin/)
 ADMIN_EMAIL=admin@yourdomain.in
-ADMIN_PASSWORD=YourStrongAdminPassword2026!
+ADMIN_PASSWORD=<strong password, from AWS Secrets Manager>
 
 # 2Factor.in SMS Gateway Credentials (https://2factor.in)
 TWOFACTOR_API_KEY=your_2factor_api_key_here

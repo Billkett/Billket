@@ -74,6 +74,10 @@ export interface EInvoiceGenerateInput {
   igstAmount?: number;
   cessAmount?: number;
   roundOff?: number;
+  /** Bill-level charges not on any line (freight, packing), paise. */
+  otherCharges?: number;
+  /** Bill-level discount not on any line, paise. */
+  invoiceDiscount?: number;
   totalInvoiceValue: number;
 }
 
@@ -102,14 +106,71 @@ export interface EWayBillGenerateInput {
   cessValue?: number;
   totInvValue: number;
   distanceKm: number;
-  transportMode?: 'Road' | 'Rail' | 'Air' | 'Ship'; // 1: Road, 2: Rail, 3: Air, 4: Ship
+  transportMode?: string; // Road | Rail | Air | Ship, or the code 1-4
   transporterId?: string; // 15-char GSTIN
   transporterName?: string;
   transDocNo?: string; // LR / RR No
   transDocDate?: string;
-  vehicleNo: string;
+  vehicleNo?: string; // needed for road transport
   vehicleType?: 'R' | 'O'; // Regular or Over Dimensional Cargo
+  items?: EWayBillItem[];
+  /** The invoice's active IRN: the e-way bill is then made from the e-invoice. */
+  irn?: string;
 }
+
+/** One goods line of an e-way bill. Amounts in paise; rates in percent. */
+export interface EWayBillItem {
+  productName: string;
+  hsn?: string | null;
+  quantity: number;
+  unit?: string | null;
+  taxableAmount: number;
+  gstRate: number;
+}
+
+const EWB_MODES: Record<string, string> = { road: '1', rail: '2', air: '3', ship: '4', '1': '1', '2': '2', '3': '3', '4': '4' };
+/** The portal wants the transport mode as a code: 1 Road, 2 Rail, 3 Air, 4 Ship. */
+export const ewbTransMode = (mode?: string | null) => EWB_MODES[String(mode ?? 'Road').trim().toLowerCase()] ?? '1';
+
+/** Dates on the e-way bill portal are dd/mm/yyyy; accepts yyyy-mm-dd, ISO timestamps or dd/mm/yyyy. */
+export const ewbDate = (value?: string | null): string | undefined => {
+  const text = String(value ?? '').trim();
+  if (!text) return undefined;
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(text)) return text;
+  const ymd = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymd) return `${ymd[3]}/${ymd[2]}/${ymd[1]}`;
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return undefined;
+  // Calendar day in India
+  const india = new Date(parsed.getTime() + 330 * 60 * 1000);
+  return `${String(india.getUTCDate()).padStart(2, '0')}/${String(india.getUTCMonth() + 1).padStart(2, '0')}/${india.getUTCFullYear()}`;
+};
+
+const EWB_UQC: Record<string, string> = { pc: 'NOS', pcs: 'NOS', piece: 'NOS', pieces: 'NOS', nos: 'NOS', no: 'NOS', unit: 'UNT', units: 'UNT', kg: 'KGS', kgs: 'KGS', g: 'GMS', gm: 'GMS', gms: 'GMS', gram: 'GMS', l: 'LTR', ltr: 'LTR', litre: 'LTR', liter: 'LTR', ml: 'MLT', m: 'MTR', mtr: 'MTR', metre: 'MTR', meter: 'MTR', cm: 'CMS', box: 'BOX', bag: 'BAG', bags: 'BAG', bottle: 'BTL', btl: 'BTL', dozen: 'DOZ', doz: 'DOZ', pair: 'PRS', set: 'SET', sets: 'SET', pack: 'PAC', pac: 'PAC', packet: 'PAC', roll: 'ROL', ream: 'OTH', ton: 'TON', tonne: 'TON', qtl: 'QTL', sqft: 'SQF', sqm: 'SQM', can: 'CAN', ctn: 'CTN', carton: 'CTN', drum: 'DRM', bundle: 'BDL' };
+/** GST unit quantity code (UQC) for a unit name; unknown units become OTH (others). */
+export const ewbUqc = (unit?: string | null) => {
+  const text = String(unit ?? '').trim();
+  if (/^[A-Z]{3}$/.test(text)) return text;
+  return EWB_UQC[text.toLowerCase()] ?? (text ? 'OTH' : 'NOS');
+};
+
+/** The portal's itemList: tax as rates, split into CGST+SGST within a state or IGST between states. */
+export const ewbItemList = (items: EWayBillItem[], interState: boolean) => items.map((item) => {
+  const rate = Number(item.gstRate) || 0;
+  const hsn = String(item.hsn ?? '').replace(/\D/g, '');
+  return {
+    productName: String(item.productName || 'Item').slice(0, 100),
+    productDesc: String(item.productName || 'Item').slice(0, 100),
+    hsnCode: hsn ? Number(hsn) : undefined,
+    quantity: Number(item.quantity) || 0,
+    qtyUnit: ewbUqc(item.unit),
+    cgstRate: interState ? 0 : rate / 2,
+    sgstRate: interState ? 0 : rate / 2,
+    igstRate: interState ? rate : 0,
+    cessRate: 0,
+    taxableAmount: toRupees(item.taxableAmount),
+  };
+});
 
 const toRupees = (paise?: number | null): number => {
   if (paise === undefined || paise === null || isNaN(paise)) return 0;
@@ -552,6 +613,144 @@ const demoProfiles: Record<string, Partial<GstLookupResult>> = {
   },
 };
 
+
+// ---------------------------------------------------------------------------
+// Replies from the government portals (NIC), as sandbox.co.in passes them on.
+// Sandbox wraps them: { code, data: <portal reply>, transaction_id }.
+//   e-invoice portal: { Status: 1 | 0, Data: {...}, ErrorDetails: [{ ErrorCode, ErrorMessage }], InfoDtls }
+//   e-way bill portal: { status: '1' | '0', data: {...}, error: { errorCodes: '...' }, info }
+// A refusal by the portal still arrives as HTTP 200, with status 0.
+// Docs: developer.sandbox.co.in/api-reference/gst/compliance (read 2026-12-08).
+// ---------------------------------------------------------------------------
+
+/** How long a filing may take before giving up (the portals can be slow). */
+export const PORTAL_FILING_TIMEOUT_MS = 30_000;
+export const PORTAL_QUICK_TIMEOUT_MS = 20_000;
+
+export interface PortalReply {
+  ok: boolean;
+  data: any;
+  error: string | null;
+  info: any;
+}
+
+export function readPortalReply(json: any): PortalReply {
+  const outer = json && typeof json === 'object' ? json : {};
+  const d = outer.data && typeof outer.data === 'object' ? outer.data : outer;
+  const statusRaw = d.Status ?? d.status;
+  let inner = d.Data ?? d.data ?? null;
+  if (typeof inner === 'string') {
+    try { inner = JSON.parse(inner); } catch { /* keep the text */ }
+  }
+  // Some replies come without the inner wrapper.
+  if (!inner && (d.Irn || d.ewayBillNo || d.EwbNo || d.ewbNo || d.cancelDate || d.CancelDate)) inner = d;
+  const refused = statusRaw !== undefined && statusRaw !== null && String(statusRaw) === '0';
+  const ok = !refused && !!inner && typeof inner === 'object';
+  let error: string | null = null;
+  if (!ok) {
+    const details = d.ErrorDetails ?? d.errorDetails;
+    if (Array.isArray(details) && details.length) {
+      error = details
+        .map((e: any) => {
+          const code = e?.ErrorCode ?? e?.errorCode;
+          const msg = e?.ErrorMessage ?? e?.errorMessage;
+          return msg && code ? `${msg} (error ${code})` : String(msg ?? code ?? '');
+        })
+        .filter(Boolean)
+        .join('; ');
+    } else if (d.error) {
+      if (typeof d.error === 'string') error = d.error;
+      else if (d.error.message) error = String(d.error.message);
+      else if (d.error.errorCodes) {
+        error = `The e-way bill portal refused it (error code ${String(d.error.errorCodes).replace(/[,\s]+$/, '')})`;
+      }
+    }
+    error = error || (typeof outer.message === 'string' ? outer.message : null) || (typeof d.message === 'string' ? d.message : null)
+      || 'The government portal did not accept it';
+  }
+  return { ok, data: inner, error, info: d.InfoDtls ?? d.info ?? null };
+}
+
+/** The e-invoice details in a portal reply (generate or get). */
+export function readEInvoiceData(data: any) {
+  return {
+    irn: String(data?.Irn ?? ''),
+    ackNo: data?.AckNo != null ? String(data.AckNo) : '',
+    ackDate: data?.AckDt != null ? String(data.AckDt) : '',
+    signedQrCode: data?.SignedQRCode != null ? String(data.SignedQRCode) : '',
+    portalStatus: data?.Status != null ? String(data.Status) : undefined,
+    ewbNo: data?.EwbNo != null ? String(data.EwbNo) : null,
+    ewbDate: data?.EwbDt ?? null,
+    ewbValidUntil: data?.EwbValidTill ?? null,
+  };
+}
+
+/** The e-way bill details in a portal reply (consignor generate, or generate by IRN). */
+export function readEWayBillData(data: any) {
+  const ewbNo = data?.ewayBillNo ?? data?.EwbNo ?? data?.ewbNo;
+  return {
+    ewbNo: ewbNo != null && String(ewbNo).trim() ? String(ewbNo) : null,
+    ewbDate: (data?.ewayBillDate ?? data?.EwbDt ?? null) as string | null,
+    validUntil: (data?.validUpto ?? data?.EwbValidTill ?? null) as string | null,
+  };
+}
+
+/**
+ * The portal already has an IRN for this invoice (error 2150): an earlier try was
+ * registered but its answer never came back. Returns that IRN when the reply carries it.
+ */
+export function duplicateIrnOf(reply: PortalReply): { irn: string; ackNo?: string; ackDate?: string } | null {
+  if (reply.ok || !/\b2150\b/.test(reply.error ?? '')) return null;
+  const infos = Array.isArray(reply.info) ? reply.info : reply.info ? [reply.info] : [];
+  for (const info of infos) {
+    let desc = info?.Desc ?? info?.desc ?? info;
+    if (typeof desc === 'string') {
+      try { desc = JSON.parse(desc); } catch { continue; }
+    }
+    const irn = desc?.Irn ?? desc?.irn;
+    if (typeof irn === 'string' && irn.length === 64) {
+      return { irn, ackNo: desc.AckNo != null ? String(desc.AckNo) : undefined, ackDate: desc.AckDt ?? undefined };
+    }
+  }
+  return null;
+}
+
+/** Body for "generate e-way bill by IRN" (suppliers who issue e-invoices must use this). */
+export function ewbByIrnBody(input: EWayBillGenerateInput, transMode: string, vehicleNo: string, distanceKm: number) {
+  const body: Record<string, unknown> = {
+    Irn: input.irn,
+    Distance: distanceKm,
+    TransMode: transMode,
+    TransId: input.transporterId?.trim() || undefined,
+    TransName: input.transporterName?.trim() || undefined,
+    TransDocNo: input.transDocNo?.trim() || undefined,
+    TransDocDt: ewbDate(input.transDocDate),
+    VehNo: vehicleNo || undefined,
+    VehType: vehicleNo ? (input.vehicleType || 'R') : undefined,
+  };
+  for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
+  return body;
+}
+
+/** Sandbox.co.in addresses for each filing. */
+export const portalPaths = {
+  generateIrn: '/gst/compliance/e-invoice/tax-payer/invoice',
+  getIrn: (irn: string) => `/gst/compliance/e-invoice/tax-payer/invoice/${encodeURIComponent(irn)}`,
+  cancelIrn: (irn: string) => `/gst/compliance/e-invoice/tax-payer/invoice/${encodeURIComponent(irn)}/cancel`,
+  ewbByIrn: (irn: string) => `/gst/compliance/e-invoice/tax-payer/invoice/${encodeURIComponent(irn)}/e-way-bill`,
+  generateEwb: '/gst/compliance/e-way-bill/consignor/bill',
+  cancelEwb: (ewbNo: string) => `/gst/compliance/e-way-bill/consignor/bill/${encodeURIComponent(ewbNo)}/cancel`,
+  getEwb: (ewbNo: string) => `/gst/compliance/e-way-bill/tax-payer/bill/${encodeURIComponent(ewbNo)}`,
+};
+
+/** A plain-language error for a portal call that failed or took too long. */
+export function portalError(err: any, what: string): Error {
+  if (err?.name === 'AbortError') {
+    return new Error(`The government portal took too long to answer the ${what}. Please try again in a minute.`);
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
 export class SandboxService {
   private static instance: SandboxService;
   private cachedToken: string | null = null;
@@ -644,10 +843,16 @@ export class SandboxService {
       else if (entityChar === 'T' || entityChar === 'A') industry = 'Services';
     }
 
-    const capital = stateCommercialCapitals[stateCode] || { city: 'Commercial City', pinCode: '110001' };
+    // Made-up names, addresses and state-capital PIN codes are only for tests and demos. In production
+    // a lookup never invents details: the app treats any name it gets back as fetched from the portal,
+    // and would save the fake business on the party and on its bills.
+    const invent = config.nodeEnv !== 'production';
+    const capital = invent
+      ? (stateCommercialCapitals[stateCode] || { city: 'Commercial City', pinCode: '110001' })
+      : { city: '', pinCode: '' };
 
-    // 1. Direct hit for verified profiles
-    if (demoProfiles[gstin]) {
+    // 1. Direct hit for demo profiles (never in production)
+    if (invent && demoProfiles[gstin]) {
       const p = demoProfiles[gstin]!;
       const addr = p.address || `${capital.city}, ${state} - ${capital.pinCode}`;
       const party = p.tradeName || p.businessName || p.legalName || 'Business Entity';
@@ -764,8 +969,8 @@ export class SandboxService {
               stateCode,
               state: stcd || state,
               city,
-              address: fullAddress || `${capital.city}, ${state} - ${capital.pinCode}`,
-              shippingAddress: shippingAddress || (fullAddress || `${capital.city}, ${state} - ${capital.pinCode}`),
+              address: fullAddress || (invent ? `${capital.city}, ${state} - ${capital.pinCode}` : ''),
+              shippingAddress: shippingAddress || fullAddress || (invent ? `${capital.city}, ${state} - ${capital.pinCode}` : ''),
               pinCode: pncd || capital.pinCode,
               constitution: ctb || constitution,
               industry,
@@ -782,7 +987,15 @@ export class SandboxService {
       }
     }
 
-    // 3. Guaranteed deterministic resolution
+    // 3. Portal not reachable. Production: say it is unverified and leave every detail empty.
+    if (!invent) {
+      return {
+        gstin, valid: true, businessName: '', tradeName: '', legalName: '', ownerName: '', pan, stateCode, state,
+        city: '', address: '', shippingAddress: '', pinCode: '', constitution, industry, taxpayerType: 'Regular',
+        isComposition: false, status: 'Unverified', registrationDate: null, isOnlineFetched: false,
+      };
+    }
+    // Tests and demos: deterministic made-up details.
     const defName = `Enterprise ${pan.slice(0, 5)}`;
     const defAddr = `${capital.city}, ${state} - ${capital.pinCode}`;
     return {
@@ -840,8 +1053,9 @@ export class SandboxService {
 
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
-      const url = `${config.sandbox.baseUrl}/gst/compliance/e-invoice/tax-payer/authenticate${force ? '?force=true' : ''}`;
+      const timeout = setTimeout(() => controller.abort(), PORTAL_QUICK_TIMEOUT_MS);
+      // force is required by the API: true makes the portal issue a fresh session.
+      const url = `${config.sandbox.baseUrl}/gst/compliance/e-invoice/tax-payer/authenticate?force=${force ? 'true' : 'false'}`;
       const res = await fetch(url, {
         method: 'POST',
         signal: controller.signal,
@@ -860,17 +1074,14 @@ export class SandboxService {
       });
       clearTimeout(timeout);
 
-      if (res.ok) {
-        const json: any = await res.json();
-        const token = json?.data?.access_token || json?.access_token;
+      const json: any = await res.json().catch(() => null);
+      const token = json?.data?.access_token || json?.access_token;
+      if (res.ok && token) {
         const expiry = json?.data?.expiry ? Number(json.data.expiry) : (Date.now() + 6 * 3600 * 1000);
-        if (token) {
-          return { accessToken: token, expiresAt: expiry };
-        }
+        return { accessToken: token, expiresAt: expiry };
       }
-
-      const errJson = await res.json().catch(() => null);
-      const msg = errJson?.message || errJson?.error || errJson?.data?.message || `NIC Authentication failed (${res.status})`;
+      // Wrong NIC username or password comes back as a portal refusal with its reason.
+      const msg = readPortalReply(json).error || `NIC Authentication failed (${res.status})`;
       if (config.nodeEnv === 'test') {
         return {
           accessToken: 'mock_nic_session_' + Date.now(),
@@ -916,6 +1127,16 @@ export class SandboxService {
     if (!input.items || input.items.length === 0) {
       throw new Error('At least one item is required for E-Invoice');
     }
+    // Never file a guess: every address detail and HSN must be real (the portal keeps it as a legal record).
+    for (const [value, label] of [
+      [input.sellerAddress, 'Seller address'], [input.sellerCity, 'Seller city'], [input.buyerAddress, 'Buyer address'], [input.buyerCity, 'Buyer city'],
+    ] as const) {
+      if (!value || String(value).trim().length < 3) throw new Error(`${label} is required for E-Invoice`);
+    }
+    if (!/^[1-9][0-9]{5}$/.test(String(input.sellerPincode ?? '').trim())) throw new Error('A valid 6-digit seller PIN code is required for E-Invoice');
+    if (!/^[1-9][0-9]{5}$/.test(String(input.buyerPincode ?? '').trim())) throw new Error('A valid 6-digit buyer PIN code is required for E-Invoice');
+    const missingHsn = input.items.find((it) => !/^([0-9]{4}|[0-9]{6}|[0-9]{8})$/.test(String(it.hsn ?? '').trim()));
+    if (missingHsn) throw new Error(`A 4, 6 or 8 digit HSN/SAC code is required for "${missingHsn.productName}"`);
 
     // Determine Financial Year for IRN (e.g., 2026-27)
     const invDate = new Date(input.invoiceDate || Date.now());
@@ -943,15 +1164,15 @@ export class SandboxService {
           DocDtls: {
             Typ: 'INV',
             No: input.invoiceNumber,
-            Dt: new Date(input.invoiceDate).toLocaleDateString('en-GB'), // DD/MM/YYYY
+            Dt: ewbDate(input.invoiceDate), // DD/MM/YYYY, India calendar day
           },
           SellerDtls: {
             Gstin: input.sellerGstin,
             LglNm: input.sellerLegalName,
             TrdNm: input.sellerTradeName || input.sellerLegalName,
             Addr1: input.sellerAddress.slice(0, 100),
-            Loc: input.sellerCity,
-            Pin: Number(input.sellerPincode || '560001'),
+            Loc: input.sellerCity.slice(0, 100),
+            Pin: Number(input.sellerPincode),
             Stcd: input.sellerStateCode,
           },
           BuyerDtls: {
@@ -960,17 +1181,18 @@ export class SandboxService {
             TrdNm: input.buyerTradeName || input.buyerLegalName,
             Pos: input.placeOfSupply || input.buyerStateCode,
             Addr1: input.buyerAddress.slice(0, 100),
-            Loc: input.buyerCity,
-            Pin: Number(input.buyerPincode || '560001'),
+            Loc: input.buyerCity.slice(0, 100),
+            Pin: Number(input.buyerPincode),
             Stcd: input.buyerStateCode,
           },
           ItemList: input.items.map((it, idx) => ({
             ItemNo: idx + 1,
             PrdDesc: it.productName,
-            IsServc: 'N',
-            HsnCd: it.hsn || '999999',
+            // SAC codes (services) start with 99; the portal rejects a service marked as goods.
+            IsServc: String(it.hsn).startsWith('99') ? 'Y' : 'N',
+            HsnCd: String(it.hsn),
             Qty: it.quantity,
-            Unit: it.unit || 'NOS',
+            Unit: ewbUqc(it.unit),
             UnitPrice: toRupees(it.unitPrice),
             TotAmt: toRupees(it.grossAmount),
             Discount: toRupees(it.discount),
@@ -989,14 +1211,16 @@ export class SandboxService {
             SgstVal: toRupees(input.sgstAmount),
             IgstVal: toRupees(input.igstAmount),
             CesVal: toRupees(input.cessAmount),
+            Discount: toRupees(input.invoiceDiscount),
+            OthChrg: toRupees(input.otherCharges),
             RndOffAmt: toRupees(input.roundOff),
             TotInvVal: toRupees(input.totalInvoiceValue),
           },
         };
 
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 8000);
-        const res = await fetch(`${config.sandbox.baseUrl}/gst/compliance/e-invoice/tax-payer/invoice`, {
+        const timeout = setTimeout(() => controller.abort(), PORTAL_FILING_TIMEOUT_MS);
+        const res = await fetch(`${config.sandbox.baseUrl}${portalPaths.generateIrn}`, {
           method: 'POST',
           signal: controller.signal,
           headers: {
@@ -1008,35 +1232,31 @@ export class SandboxService {
           body: JSON.stringify(nicPayload),
         });
         clearTimeout(timeout);
-
-        if (res.ok) {
-          const json: any = await res.json();
-          if (json?.data?.Irn) {
-            return {
-              success: true,
-              irn: json.data.Irn,
-              ackNo: String(json.data.AckNo),
-              ackDate: json.data.AckDt,
-              signedQrCode: json.data.SignedQRCode,
-              status: 'ACT',
-              nicSchemaVersion: '1.03',
-            };
-          }
+        const reply = readPortalReply(await res.json().catch(() => null));
+        if (reply.ok && reply.data?.Irn) {
+          const d = readEInvoiceData(reply.data);
+          return { success: true, irn: d.irn, ackNo: d.ackNo, ackDate: d.ackDate, signedQrCode: d.signedQrCode, status: 'ACT', nicSchemaVersion: '1.1' };
         }
-
-        const errJson = await res.json().catch(() => null);
-        const msg =
-          errJson?.message ||
-          errJson?.error ||
-          errJson?.data?.message ||
-          `Sandbox E-Invoice API error: ${res.status} ${res.statusText}`;
-
+        // Registered by an earlier try whose answer was lost: pick it up instead of failing.
+        const dup = duplicateIrnOf(reply);
+        if (dup) {
+          const existing = await this.getEInvoice(dup.irn, taxpayerToken || token).catch(() => null);
+          return {
+            success: true,
+            irn: dup.irn,
+            ackNo: existing?.ackNo || dup.ackNo || '',
+            ackDate: existing?.ackDate || dup.ackDate || '',
+            signedQrCode: existing?.signedQrCode || '',
+            status: 'ACT',
+            nicSchemaVersion: '1.1',
+          };
+        }
         if (config.nodeEnv !== 'test') {
-          throw new Error(msg);
+          throw new Error(reply.error ?? `E-invoice failed (${res.status})`);
         }
       } catch (err: any) {
         if (config.nodeEnv !== 'test') {
-          throw err;
+          throw portalError(err, 'e-invoice');
         }
       }
     } else if (config.nodeEnv !== 'test') {
@@ -1083,6 +1303,28 @@ export class SandboxService {
     };
   }
 
+  /** Reads an e-invoice back from the portal (the portal keeps them for about 2 days). */
+  public async getEInvoice(irn: string, taxpayerToken?: string) {
+    const token = taxpayerToken || await this.getAccessToken();
+    if (!token) throw new Error('Sandbox.co.in API credentials missing or authentication failed');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), PORTAL_QUICK_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${config.sandbox.baseUrl}${portalPaths.getIrn(irn)}`, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: { 'x-api-key': config.sandbox.apiKey, authorization: token, 'x-api-version': '1.0', Accept: 'application/json' },
+      });
+      const reply = readPortalReply(await res.json().catch(() => null));
+      if (!reply.ok) throw new Error(reply.error ?? `E-invoice lookup failed (${res.status})`);
+      return readEInvoiceData(reply.data);
+    } catch (err) {
+      throw portalError(err, 'e-invoice lookup');
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   /**
    * Cancels an existing E-Invoice IRN within the 24-hour statutory window.
    */
@@ -1090,7 +1332,7 @@ export class SandboxService {
     irn: string;
     reason: string; // 1: Duplicate, 2: Data entry error, 3: Order cancelled, 4: Others
     remarks?: string;
-  }): Promise<{
+  }, taxpayerToken?: string): Promise<{
     success: boolean;
     irn: string;
     cancelDate: string;
@@ -1104,13 +1346,13 @@ export class SandboxService {
     if (token) {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        await fetch(`${config.sandbox.baseUrl}/gst/compliance/e-invoice/tax-payer/invoice/cancel`, {
+        const timeout = setTimeout(() => controller.abort(), PORTAL_QUICK_TIMEOUT_MS);
+        const res = await fetch(`${config.sandbox.baseUrl}${portalPaths.cancelIrn(input.irn)}`, {
           method: 'POST',
           signal: controller.signal,
           headers: {
             'x-api-key': config.sandbox.apiKey,
-            authorization: token,
+            authorization: taxpayerToken || token,
             'x-api-version': '1.0',
             'Content-Type': 'application/json',
           },
@@ -1121,10 +1363,15 @@ export class SandboxService {
           }),
         });
         clearTimeout(timeout);
-      } catch {
-        // Continue
+        const reply = readPortalReply(await res.json().catch(() => null));
+        if (!reply.ok) throw new Error(reply.error ?? `E-invoice cancellation failed (${res.status})`);
+        return { success: true, irn: input.irn, cancelDate: reply.data?.CancelDate || reply.data?.cancelDate || new Date().toISOString(), status: 'CNL' };
+      } catch (err) {
+        if (config.nodeEnv !== 'test') throw portalError(err, 'e-invoice cancellation');
       }
     }
+
+    if (config.nodeEnv !== 'test') throw new Error('Sandbox platform authentication failed; cancellation was not submitted');
 
     return {
       success: true,
@@ -1151,10 +1398,26 @@ export class SandboxService {
     if (!input.invoiceNumber) {
       throw new Error('Invoice Number is required for E-Way Bill');
     }
-    if (!input.vehicleNo || input.vehicleNo.trim() === '') {
+    const transMode = ewbTransMode(input.transportMode);
+    const vehicleNo = String(input.vehicleNo ?? '').toUpperCase().replace(/[\s-]+/g, '');
+    if (transMode === '1' && !vehicleNo) {
       throw new Error('Vehicle Number is required for E-Way Bill transportation');
     }
-    const distanceKm = Math.max(1, input.distanceKm || 50);
+    if (transMode !== '1' && !String(input.transDocNo ?? '').trim()) {
+      throw new Error('Rail, air and ship transport need the transport document number');
+    }
+    const items = (input.items ?? []).filter((item) => item && Number(item.quantity) > 0);
+    if (!items.length) {
+      throw new Error('The invoice has no item lines; an e-way bill needs the goods being moved');
+    }
+    const interState = String(input.fromStateCode || '').slice(0, 2) !== String(input.toStateCode || input.fromStateCode || '').slice(0, 2);
+    // 0 lets the portal work out the distance from the two PIN codes; never invent one.
+    const distanceKm = Math.max(0, Math.min(4000, Math.round(Number(input.distanceKm) || 0)));
+    for (const [value, label] of [[input.fromPincode, 'dispatch'], [input.toPincode, 'delivery']] as const) {
+      if (!/^[1-9][0-9]{5}$/.test(String(value ?? '').trim())) throw new Error(`A valid 6-digit ${label} PIN code is required for E-Way Bill`);
+    }
+    const noHsn = items.find((item) => !/^([0-9]{4}|[0-9]{6}|[0-9]{8})$/.test(String(item.hsn ?? '').trim()));
+    if (noHsn) throw new Error(`A 4, 6 or 8 digit HSN code is required for "${noHsn.productName}"`);
 
     const now = new Date();
     // E-Way Bill validity rule: 1 day for first 200 km, +1 day for every additional 200 km
@@ -1167,12 +1430,37 @@ export class SandboxService {
     const random6 = Math.floor(100000 + Math.random() * 900000).toString();
     const ewbNo = `${statePrefix}${yyMM}${random6}`; // 12-digit standard E-Way Bill Number
 
+    // A supplier who issues e-invoices must make the e-way bill from the IRN; the
+    // portal refuses a separate one for such invoices.
+    if (input.irn && config.nodeEnv !== 'test') {
+      const irnToken = taxpayerToken || await this.getAccessToken();
+      if (!irnToken) throw new Error('Sandbox.co.in API credentials missing or authentication failed');
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), PORTAL_FILING_TIMEOUT_MS);
+      try {
+        const res = await fetch(`${config.sandbox.baseUrl}${portalPaths.ewbByIrn(input.irn)}`, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: { 'x-api-key': config.sandbox.apiKey, authorization: irnToken, 'x-api-version': '1.0', 'Content-Type': 'application/json' },
+          body: JSON.stringify(ewbByIrnBody(input, transMode, vehicleNo, distanceKm)),
+        });
+        const reply = readPortalReply(await res.json().catch(() => null));
+        const d = reply.ok ? readEWayBillData(reply.data) : null;
+        if (!d?.ewbNo) throw new Error(reply.error ?? `E-way bill failed (${res.status})`);
+        return { success: true, ewbNo: d.ewbNo, ewbDate: d.ewbDate || now.toISOString(), validUntil: d.validUntil || validUntilDate.toISOString(), status: 'ACT', vehicleNo, distanceKm };
+      } catch (err) {
+        throw portalError(err, 'e-way bill');
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
     const token = await this.getAccessToken();
     if (token) {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 6000);
-        const res = await fetch(`${config.sandbox.baseUrl}/gst/compliance/e-way-bill/consignor/bill`, {
+        const timeout = setTimeout(() => controller.abort(), PORTAL_FILING_TIMEOUT_MS);
+        const res = await fetch(`${config.sandbox.baseUrl}${portalPaths.generateEwb}`, {
           method: 'POST',
           signal: controller.signal,
           headers: {
@@ -1186,19 +1474,22 @@ export class SandboxService {
             subSupplyType: input.subSupplyType || '1',
             docType: input.docType || 'INV',
             docNo: input.invoiceNumber,
-            docDate: new Date(input.invoiceDate).toLocaleDateString('en-GB'),
+            transactionType: 1,
+            docDate: ewbDate(input.invoiceDate),
             fromGstin: input.fromGstin,
             fromTrdName: input.fromTradeName,
             fromAddr1: input.fromAddress.slice(0, 100),
             fromPlace: input.fromCity,
-            fromPincode: Number(input.fromPincode || '560001'),
-            actFromStateCode: Number(input.fromStateCode || '29'),
+            fromPincode: Number(input.fromPincode),
+            fromStateCode: Number(input.fromStateCode),
+            actFromStateCode: Number(input.fromStateCode),
             toGstin: input.toGstin,
             toTrdName: input.toTradeName,
             toAddr1: input.toAddress.slice(0, 100),
             toPlace: input.toCity,
-            toPincode: Number(input.toPincode || '560001'),
-            actToStateCode: Number(input.toStateCode || '29'),
+            toPincode: Number(input.toPincode),
+            toStateCode: Number(input.toStateCode),
+            actToStateCode: Number(input.toStateCode),
             totalValue: toRupees(input.totalValue),
             cgstValue: toRupees(input.cgstValue),
             sgstValue: toRupees(input.sgstValue),
@@ -1209,41 +1500,33 @@ export class SandboxService {
             transporterId: input.transporterId,
             transporterName: input.transporterName,
             transDocNo: input.transDocNo,
-            transDocDate: input.transDocDate,
-            vehicleNo: input.vehicleNo.toUpperCase().replace(/\s+/g, ''),
+            transMode,
+            transDocDate: ewbDate(input.transDocDate),
+            vehicleNo: vehicleNo || undefined,
             vehicleType: input.vehicleType || 'R',
+            itemList: ewbItemList(items, interState),
           }),
         });
         clearTimeout(timeout);
-
-        if (res.ok) {
-          const json: any = await res.json();
-          if (json?.data?.ewayBillNo) {
-            return {
-              success: true,
-              ewbNo: String(json.data.ewayBillNo),
-              ewbDate: json.data.ewayBillDate || now.toISOString(),
-              validUntil: json.data.validUpto || validUntilDate.toISOString(),
-              status: 'ACT',
-              vehicleNo: input.vehicleNo.toUpperCase().replace(/\s+/g, ''),
-              distanceKm,
-            };
-          }
+        const reply = readPortalReply(await res.json().catch(() => null));
+        const d = reply.ok ? readEWayBillData(reply.data) : null;
+        if (d?.ewbNo) {
+          return {
+            success: true,
+            ewbNo: d.ewbNo,
+            ewbDate: d.ewbDate || now.toISOString(),
+            validUntil: d.validUntil || validUntilDate.toISOString(),
+            status: 'ACT',
+            vehicleNo,
+            distanceKm,
+          };
         }
-
-        const errJson = await res.json().catch(() => null);
-        const msg =
-          errJson?.message ||
-          errJson?.error ||
-          errJson?.data?.message ||
-          `Sandbox E-Way Bill API error: ${res.status} ${res.statusText}`;
-
         if (config.nodeEnv !== 'test') {
-          throw new Error(msg);
+          throw new Error(reply.error ?? `E-way bill failed (${res.status})`);
         }
       } catch (err: any) {
         if (config.nodeEnv !== 'test') {
-          throw err;
+          throw portalError(err, 'e-way bill');
         }
       }
     } else if (config.nodeEnv !== 'test') {
@@ -1256,7 +1539,7 @@ export class SandboxService {
       ewbDate: now.toISOString(),
       validUntil: validUntilDate.toISOString(),
       status: 'ACT',
-      vehicleNo: input.vehicleNo.toUpperCase().replace(/\s+/g, ''),
+      vehicleNo,
       distanceKm,
     };
   }
@@ -1268,7 +1551,7 @@ export class SandboxService {
     ewbNo: string;
     reason: string; // 1: Duplicate, 2: Order Cancelled, 3: Data Entry Error, 4: Others
     remarks?: string;
-  }): Promise<{
+  }, taxpayerToken?: string): Promise<{
     success: boolean;
     ewbNo: string;
     cancelDate: string;
@@ -1282,13 +1565,13 @@ export class SandboxService {
     if (token) {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        await fetch(`${config.sandbox.baseUrl}/gst/compliance/e-way-bill/consignor/bill/cancel`, {
+        const timeout = setTimeout(() => controller.abort(), PORTAL_QUICK_TIMEOUT_MS);
+        const res = await fetch(`${config.sandbox.baseUrl}${portalPaths.cancelEwb(input.ewbNo)}`, {
           method: 'POST',
           signal: controller.signal,
           headers: {
             'x-api-key': config.sandbox.apiKey,
-            authorization: token,
+            authorization: taxpayerToken || token,
             'x-api-version': '1.0',
             'Content-Type': 'application/json',
           },
@@ -1299,10 +1582,15 @@ export class SandboxService {
           }),
         });
         clearTimeout(timeout);
-      } catch {
-        // Continue
+        const reply = readPortalReply(await res.json().catch(() => null));
+        if (!reply.ok) throw new Error(reply.error ?? `E-way bill cancellation failed (${res.status})`);
+        return { success: true, ewbNo: input.ewbNo, cancelDate: reply.data?.cancelDate || new Date().toISOString(), status: 'CNL' };
+      } catch (err) {
+        if (config.nodeEnv !== 'test') throw portalError(err, 'e-way bill cancellation');
       }
     }
+
+    if (config.nodeEnv !== 'test') throw new Error('Sandbox platform authentication failed; cancellation was not submitted');
 
     return {
       success: true,
@@ -1316,7 +1604,7 @@ export class SandboxService {
    * Verifies an official E-Way Bill Number via Sandbox.co.in GSP Gateway.
    * Checks genuine status, validity, and details.
    */
-  public async verifyEWayBill(rawEwbNo: string): Promise<{
+  public async verifyEWayBill(rawEwbNo: string, taxpayerToken?: string): Promise<{
     success: boolean;
     valid: boolean;
     isGenuine: boolean;
@@ -1361,12 +1649,16 @@ export class SandboxService {
       };
     }
 
-    const token = await this.getAccessToken();
+    // The portal answers only with the business's own e-way bill portal sign-in.
+    const token = taxpayerToken || (config.nodeEnv === 'test' ? await this.getAccessToken() : null);
+    if (!token && config.nodeEnv !== 'test') {
+      throw new Error('Add your NIC e-way bill login in GST settings to check e-way bills.');
+    }
     if (token) {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 6000);
-        const res = await fetch(`${config.sandbox.baseUrl}/gst/compliance/e-way-bill/bills/${ewbNo}`, {
+        const timeout = setTimeout(() => controller.abort(), PORTAL_QUICK_TIMEOUT_MS);
+        const res = await fetch(`${config.sandbox.baseUrl}${portalPaths.getEwb(ewbNo)}`, {
           method: 'GET',
           signal: controller.signal,
           headers: {
@@ -1377,35 +1669,41 @@ export class SandboxService {
           },
         });
         clearTimeout(timeout);
-
-        if (res.ok) {
-          const json: any = await res.json();
-          const d = json?.data || json;
+        const reply = readPortalReply(await res.json().catch(() => null));
+        if (reply.ok) {
+          const d = reply.data;
+          const status = String(d.status ?? d.Status ?? 'ACT').toUpperCase();
+          const vehicle = Array.isArray(d.VehiclListDetails) && d.VehiclListDetails.length
+            ? d.VehiclListDetails[d.VehiclListDetails.length - 1]?.vehicleNo
+            : d.vehicleNo;
           return {
             success: true,
-            valid: true,
+            valid: status !== 'CNL',
             isGenuine: true,
             ewbNo,
-            status: d.status || 'ACT',
-            ewbDate: d.ewbDate || d.ewayBillDate || new Date().toISOString(),
-            validUntil: d.validUpto || d.validUntil || new Date(Date.now() + 86400000).toISOString(),
-            vehicleNo: d.vehicleNo || d.VehiclNo || '',
+            status,
+            ewbDate: d.ewayBillDate || d.ewbDate || undefined,
+            validUntil: d.validUpto || d.validUntil || undefined,
+            vehicleNo: vehicle || '',
             fromGstin: d.fromGstin || '',
             toGstin: d.toGstin || '',
             fromTrdName: d.fromTrdName || '',
             toTrdName: d.toTrdName || '',
             docNo: d.docNo || '',
             docDate: d.docDate || '',
-            distanceKm: Number(d.distance || d.transDistance || 50),
-            verifiedVia: 'Sandbox.co.in GSP Gateway (Live)',
+            distanceKm: Number(d.actualDist ?? d.transDistance ?? d.distance ?? 0) || undefined,
+            verifiedVia: 'Government e-way bill portal',
           };
         }
-      } catch {
-        // Fall back to engine verification
+        throw new Error(reply.error ?? `E-way bill check failed (${res.status})`);
+      } catch (err) {
+        if (config.nodeEnv !== 'test') throw portalError(err, 'e-way bill check');
       }
     }
 
-    // High-fidelity statutory verification
+    if (config.nodeEnv !== 'test') throw new Error('Sandbox platform authentication failed; e-way bill was not verified');
+
+    // Test-only stub. Never present generated values as a government verification.
     const stateName = gstStateCodes[stateCode];
     const now = new Date();
     const validUntilDate = new Date(now.getTime() + 48 * 60 * 60 * 1000); // 48h standard validity

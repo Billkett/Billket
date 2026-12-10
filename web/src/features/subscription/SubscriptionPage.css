@@ -1,0 +1,35 @@
+.sub-current { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 26px; padding: 28px 30px; border-radius: 24px; background: var(--gradient-hero); color: #fff; box-shadow: var(--shadow-hero); }
+.sub-current-main { display: flex; align-items: center; gap: 18px; }
+.sub-crown { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 18px; background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.22); }
+.sub-current small { color: rgba(255, 255, 255, 0.7); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.sub-current h2 { color: #fff; margin: 2px 0 4px; font-size: 30px; font-weight: 800; letter-spacing: -0.03em; text-transform: capitalize; }
+.sub-current p { margin: 0; color: rgba(255, 255, 255, 0.82); font-size: 14px; }
+.sub-current-meta { display: flex; flex-direction: column; gap: 8px; font-size: 14px; color: rgba(255, 255, 255, 0.9); }
+.sub-current-meta div { display: flex; align-items: center; gap: 8px; }
+.sub-plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.sub-plan { position: relative; display: flex; flex-direction: column; gap: 18px; padding: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 22px; transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+.sub-plan:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+.sub-plan.is-featured { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand), var(--shadow-md); }
+.sub-plan.is-current { background: var(--brand-soft); border-color: var(--brand-soft-2); }
+.sub-plan header { display: flex; flex-direction: column; gap: 4px; }
+.sub-plan h3 { margin: 0; color: var(--ink); font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+.sub-badge { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; margin-bottom: 6px; padding: 3px 9px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 11px; font-weight: 700; }
+.sub-badge.current { background: var(--success); }
+.sub-badge + .sub-badge { margin-top: -2px; }
+.sub-price { display: flex; align-items: baseline; gap: 6px; margin: 6px 0 0; min-height: 36px; }
+.sub-price b { color: var(--ink); font-size: 30px; font-weight: 800; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
+.sub-price span { color: var(--muted); font-size: 14px; }
+.sub-plan small { color: var(--muted); font-size: 13px; }
+.sub-plan ul { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; flex: 1; }
+.sub-plan li { display: flex; gap: 9px; color: var(--text); font-size: 14px; line-height: 1.4; }
+.sub-plan li svg { flex: none; margin-top: 2px; color: var(--success); }
+.sub-plan button { width: 100%; justify-content: center; }
+.sub-foot { margin: 18px 0 0; color: var(--muted); font-size: 13px; }
+.sub-quote { display: flex; flex-direction: column; gap: 10px; }
+.sub-quote > div { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; color: var(--text); }
+.sub-quote b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.sub-quote .credit b { color: var(--success); }
+.sub-quote .total { padding-top: 12px; border-top: 1px solid var(--line); font-size: 17px; font-weight: 800; }
+.sub-quote .total b { color: var(--brand); font-size: 22px; }
+.sub-quote p { margin: 0; color: var(--muted); font-size: 13px; }
+.sub-verify { display: flex; align-items: center; gap: 8px; }

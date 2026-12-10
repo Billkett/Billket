@@ -12,6 +12,7 @@ import '../../utils/widgets.dart';
 /// then opens the interactive image cropper, and returns the cropped image path.
 Future<String?> pickAndCropSignature(BuildContext context) async {
   final source = await showModalBottomSheet<ImageSource>(
+    showDragHandle: false,
     context: context,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
@@ -84,7 +85,7 @@ class _SignatureSourceSheet extends StatelessWidget {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       padding: EdgeInsets.fromLTRB(20, 12, 20, MediaQuery.of(context).padding.bottom + 20),
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -142,7 +143,7 @@ class _SignatureSourceSheet extends StatelessWidget {
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 

@@ -34,6 +34,8 @@ class EWayBillSheet extends StatefulWidget {
     required VoidCallback onUpdated,
   }) {
     return showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -161,6 +163,7 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
         String selectedReason = '2';
         final remarksCtrl = TextEditingController();
         return AlertDialog(
+        scrollable: true,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Row(
             children: [
@@ -182,6 +185,7 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
                 const Text('Cancellation Reason:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 6),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: selectedReason,
                   decoration: InputDecoration(
                     contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -488,6 +492,7 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
                             const SizedBox(width: 10),
                             Expanded(
                               child: DropdownButtonFormField<String>(
+                                isExpanded: true,
                                 initialValue: _transportMode,
                                 decoration: InputDecoration(
                                   labelText: 'Transport Mode',

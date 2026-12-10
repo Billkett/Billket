@@ -9,6 +9,7 @@ import '../purchases/purchase_order_detail_screen.dart';
 import '../sales/delivery_challan_detail_screen.dart';
 import '../sales/quotation_detail_screen.dart';
 import '../sales/sales_order_detail_screen.dart';
+import '../../core/dates.dart';
 
 class TransactionHistoryScreen extends StatefulWidget {
   const TransactionHistoryScreen({super.key});
@@ -150,7 +151,7 @@ class _List extends StatelessWidget {
         return Card(
           child: ListTile(
             title: Text(item.number, style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text('${item.date} • ${item.status}'),
+            subtitle: Text('${displayDate(item.date)} • ${item.status}'),
             trailing: onConvert != null && item.status != 'Converted'
                 ? TextButton(onPressed: () => onConvert!(item), child: const Text('Convert'))
                 : null,

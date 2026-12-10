@@ -87,6 +87,10 @@ class Session extends ChangeNotifier {
   bool flagSecureEnabled = false;
   bool biometricEnabled = false;
   bool _locked = true;
+
+  /// A sign-in is restoring the account's business on this phone: other
+  /// start-up steps must wait instead of creating it a second time.
+  bool signingIn = false;
   /// Cloud Account profile & token
   String? cloudUserId;
   String? cloudEmail;
@@ -655,20 +659,26 @@ class Session extends ChangeNotifier {
     await logout();
   }
 
-  /// Permanently deletes the user account, calling the cloud API to purge cloud tenant data,
-  /// completely wiping all local SQLite business records, and resetting the session.
-  Future<void> deleteEntireAccount() async {
-    // 1. Delete on cloud server if token exists
-    final effectiveToken = token ?? SecureStore.instance.read(_kToken);
-    if (effectiveToken != null && effectiveToken.isNotEmpty && effectiveToken != 'null') {
-      try {
-        final c = ApiClient.instance;
-        c.setToken(effectiveToken);
-        await c.deleteAccount();
-      } catch (e) {
-        debugPrint('[Session] Cloud account deletion notice: $e');
-      }
+  /// Permanently deletes the owner account: first on the server (all businesses
+  /// and their records), then every local copy on this phone, then signs out.
+  /// If the server refuses or fails, NOTHING is wiped here and the error is
+  /// rethrown ([AccountDeletionException]), so the person never believes their
+  /// data is gone when it is not. Returns how many businesses were deleted.
+  Future<int> deleteEntireAccount({String? otp, String? sessionId, String? googleIdToken, String? password}) async {
+    if (isStaff) {
+      throw AccountDeletionException(
+        code: 'STAFF_NOT_ALLOWED',
+        message: 'Staff sign-ins belong to your business. Ask the business owner to remove you.',
+      );
     }
+    final effectiveToken = token ?? SecureStore.instance.read(_kToken);
+    if (effectiveToken == null || effectiveToken.isEmpty || effectiveToken == 'null') {
+      throw AccountDeletionException(code: 'UNAUTHORIZED', message: 'Sign in again, then delete your account.');
+    }
+    // 1. Delete on the server. Any failure stops here, before local data is touched.
+    final c = ApiClient.instance;
+    c.setToken(effectiveToken);
+    final deleted = await c.deleteAccount(otp: otp, sessionId: sessionId, googleIdToken: googleIdToken, password: password);
 
     // 2. Wipe all local SQLite tables
     final db = await AppDatabase.instance.database;
@@ -732,6 +742,7 @@ class Session extends ChangeNotifier {
     _locked = false;
 
     notifyListeners();
+    return deleted;
   }
 
   void refresh() => notifyListeners();

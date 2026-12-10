@@ -321,6 +321,7 @@ class _QuickGSTSetupDialogState extends State<QuickGSTSetupDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+        scrollable: true,
       title: const Text('Add GST Number'),
       content: Column(
         mainAxisSize: MainAxisSize.min,

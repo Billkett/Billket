@@ -1,8 +1,10 @@
 # Billket – Features, Technology and Architecture
 
 Billket is a GST billing, inventory and accounting app for Indian small
-businesses. It works fully offline on the phone and syncs to a cloud server
-so several phones (owner and staff) share one business.
+businesses. It is online-only: every change is saved to Billket's cloud server
+as it is made, so several phones (owner and staff) and the web share one business.
+The phone keeps a working copy for speed, but the server is the source of truth
+and the app is blocked while there is no internet.
 
 ## 1. Languages and technology
 
@@ -55,11 +57,11 @@ Outside services: Razorpay (subscriptions), 2Factor (SMS OTP), Sandbox.co.in
 - App PIN lock, sign-out on other phones, login lock after wrong attempts
 
 **Sync, backup & safety**
-- Offline first: everything is saved on the phone, then synced
+- Online-only: a change counts as saved once the server has it; no billing without internet
 - Multi-device sync (Silver and above) through a sync queue with global record ids
 - Cloud backup and restore; 12-hour recycle bin for deleted bills, parties, staff, payments and purchases
 
-**Plans** (per year, before GST): Free ₹0 · Starter ₹799 · Silver ₹1,699 · Gold ₹2,999 · Business Pro ₹4,999. 18% GST is added to every subscription payment (e.g. Starter ₹799 + ₹143.82 = ₹942.82). Subscribers who bought before Dec 2026 keep their plan; an upgrade credits their plan at the price they paid (old Starter ₹579, old Silver ₹1,499). Cloud: Free none (phone only) · Starter backup & restore, one phone · Silver+ sync between phones & backup.
+**Plans** (per year, before GST): Free ₹0 · Starter ₹799 · Silver ₹1,699 · Gold ₹2,999 · Business Pro ₹4,999. 18% GST is added to every subscription payment (e.g. Starter ₹799 + ₹143.82 = ₹942.82). Subscribers who bought before Dec 2026 keep their plan; an upgrade credits their plan at the price they paid (old Starter ₹579, old Silver ₹1,499). Cloud: every plan saves to the server (online-only) · Starter and above also get cloud backup files · Silver+ several phones and the web.
 Upgrades pay only the difference (Starter → Silver = ₹920). Free/Starter: one
 phone at a time; Silver and above: many phones.
 

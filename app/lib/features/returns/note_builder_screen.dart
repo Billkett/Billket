@@ -267,6 +267,8 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
     String query = '';
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -321,6 +323,8 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
                         final bizId = context.read<Session>().businessId!;
                         Navigator.pop(ctx);
                         await showModalBottomSheet<void>(
+                          showDragHandle: false,
+                          useSafeArea: true,
                           context: context,
                           isScrollControlled: true,
                           builder: (_) => CustomerFormSheet(
@@ -386,6 +390,8 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
     String query = '';
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -441,6 +447,8 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
                         final bizId = context.read<Session>().businessId!;
                         Navigator.pop(ctx);
                         await showModalBottomSheet<void>(
+                          showDragHandle: false,
+                          useSafeArea: true,
                           context: context,
                           isScrollControlled: true,
                           builder: (_) => SupplierFormSheet(
@@ -513,6 +521,8 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
     }
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -554,6 +564,7 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
     int selectedGst = line.gstRate;
 
     showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -928,6 +939,7 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
                             final res = await showDialog<String>(
                               context: context,
                               builder: (ctx) => AlertDialog(
+        scrollable: true,
                                 title: Text('Edit $noteTitle Number'),
                                 content: TextField(controller: ctrl, autofocus: true),
                                 actions: [
@@ -1066,6 +1078,7 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
                       ),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
+                        isExpanded: true,
                         initialValue: _selectedReason,
                         decoration: inputDecoration('Select Reason'),
                         items: (_isCredit ? _creditReasons : _debitReasons)

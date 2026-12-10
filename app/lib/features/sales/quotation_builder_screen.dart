@@ -160,6 +160,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
     final updated = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Row(
           children: [
@@ -260,6 +261,8 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
     if (bizId == null) return;
 
     await showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -295,6 +298,8 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
     }
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -353,6 +358,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
         onAddNew: () async {
           Navigator.pop(context);
           await showModalBottomSheet<void>(
+            useSafeArea: true,
             context: context,
             isScrollControlled: true,
             builder: (context) => ProductFormSheet(
@@ -423,6 +429,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
     int selectedGst = l.gstRate;
 
     showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -443,7 +450,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
           return Padding(
             padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
             child: SafeArea(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -577,6 +584,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
     final res = await showDialog<double>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
           'Quantity for ${l.product.name}',
@@ -1193,7 +1201,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${lines.length} item(s) • Tax: ${formatPaise(_totalTax())}',
+                          '${lines.length} ${lines.length == 1 ? 'item' : 'items'} • Tax: ${formatPaise(_totalTax())}',
                           style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary),
                         ),
                         Text(

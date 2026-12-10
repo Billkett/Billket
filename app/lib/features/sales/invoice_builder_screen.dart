@@ -1,4 +1,6 @@
 import '../subscription/plan_gate.dart';
+import '../../sync/cloud_save_message.dart';
+import '../../sync/sync_engine.dart';
 import '../../core/barcode_match.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -99,6 +101,12 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
   bool saving = false;
   bool _checkedDraft = false;
   String? invoiceNumber;
+  /// True when the person typed the bill number. Otherwise the number shown is
+  /// only a preview and the real one is taken from the server on save.
+  bool _numberTypedByUser = false;
+  /// The number the server reserved for this bill (kept if saving is retried,
+  /// so a failed attempt does not use up another number).
+  String? _reservedNumber;
   String invoiceDate = todayIso();
   int? initialAmountPaid;
   String? initialPaymentMode;
@@ -192,6 +200,34 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
 
     if (widget.existingInvoiceId != null) {
       final inv = await repo.invoice(businessId, widget.existingInvoiceId!);
+      // Reported to the GST portal: the bill must stay as filed (every way in
+      // to editing ends here, not only the bill screen's Edit button).
+      if (inv != null && mounted && (inv.hasEInvoice || inv.hasEWayBill)) {
+        showAppMessage(
+          context,
+          'This bill has ${inv.hasEInvoice ? 'an e-invoice (IRN)' : 'an e-way bill'}, so it can no longer be edited. '
+          'To correct it, issue a credit or debit note.',
+          error: true,
+        );
+        Navigator.pop(context);
+        return;
+      }
+      // Staff may change a bill only within 15 minutes of making it (the same
+      // rule as the bill screen's Edit button, for every way in).
+      if (inv != null && mounted) {
+        final session = context.read<Session>();
+        final madeAt = await repo.invoiceCreatedAt(businessId, widget.existingInvoiceId!);
+        if (!mounted) return;
+        if (!session.canEditInvoice(madeAt ?? inv.date)) {
+          showAppMessage(
+            context,
+            'Bill locked: it was made more than 15 minutes ago. Ask the owner to change it.',
+            error: true,
+          );
+          Navigator.pop(context);
+          return;
+        }
+      }
       if (inv != null && mounted) {
         Customer? matchedCust;
         if (inv.customerId != null && custs.isNotEmpty) {
@@ -323,6 +359,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
+        scrollable: true,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Row(
             children: [
@@ -380,7 +417,10 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
     );
 
     if (updated != null && updated.isNotEmpty && mounted) {
-      setState(() => invoiceNumber = updated);
+      setState(() {
+        invoiceNumber = updated;
+        _numberTypedByUser = true;
+      });
       _saveDraft();
     }
   }
@@ -408,6 +448,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
       'invoiceDiscountType': invoiceDiscountType,
       'invoiceDiscountValue': invoiceDiscountValue,
       'invoiceNumber': invoiceNumber,
+      'invoiceNumberTyped': _numberTypedByUser,
       'invoiceDate': invoiceDate,
       'shipToDifferent': shipToDifferent,
       'shipToName': shipToNameController.text,
@@ -451,9 +492,10 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
 
       if (!mounted) return;
       final resume = await showModalBottomSheet<bool>(
+        useSafeArea: true,
         context: context,
         builder: (ctx) => SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -578,6 +620,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
           invoiceDiscountValue = (decoded['invoiceDiscountValue'] as num?)?.toDouble() ?? 0.0;
           if (resolvedDraftNum != null) {
             invoiceNumber = resolvedDraftNum;
+            _numberTypedByUser = decoded['invoiceNumberTyped'] == true && resolvedDraftNum == decoded['invoiceNumber'];
           }
           if (decoded['invoiceDate'] != null) {
             invoiceDate = decoded['invoiceDate'] as String;
@@ -717,6 +760,8 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
 
   void _pickCustomer() {
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -789,6 +834,8 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                           onPressed: () async {
                             Navigator.pop(context);
                             await showModalBottomSheet<void>(
+                              showDragHandle: false,
+                              useSafeArea: true,
                               context: this.context,
                               isScrollControlled: true,
                               builder: (ctx) => CustomerFormSheet(
@@ -881,6 +928,8 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                                     onPressed: () async {
                                       Navigator.pop(context);
                                       await showModalBottomSheet<void>(
+                                        showDragHandle: false,
+                                        useSafeArea: true,
                                         context: this.context,
                                         isScrollControlled: true,
                                         builder: (ctx) => CustomerFormSheet(
@@ -1050,9 +1099,10 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
     if (bizId == null) return;
 
     await showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1100,6 +1150,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                       onPressed: () async {
                         Navigator.pop(ctx);
                         await showModalBottomSheet<void>(
+                          useSafeArea: true,
                           context: context,
                           isScrollControlled: true,
                           builder: (context) => ProductFormSheet(
@@ -1145,6 +1196,8 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
     }
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -1181,6 +1234,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
         onAddNew: () async {
           Navigator.pop(context);
           await showModalBottomSheet<void>(
+            useSafeArea: true,
             context: context,
             isScrollControlled: true,
             builder: (context) => ProductFormSheet(
@@ -1213,6 +1267,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
 
   void _editLine(_LineEdit line) {
     showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       builder: (context) => _LineEditorSheet(line: line, onSave: (updated) {
@@ -1247,6 +1302,8 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
         : (lines.isNotEmpty ? lines.fold<double>(0.0, (s, l) => s + (l.qty * l.price / 100.0)) : 0.0);
 
     await showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -1378,7 +1435,8 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
 
     String invoiceDate = this.invoiceDate;
     String? checkoutDueDate = dueDate;
-    String gstType = q.intraState ? 'intra' : 'inter';
+    // Intra/inter-state is set on the bill screen (GST mode); checkout uses it.
+    final String gstType = q.intraState ? 'intra' : 'inter';
     String? mode = initialPaymentMode ?? 'Cash';
     final initialPaid = initialAmountPaid;
     final paidController = TextEditingController(
@@ -1392,6 +1450,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
     final isEditing = widget.existingInvoiceId != null;
 
     final commit = await showModalBottomSheet<bool>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       builder: (context) => StatefulBuilder(
@@ -1448,20 +1507,9 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                     child: const Text('Full', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
                   ),
                 ),
-                if (biz.taxRegistered || q.taxTotal.paise > 0) ...[
-                  const SizedBox(height: 12),
-                  SegmentedButton<String>(
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(value: 'intra', label: Text('Intra-state')),
-                      ButtonSegment(value: 'inter', label: Text('Inter-state')),
-                    ],
-                    selected: {gstType},
-                    onSelectionChanged: (s) => setSheetState(() => gstType = s.first),
-                  ),
-                ],
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: mode,
                   decoration: inputDecoration('Payment mode'),
                   items: paymentModes.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
@@ -1483,7 +1531,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                           if (picked != null) setSheetState(() => invoiceDate = isoDate(picked));
                         },
                         icon: const Icon(Icons.calendar_today_rounded, size: 16),
-                        label: Text('Date: $invoiceDate', overflow: TextOverflow.ellipsis),
+                        label: Text(displayDate(invoiceDate), overflow: TextOverflow.ellipsis),
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                           alignment: Alignment.centerLeft,
@@ -1504,7 +1552,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                           if (picked != null) setSheetState(() => checkoutDueDate = isoDate(picked));
                         },
                         icon: const Icon(Icons.event_available_rounded, size: 16),
-                        label: Text(checkoutDueDate != null ? 'Due: $checkoutDueDate' : 'Set due date', overflow: TextOverflow.ellipsis),
+                        label: Text(checkoutDueDate != null ? 'Due ${displayDate(checkoutDueDate)}' : 'Set due date', overflow: TextOverflow.ellipsis),
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                           alignment: Alignment.centerLeft,
@@ -1558,6 +1606,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
             context: context,
             barrierDismissible: false,
             builder: (ctx) => AlertDialog(
+        scrollable: true,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
               title: Row(
                 children: [
@@ -1685,12 +1734,26 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
           return;
         }
 
-        final isAvail = await Repository.instance.isInvoiceNumberAvailable(businessId, number);
-        if (!isAvail) {
-          final freshNumber = await Repository.instance.peekNextInvoiceNumber(businessId, biz.invoicePrefix);
-          number = freshNumber;
-          if (mounted) {
-            setState(() => invoiceNumber = freshNumber);
+        if (_numberTypedByUser) {
+          // A number typed by hand must be free here and on every other device.
+          final freeHere = await Repository.instance.isInvoiceNumberAvailable(businessId, number);
+          final freeEverywhere = freeHere ? await Repository.instance.isInvoiceNumberFreeEverywhere(businessId, number) : false;
+          if (freeHere == false || freeEverywhere == false) {
+            if (!mounted) return;
+            setState(() => saving = false);
+            showAppMessage(
+              context,
+              '$number is already used by another bill. Choose a different number.',
+              error: true,
+            );
+            return;
+          }
+        } else {
+          // The number on screen was a preview: take the real one now, from
+          // the server, so no other phone or the web can issue the same one.
+          number = _reservedNumber ??= await Repository.instance.nextInvoiceNumber(businessId, biz.invoicePrefix);
+          if (mounted && number != invoiceNumber) {
+            setState(() => invoiceNumber = number);
           }
         }
       }
@@ -1770,8 +1833,10 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
           reverseCharge: reverseCharge,
         );
 
+        final cloud = await SyncEngine.instance.confirmCloudSave(
+            businessId: businessId, entity: 'invoice', entityId: widget.existingInvoiceId!);
         if (mounted) {
-          showAppMessage(context, 'Invoice $number updated');
+          showCloudSaveMessage(context, cloud, 'Invoice $number', verb: 'updated');
           Navigator.of(context).pushReplacement(
             MaterialPageRoute(
               builder: (_) => InvoiceDetailScreen(invoiceId: widget.existingInvoiceId!, autoPreview: true),
@@ -1815,8 +1880,10 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove(_draftKey(businessId));
 
+        final cloud = await SyncEngine.instance.confirmCloudSave(
+            businessId: businessId, entity: 'invoice', entityId: invId);
         if (mounted) {
-          showAppMessage(context, '$number saved');
+          showCloudSaveMessage(context, cloud, number);
           Navigator.of(context).pushReplacement(
             MaterialPageRoute(
               builder: (_) => InvoiceDetailScreen(invoiceId: invId, autoPreview: true),
@@ -1927,6 +1994,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                 Expanded(
                   flex: 3,
                   child: DropdownButtonFormField<String>(
+                    isExpanded: true,
                     key: ValueKey('ship-to-state-$shipToState'),
                     initialValue: IndianStates.getName(shipToState),
                     decoration: inputDecoration('State'),
@@ -2019,6 +2087,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                   ),
                   const SizedBox(height: 4),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     key: ValueKey('pos-$effectivePos-$manualPosOverride'),
                     initialValue: IndianStates.getName(effectivePos),
                     decoration: inputDecoration(manualPosOverride ? 'Manual Place of Supply' : 'Auto POS (Sec 10 IGST Act)'),
@@ -2537,7 +2606,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                     child: TextField(
                       controller: customerPhoneController,
                       keyboardType: TextInputType.phone,
-                      decoration: inputDecoration('Phone / Mobile'),
+                      decoration: inputDecoration('Phone'),
                       onChanged: (_) => _saveDraft(),
                     ),
                   ),
@@ -2893,13 +2962,14 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
     final valueController = TextEditingController(text: invoiceDiscountValue > 0 ? _trimNum(invoiceDiscountValue) : '');
     String discountType = invoiceDiscountType;
     await showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       builder: (context) => StatefulBuilder(
         builder: (context, setSheetState) => Padding(
           padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
           child: SafeArea(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(20),
               child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                 const Text('Invoice discount', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
@@ -3199,6 +3269,7 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
               Expanded(
                 flex: 2,
                 child: DropdownButtonFormField<String>(
+                  isExpanded: true,
                   key: ValueKey('unit-$unit'),
                   initialValue: (unit != null && kStandardUnits.any((u) => u.code == unit)) ? unit : null,
                   decoration: inputDecoration('Unit'),
@@ -3248,6 +3319,7 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
               const SizedBox(width: 12),
               Expanded(
                 child: DropdownButtonFormField<int>(
+                  isExpanded: true,
                   key: ValueKey('edit-line-gst-$gstRate'),
                   initialValue: gstRate,
                   decoration: inputDecoration('GST %'),

@@ -133,6 +133,7 @@ class _PurchaseDetailScreenState extends State<PurchaseDetailScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text('Cancel Purchase ${p.number}?'),
         content: Column(

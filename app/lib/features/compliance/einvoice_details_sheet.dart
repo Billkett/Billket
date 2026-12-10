@@ -34,6 +34,8 @@ class EInvoiceDetailsSheet extends StatefulWidget {
     required VoidCallback onUpdated,
   }) {
     return showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -127,6 +129,7 @@ class _EInvoiceDetailsSheetState extends State<EInvoiceDetailsSheet> {
         String selectedReason = '3';
         final remarksCtrl = TextEditingController();
         return AlertDialog(
+        scrollable: true,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Row(
             children: [
@@ -148,6 +151,7 @@ class _EInvoiceDetailsSheetState extends State<EInvoiceDetailsSheet> {
                 const Text('Select Cancellation Reason:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 6),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: selectedReason,
                   decoration: InputDecoration(
                     contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),

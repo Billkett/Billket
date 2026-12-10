@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'core/connection_monitor.dart';
+import 'core/no_internet_screen.dart';
 
 import 'core/api_client.dart';
 import 'core/app_navigator.dart';
@@ -40,6 +42,7 @@ void main() async {
   await Repository.instance.session.load();
   await SubscriptionService.instance.init(businessId: Repository.instance.session.businessId);
   runApp(const BillApp());
+  ConnectionMonitor.instance.start();
   // Opened by tapping a reminder: show the alarm-style reminder page.
   unawaited(ReminderNotifications.instance.handleLaunch());
 }
@@ -53,6 +56,7 @@ class BillApp extends StatelessWidget {
         ChangeNotifierProvider.value(value: Repository.instance.session),
         ChangeNotifierProvider.value(value: SyncEngine.instance),
         ChangeNotifierProvider.value(value: SubscriptionService.instance),
+        ChangeNotifierProvider.value(value: ConnectionMonitor.instance),
       ],
       child: Consumer<Session>(
         builder: (context, session, _) => MaterialApp(
@@ -68,6 +72,9 @@ class BillApp extends StatelessWidget {
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
+          // Online-only: with no connection, the "No internet" screen covers
+          // every screen, dialog and sheet until the cloud answers again.
+          builder: (context, child) => NoInternetGate(child: child ?? const SizedBox.shrink()),
           home: const AppGate(),
         ),
       ),
@@ -128,6 +135,9 @@ class _AppGateState extends State<AppGate> {
     if (token == null || token.isEmpty || _isHydrating || _hydratedToken == token) {
       return;
     }
+    // The sign-in screen is restoring the business itself; doing it here at
+    // the same time made a second, empty copy.
+    if (session.signingIn) return;
     // If local database already has an active business, local data is sovereign;
     // do not block startup or wait for remote network calls.
     if (session.businessId != null) {
@@ -275,7 +285,9 @@ class _AppGateState extends State<AppGate> {
     }
 
     if (session.locked) return const PinLockScreen();
-    if (session.businessId == null) return const AuthFlow();
+    // Online-only: the store opens only for a signed-in account (a phone that
+    // was used without signing in signs in once, then its data is uploaded).
+    if (session.businessId == null || token == null || token.isEmpty) return const AuthFlow();
     return const AppShell();
   }
 }

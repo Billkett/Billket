@@ -66,10 +66,12 @@ String formatPaiseClean(int paise) {
   return '${negative ? '-' : ''}$body';
 }
 
-/// Formats paise for PDF output with ASCII-safe "Rs." prefix (e.g. "Rs. 7,900" or "-Rs. 500").
+/// Formats paise for PDF output with ASCII-safe "Rs." prefix (e.g. "Rs. 7,900.00" or "-Rs. 500.00").
+/// Always two decimals, so amounts line up on printed bills.
 /// Never emits the Unicode ₹ glyph which causes missing character tofu boxes (☒) in PDF viewers.
 String formatPaisePdf(int paise, {bool prefixRs = false}) {
-  final clean = formatPaiseClean(paise);
+  final abs = paise.abs();
+  final clean = '${paise < 0 ? '-' : ''}${_groupThousands((abs ~/ 100).toString())}.${(abs % 100).toString().padLeft(2, '0')}';
   if (prefixRs) {
     if (clean.startsWith('-')) {
       return '-Rs. ${clean.substring(1)}';

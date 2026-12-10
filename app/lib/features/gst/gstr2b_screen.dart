@@ -11,6 +11,7 @@ import '../../data/repositories.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import '../../core/error_reporter.dart';
+import '../../core/dates.dart';
 
 class Gstr2bScreen extends StatefulWidget {
   const Gstr2bScreen({
@@ -287,7 +288,7 @@ class _Gstr2bScreenState extends State<Gstr2bScreen> {
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
-                                        'Inv: ${item.invoiceNumber} • ${item.invoiceDate}',
+                                        'Inv: ${item.invoiceNumber} • ${displayDate(item.invoiceDate)}',
                                         style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary),
                                       ),
                                     ],

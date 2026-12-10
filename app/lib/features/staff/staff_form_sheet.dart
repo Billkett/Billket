@@ -30,6 +30,7 @@ class StaffFormSheet extends StatefulWidget {
     required VoidCallback onSaved,
   }) {
     return showModalBottomSheet<void>(
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,

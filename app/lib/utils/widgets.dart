@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 
 import '../core/dates.dart';
@@ -544,7 +546,7 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
       duration: const Duration(milliseconds: 320),
     );
     _offsetAnimation = Tween<Offset>(
-      begin: const Offset(0, -0.6),
+      begin: const Offset(0, 0.6),
       end: Offset.zero,
     ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
     _fadeAnimation =
@@ -569,7 +571,11 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
 
   @override
   Widget build(BuildContext context) {
-    final topPadding = MediaQuery.of(context).padding.top;
+    // Messages show near the bottom, above the bottom bar / Save button and
+    // above the keyboard, so they never cover the back button or the title.
+    final media = MediaQuery.of(context);
+    final bottomOffset =
+        (media.viewInsets.bottom > 0 ? media.viewInsets.bottom : media.padding.bottom) + 84;
     final Color bgColor;
     final Color borderColor;
     final Color iconColor;
@@ -603,7 +609,7 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
     }
 
     return Positioned(
-        top: topPadding + 8,
+        bottom: bottomOffset,
         left: 12,
         right: 12,
         child: SlideTransition(
@@ -615,7 +621,7 @@ class _TopNotificationBannerState extends State<TopNotificationBanner>
                   opacity: _fadeAnimation,
                   child: Dismissible(
                     key: _dismissKey,
-                    direction: DismissDirection.up,
+                    direction: DismissDirection.down,
                     onDismissed: (_) => widget.onDismiss(),
                     child: Material(
                       color: Colors.transparent,
@@ -800,4 +806,56 @@ String initialsOf(String name) {
       .take(2)
       .map((n) => n.isNotEmpty ? n[0].toUpperCase() : '')
       .join();
+}
+
+/// Space to leave under the last row of a list on screens that show the two
+/// floating buttons (Sale + "+"), so the last row can scroll clear of them.
+const double kFabListClearance = 168;
+
+/// Whether the floating buttons should show. They hide while the person
+/// scrolls down a list (so they never sit on what is being read) and come
+/// back on scroll up, or when the list reaches its end.
+class FabVisibility extends ValueNotifier<bool> {
+  FabVisibility() : super(true);
+
+  bool handle(ScrollNotification n) {
+    if (n.metrics.axis != Axis.vertical) return false;
+    if (n is UserScrollNotification) {
+      if (n.direction == ScrollDirection.reverse) {
+        value = n.metrics.extentAfter <= 0;
+      } else if (n.direction == ScrollDirection.forward) {
+        value = true;
+      }
+    } else if (n is ScrollEndNotification && n.metrics.extentAfter <= 0) {
+      value = true;
+    }
+    return false;
+  }
+}
+
+/// Slides [child] (the floating buttons) out of view when [visible] is false.
+class HideableFab extends StatelessWidget {
+  const HideableFab({super.key, required this.visible, required this.child});
+
+  final ValueListenable<bool> visible;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: visible,
+        child: child,
+        builder: (_, shown, c) => IgnorePointer(
+          ignoring: !shown,
+          child: AnimatedSlide(
+            offset: shown ? Offset.zero : const Offset(0, 1.4),
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            child: AnimatedOpacity(
+              opacity: shown ? 1 : 0,
+              duration: const Duration(milliseconds: 180),
+              child: c,
+            ),
+          ),
+        ),
+      );
 }

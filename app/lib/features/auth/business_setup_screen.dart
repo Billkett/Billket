@@ -203,6 +203,7 @@ class _BusinessSetupScreenState extends State<BusinessSetupScreen> {
       await session.switchBusiness(businessId);
 
       if (session.isCloudLinked) {
+        await SyncEngine.instance.ensureInvoiceSeries();
         SyncEngine.instance.startAutoSync();
         SyncEngine.instance.syncNow(force: true);
       }
@@ -368,6 +369,7 @@ class _BusinessSetupScreenState extends State<BusinessSetupScreen> {
               ),
               const SizedBox(height: 14),
               DropdownButtonFormField<String>(
+                isExpanded: true,
                 initialValue: industry,
                 decoration: const InputDecoration(labelText: 'Industry / Constitution'),
                 items: businessIndustries

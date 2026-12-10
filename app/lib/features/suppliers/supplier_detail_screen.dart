@@ -50,6 +50,7 @@ class _SupplierDetailScreenState extends State<SupplierDetailScreen> {
     final s = supplier;
     if (s == null) return;
     showModalBottomSheet<void>(
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
       builder: (context) => SupplierFormSheet(

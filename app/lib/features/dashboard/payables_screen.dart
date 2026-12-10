@@ -266,7 +266,7 @@ class _PayablesHero extends StatelessWidget {
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
-                  '$partyCount ${l10n.text('suppliers')}',
+                  '$partyCount ${partyCount == 1 && !l10n.isHindi && !l10n.isBengali ? 'supplier' : l10n.text('suppliers')}',
                   style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),

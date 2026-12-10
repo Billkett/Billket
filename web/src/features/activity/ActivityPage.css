@@ -1,0 +1,28 @@
+.act-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: var(--danger); color: #fff; font-size: 11px; font-weight: 800; }
+.act-card { overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; }
+.act-search { display: flex; align-items: center; gap: 10px; margin: 16px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-3); color: var(--muted); }
+.act-search input { flex: 1; min-height: 42px; border: 0; background: transparent; color: var(--ink); font-size: 15px; outline: 0; }
+.act-list { margin: 0; padding: 0 20px 8px; list-style: none; }
+.act-list li { position: relative; display: flex; align-items: center; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.act-list li:last-child { border-bottom: 0; }
+.act-list li > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.act-list b { color: var(--ink); font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-list small { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+.act-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 4px var(--brand-soft); }
+.act-dot.op-create { background: var(--success); box-shadow: 0 0 0 4px var(--success-soft); }
+.act-dot.op-delete { background: var(--danger); box-shadow: 0 0 0 4px var(--danger-soft); }
+.act-amount { flex: none; color: var(--ink); font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.act-foot { margin: 0; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 12px; }
+.act-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; padding: 44px 20px; color: var(--muted); text-align: center; font-size: 14px; }
+.act-empty b { color: var(--ink); font-size: 16px; }
+.bin-list { margin: 0; padding: 4px 20px; list-style: none; }
+.bin-list li { display: flex; align-items: center; gap: 14px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.bin-list li:last-child { border-bottom: 0; }
+.bin-list li > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bin-list b { color: var(--ink); font-size: 15px; font-weight: 700; }
+.bin-list small { color: var(--muted); font-size: 12px; }
+.bin-kind { flex: none; min-width: 74px; padding: 4px 9px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); font-size: 12px; font-weight: 700; text-align: center; }
+.bin-left { display: inline-flex; align-items: center; gap: 5px; color: var(--warning); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.bin-done { display: inline-flex; align-items: center; gap: 5px; color: var(--success); font-size: 13px; font-weight: 600; }
+.bin-error { color: var(--danger); font-size: 12px; font-style: normal; }
+.bin-list li.is-restored { opacity: 0.7; }

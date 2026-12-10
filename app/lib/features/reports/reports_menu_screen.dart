@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/session.dart';
 import '../../core/subscription_service.dart';
 import '../../theme/stitch_theme.dart';
+import '../../utils/widgets.dart' show kFabListClearance;
 import '../banking/cash_bank_hub_screen.dart';
 import '../dashboard/payables_screen.dart';
 import '../dashboard/receivables_screen.dart';
@@ -33,7 +34,10 @@ class ReportsMenuScreen extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
-      appBar: AppBar(
+      // As a tab, the app's own top bar already says "Reports".
+      appBar: isTab
+          ? null
+          : AppBar(
         title: const Text('Reports', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19)),
         automaticallyImplyLeading: !isTab,
         actions: [
@@ -57,7 +61,8 @@ class ReportsMenuScreen extends StatelessWidget {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
+        // As a tab, keep the last rows clear of the Sale and + buttons.
+        padding: EdgeInsets.fromLTRB(16, 12, 16, isTab ? kFabListClearance : 40),
         children: [
           // Business Analytics & Insights Hero Banner (Owner/Admin/Accountant only)
           if (session.canViewPL) ...[

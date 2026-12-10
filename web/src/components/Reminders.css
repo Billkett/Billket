@@ -1,0 +1,40 @@
+.rem { position: relative; }
+.rem-bell { position: relative; }
+.rem-bell.is-urgent { color: var(--danger, #dc2626); }
+.rem-badge { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--danger, #dc2626); color: #fff; font-size: 10.5px; font-weight: 700; box-shadow: 0 0 0 2px var(--surface, #fff); }
+.rem-panel { position: absolute; top: calc(100% + 10px); right: 0; z-index: 60; width: min(380px, calc(100vw - 24px)); overflow: hidden; border: 1px solid var(--line); border-radius: 18px; background: var(--surface, #fff); box-shadow: 0 24px 60px -18px rgba(15, 23, 42, 0.35), 0 2px 8px rgba(15, 23, 42, 0.06); animation: rem-in 160ms ease-out; }
+@keyframes rem-in { from { opacity: 0; transform: translateY(-6px) scale(0.98); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .rem-panel { animation: none; } }
+.rem-panel > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 14px 12px 18px; border-bottom: 1px solid var(--line); }
+.rem-panel > header b { display: block; color: var(--ink); font-size: 15px; }
+.rem-panel > header small { color: var(--muted); font-size: 12.5px; }
+.rem-body { max-height: min(460px, 70vh, calc(100dvh - 150px)); overflow: auto; overscroll-behavior: contain; padding: 8px; }
+.rem-body section + section { margin-top: 6px; }
+.rem-body h4 { display: flex; align-items: center; gap: 6px; margin: 6px 10px 6px; color: var(--muted); font-size: 11.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.rem-body h4 span { margin-left: auto; color: var(--muted); font-weight: 600; letter-spacing: 0; }
+.rem-body ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.rem-body li { display: flex; align-items: center; gap: 6px; border-radius: 12px; }
+.rem-body li:hover { background: var(--surface-2); }
+.rem-main { display: grid; flex: 1; min-width: 0; gap: 2px; padding: 9px 10px; border: 0; background: none; text-align: left; cursor: pointer; }
+.rem-main b { overflow: hidden; color: var(--ink); font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.rem-main small { color: var(--muted); font-size: 12.5px; }
+.rem-body li.is-past .rem-main small { color: var(--danger, #dc2626); font-weight: 600; }
+.rem-body li.is-today .rem-main small { color: var(--warning-ink, #b45309); font-weight: 600; }
+.rem-wa { display: grid; flex: none; place-items: center; width: 34px; height: 34px; margin-right: 6px; border: 0; border-radius: 10px; background: #e7f8ee; color: #128c4a; cursor: pointer; }
+.rem-wa:hover { background: #d2f2df; }
+.rem-more { margin: 4px 10px; color: var(--muted); font-size: 12.5px; }
+.rem-loading { display: grid; gap: 8px; padding: 6px; }
+.rem-empty { display: grid; justify-items: center; gap: 4px; padding: 26px 18px; color: var(--muted); text-align: center; font-size: 13px; }
+.rem-empty svg { color: var(--brand); margin-bottom: 4px; }
+.rem-empty b { color: var(--ink); font-size: 14px; }
+
+.rem-note { margin: 0 4px 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+
+/* Phones: the bell is not at the screen's right edge (search sits beside it), so a panel
+   anchored to the bell would stick out on the left. Pin it to the screen instead, just
+   below the top bar, with an even margin on both sides. */
+@media (max-width: 640px) {
+  .rem-panel { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 66px); left: 12px; right: 12px; width: auto; max-width: none; }
+  .rem-body { max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 66px - 70px - 12px); }
+  .rem-wa { width: 40px; height: 40px; }
+}

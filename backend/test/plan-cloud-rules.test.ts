@@ -31,26 +31,25 @@ async function owner(label: string, ip: string) {
 }
 
 test('Plan rules for cloud sync and backup (release 1.0.21)', async (t) => {
-  await t.test('Free: no sync and no cloud backup; nothing is stored', async () => {
+  await t.test('Free: data is kept in the cloud (online-only); no backup file', async () => {
     const o = await owner('free-plan', '10.51.0.1');
     const p = await o.push('F1');
-    assert.equal(p.statusCode, 402, p.body);
-    assert.equal(p.json().code, 'PLAN_REQUIRED');
-    assert.equal(await prisma.syncQueueItem.count({ where: { businessId: o.id } }), 0);
+    assert.equal(p.statusCode, 202, p.body);
+    assert.equal(await prisma.syncQueueItem.count({ where: { businessId: o.id } }), 1);
     assert.equal((await o.backup()).statusCode, 402);
-    // Reading back is always allowed (there is simply nothing to read).
-    assert.equal((await o.pull()).statusCode, 200);
-    assert.equal((await o.list()).json().backups.length, 0);
+    const pulled = await o.pull();
+    assert.equal(pulled.statusCode, 200);
+    assert.ok(pulled.json().changes.some((c: any) => c.entityId === 'c-F1'), 'the record comes back from the cloud');
   });
 
-  await t.test('Starter: cloud backup and restore work, sync does not', async () => {
+  await t.test('Starter: cloud data and cloud backup both work', async () => {
     const o = await owner('starter-plan', '10.51.0.2');
     await givePlan(o.id, 'starter');
     assert.equal((await o.backup()).statusCode, 201);
     const l = await o.list();
     assert.equal(l.statusCode, 200);
     assert.equal(l.json().backups.length, 1);
-    assert.equal((await o.push('S1')).statusCode, 402);
+    assert.equal((await o.push('S1')).statusCode, 202);
   });
 
   await t.test('Silver: sync and backup both work', async () => {
@@ -61,13 +60,13 @@ test('Plan rules for cloud sync and backup (release 1.0.21)', async (t) => {
     assert.equal((await o.backup()).statusCode, 201);
   });
 
-  await t.test('an expired Silver plan counts as Free, and its cloud data is kept', async () => {
+  await t.test('an expired Silver plan counts as Free: its data is kept and it keeps working', async () => {
     const o = await owner('expired-plan', '10.51.0.4');
     await givePlan(o.id, 'silver');
     assert.equal((await o.push('E1')).statusCode, 202);
     await prisma.business.update({ where: { id: o.id }, data: { subscriptionExpiresAt: new Date(Date.now() - 86400000) } });
-    assert.equal((await o.push('E2')).statusCode, 402);
-    assert.equal(await prisma.syncQueueItem.count({ where: { businessId: o.id } }), 1, 'earlier data is never deleted');
+    assert.equal((await o.push('E2')).statusCode, 202);
+    assert.equal(await prisma.syncQueueItem.count({ where: { businessId: o.id } }), 2, 'earlier data is never deleted');
   });
 
   await t.test('a customer who comes back after 8 months with an ended plan gets the same data and backups', async () => {

@@ -1,0 +1,77 @@
+{
+  "$comment": "Public plan facts for Billket Docs. Every row with a `source` is checked against the server's SUBSCRIPTION_PLANS by backend/test/docs-plans.test.ts, so the docs cannot drift from what Billket actually allows. Values: number = limit, -1 = Unlimited, true/false = included, strings for levels.",
+  "tiers": [
+    { "tier": "free", "name": "Free", "price": 0 },
+    { "tier": "starter", "name": "Starter", "price": 799 },
+    { "tier": "silver", "name": "Silver", "price": 1699 },
+    { "tier": "gold", "name": "Gold", "price": 2999 },
+    { "tier": "business_pro", "name": "Business Pro", "price": 4999 }
+  ],
+  "groups": [
+    {
+      "title": "Limits",
+      "rows": [
+        { "label": "Sales bills a year", "source": "limits.salesInvoicesPerYear", "values": [10, -1, -1, -1, -1] },
+        { "label": "Purchase bills a year", "source": "limits.purchasesPerYear", "values": [10, -1, -1, -1, -1] },
+        { "label": "Customers", "source": "limits.customers", "values": [50, 500, 2500, 10000, -1] },
+        { "label": "Suppliers", "source": "limits.suppliers", "values": [50, 500, 2500, 10000, -1] },
+        { "label": "Items", "source": "limits.items", "values": [100, 1000, 5000, 25000, -1] },
+        { "label": "Businesses in one account", "source": "limits.companies", "values": [1, 1, 2, 5, 10] },
+        { "label": "Users (owner and staff)", "source": "limits.staffUsers", "values": [1, 1, 2, 5, -1] },
+        { "label": "WhatsApp bills a month", "source": "limits.whatsAppInvoicesPerMonth", "values": [20, 500, -1, -1, -1] },
+        { "label": "E-way bills a month", "source": "limits.eWayBillsPerMonth", "values": [0, 0, 10, -1, -1] }
+      ]
+    },
+    {
+      "title": "Where you can use Billket",
+      "rows": [
+        { "label": "Android app", "source": "features.android", "values": [true, true, true, true, true] },
+        { "label": "Web app in a browser", "source": "features.windowsDesktop", "values": [false, false, true, true, true] },
+        { "label": "Several phones on one business", "source": "features.multiDeviceSync", "values": [false, false, true, true, true] }
+      ]
+    },
+    {
+      "title": "Billing",
+      "rows": [
+        { "label": "GST and non-GST bills", "source": "features.gstBilling", "values": [true, true, true, true, true] },
+        { "label": "Discounts", "source": "features.discount", "values": [true, true, true, true, true] },
+        { "label": "Retail, wholesale and minimum prices", "source": "features.multiplePricing", "values": [false, true, true, true, true] },
+        { "label": "Quotations (estimates)", "source": "features.estimateQuotation", "values": [false, true, true, true, true] },
+        { "label": "Sales returns and purchase returns", "source": "features.salesReturn", "values": [false, true, true, true, true] },
+        { "label": "Sales orders, purchase orders and delivery challans", "source": "features.salesOrder", "values": [false, false, true, true, true] },
+        { "label": "Bill design settings", "source": "features.invoiceSetting", "values": [false, false, true, true, true] },
+        { "label": "WhatsApp payment reminders", "source": "features.whatsAppPaymentReminder", "values": [false, false, true, true, true] }
+      ]
+    },
+    {
+      "title": "Stock",
+      "rows": [
+        { "label": "Stock tracking", "source": "features.stockManagement", "values": ["Basic", "Basic", "Advanced", "Advanced", "Advanced"] },
+        { "label": "Barcode scanning", "source": "features.barcode", "values": [false, false, true, true, true] },
+        { "label": "Low-stock alerts", "source": "features.lowStockAlert", "values": [false, false, true, true, true] },
+        { "label": "Near-expiry alerts", "source": "features.nearExpiryAlert", "values": [false, false, false, true, true] }
+      ]
+    },
+    {
+      "title": "GST and accounts",
+      "rows": [
+        { "label": "GST reports (GSTR-1, GSTR-3B, HSN)", "source": "features.gstReports", "values": [true, true, true, true, true] },
+        { "label": "E-invoice (IRN)", "source": "features.eInvoice", "values": [false, false, true, true, true] },
+        { "label": "E-way bills", "source": "features.eWayBill", "values": [false, false, true, true, true] },
+        { "label": "Profit and loss", "source": "features.profitLoss", "values": ["—", "Basic", "Basic", "Full", "Full"] },
+        { "label": "Balance sheet and party-wise profit", "source": "features.balanceSheet", "values": [false, false, false, true, true] },
+        { "label": "Cash, bank and cheque management", "source": "features.bankManagement", "values": [false, false, true, true, true] },
+        { "label": "Excel export", "source": "features.excelExport", "values": [false, true, true, true, true] },
+        { "label": "Tally export", "source": "features.tallyExport", "values": [false, false, true, true, true] }
+      ]
+    },
+    {
+      "title": "Team and data",
+      "rows": [
+        { "label": "Staff roles and permissions", "source": "features.userPermissions", "values": ["—", "—", "Basic", "Advanced", "Advanced"] },
+        { "label": "Cloud backup files", "source": "features.dataBackup", "values": [false, true, true, true, true] },
+        { "label": "Priority support", "source": "features.prioritySupport", "values": [false, false, false, true, true] }
+      ]
+    }
+  ]
+}

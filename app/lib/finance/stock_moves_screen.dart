@@ -49,6 +49,8 @@ class _StockMovesScreenState extends State<StockMovesScreen> {
     final p = product;
     if (p == null) return;
     final result = await showModalBottomSheet<Map<String, dynamic>>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -764,6 +766,7 @@ class _StockAdjustmentSheetState extends State<_StockAdjustmentSheet> {
               ),
               const SizedBox(height: 14),
               DropdownButtonFormField<String>(
+                isExpanded: true,
                 initialValue: _selectedReason,
                 decoration: const InputDecoration(labelText: 'Adjustment Reason'),
                 items: reasons

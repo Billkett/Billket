@@ -1,0 +1,22 @@
+.tx-backdrop { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 16px; background: rgba(11, 16, 32, 0.45); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); animation: fade-in var(--dur) var(--ease); }
+.tx-card { width: min(380px, 100%); padding: 28px 28px 22px; border-radius: 26px; text-align: center; color: #fff; background: var(--gradient-brand); box-shadow: 0 40px 80px -30px rgba(26, 35, 126, 0.7); animation: pop-in var(--dur) var(--ease-out); }
+.tx-scene { position: relative; height: 200px; margin: 0 auto 18px; width: 140px; }
+.tx-cloud { position: absolute; top: 0; left: 50%; transform: translateX(-50%); display: grid; place-items: center; width: 84px; height: 84px; border-radius: 50%; background: rgba(255, 255, 255, 0.14); animation: tx-glow 1.6s ease-in-out infinite alternate; }
+.tx-device { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); display: grid; place-items: center; width: 64px; height: 50px; border-radius: 12px; border: 2px solid rgba(255, 255, 255, 0.6); background: rgba(255, 255, 255, 0.1); }
+.tx-lane { position: absolute; top: 88px; bottom: 54px; left: 50%; width: 2px; transform: translateX(-50%); background-image: radial-gradient(circle, rgba(255, 255, 255, 0.4) 1.4px, transparent 1.6px); background-size: 2px 12px; }
+.tx-lane i { position: absolute; left: -12px; width: 26px; height: 32px; border-radius: 6px; background: #fff; box-shadow: 0 6px 14px rgba(0, 0, 0, 0.22); animation: tx-up 1.5s cubic-bezier(.45,.05,.55,.95) infinite; opacity: 0; }
+.tx-lane i::before, .tx-lane i::after { content: ''; position: absolute; left: 5px; height: 3px; border-radius: 3px; background: rgba(63, 81, 181, 0.55); }
+.tx-lane i::before { top: 7px; width: 14px; box-shadow: 0 6px 0 rgba(63, 81, 181, 0.55); }
+.tx-lane i::after { bottom: 5px; right: 5px; left: auto; width: 7px; background: #34d399; }
+.tx-lane i:nth-child(2) { animation-delay: 0.5s; }
+.tx-lane i:nth-child(3) { animation-delay: 1s; }
+.tx-scene.is-down .tx-lane i { animation-name: tx-down; }
+@keyframes tx-up { 0% { bottom: -10px; opacity: 0; transform: rotate(-6deg); } 20% { opacity: 1; } 80% { opacity: 1; } 100% { bottom: 100%; opacity: 0; transform: rotate(6deg) scale(0.8); } }
+@keyframes tx-down { 0% { top: -10px; opacity: 0; transform: rotate(6deg) scale(0.8); } 20% { opacity: 1; } 80% { opacity: 1; } 100% { top: 100%; opacity: 0; transform: rotate(-6deg); } }
+@keyframes tx-glow { from { box-shadow: 0 0 20px rgba(255, 255, 255, 0.12); } to { box-shadow: 0 0 44px rgba(255, 255, 255, 0.32); } }
+.tx-card h3 { color: #fff; margin: 0 0 6px; font-size: 20px; letter-spacing: -0.01em; }
+.tx-card p { margin: 0 0 16px; color: rgba(255, 255, 255, 0.8); font-size: 14px; font-variant-numeric: tabular-nums; }
+.tx-bar { height: 6px; border-radius: 9px; background: rgba(255, 255, 255, 0.18); overflow: hidden; }
+.tx-bar span { display: block; height: 100%; border-radius: 9px; background: #fff; transition: width 300ms var(--ease-out); }
+.tx-card small { display: block; margin-top: 14px; color: rgba(255, 255, 255, 0.6); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .tx-lane i { animation: none; opacity: 1; bottom: 40%; } .tx-lane i:nth-child(n+2) { display: none; } .tx-cloud { animation: none; } }

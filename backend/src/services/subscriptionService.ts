@@ -210,7 +210,7 @@ export const SUBSCRIPTION_PLANS: Record<string, PlanFeatureMatrix> = {
       'Sales & Purchase Returns + Estimates/Quotations',
       '500 Customers & 500 Suppliers, 1,000 Items',
       'Multiple Price Lists & Payment Reminders',
-      '500 WhatsApp Invoices/month & Daily Backup',
+      '500 WhatsApp Invoices/month & Cloud Backups',
     ],
   },
 
@@ -352,7 +352,6 @@ export const SUBSCRIPTION_PLANS: Record<string, PlanFeatureMatrix> = {
       invoiceSetting: true,
     },
     highlights: [
-      'Windows & Desktop Support',
       '10,000 Customers & 25,000 Items Catalog',
       'Unlimited E-Way Bills & Unlimited Restores',
       'Full Accounting Module, Balance Sheet & Party P&L',
@@ -414,7 +413,7 @@ export const SUBSCRIPTION_PLANS: Record<string, PlanFeatureMatrix> = {
       whatsAppPaymentReminder: true,
       multiDeviceSync: true,
       userPermissions: 'advanced',
-      customerLoyalty: true,
+      customerLoyalty: false, // not built yet: not sold as a benefit (2026-12-10)
       advancedReports: true,
       excelExport: true,
       dataBackup: 'automatic',
@@ -426,7 +425,6 @@ export const SUBSCRIPTION_PLANS: Record<string, PlanFeatureMatrix> = {
     },
     highlights: [
       'Everything in Gold + Unlimited Everything',
-      'Customer Loyalty Program & Rewards System',
       'Up to 10 Business Companies',
       'Unlimited Multi-User Staff Access',
       'Dedicated Enterprise Relationship Manager',
@@ -1337,6 +1335,8 @@ export async function getBusinessSubscriptionStatus(
     daysRemaining,
     expiresAt: business.subscriptionExpiresAt ? business.subscriptionExpiresAt.toISOString() : null,
     plan: effectivePlan,
+    // Start of the period the yearly sales and purchase allowances count in.
+    quotaWindowStart: subscriptionWindowStart.toISOString(),
     usage: {
       invoices: {
         used: invoicesCount,

@@ -391,6 +391,7 @@ class _InvoiceSettingsScreenState extends State<InvoiceSettingsScreen> {
     final isNew = account == null;
 
     await showModalBottomSheet<void>(
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -483,6 +484,7 @@ class _InvoiceSettingsScreenState extends State<InvoiceSettingsScreen> {
                           Expanded(
                             flex: 2,
                             child: DropdownButtonFormField<String>(
+                              isExpanded: true,
                               initialValue: acctType,
                               decoration: inputDecoration('Type'),
                               items: const [
@@ -1263,6 +1265,7 @@ class _InvoiceSettingsScreenState extends State<InvoiceSettingsScreen> {
           children: [
             if (_bankAccounts.isNotEmpty) ...[
               DropdownButtonFormField<int?>(
+                isExpanded: true,
                 initialValue: _selectedBankAccountId,
                 decoration: inputDecoration('Primary Bank for Invoice Printing'),
                 items: [

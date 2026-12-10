@@ -14,6 +14,7 @@ import '../core/models.dart';
 import '../core/money.dart';
 import '../core/session.dart';
 import '../core/subscription_service.dart';
+import '../core/sync_service.dart';
 import '../sync/sync_engine.dart';
 import 'app_database.dart';
 import '../core/error_reporter.dart';
@@ -396,7 +397,6 @@ class Repository {
     final db = await _database;
     await AppDatabase.ensureSyncSchema(db);
     await _writeSyncRecord(db, businessId, entity: entity, entityId: entityId, op: op, payload: payload, uid: uid);
-    SyncEngine.instance.triggerSync();
   }
 
   /// Writes one change to the outbox (sync_queue). Pass the open transaction
@@ -423,6 +423,9 @@ class Repository {
         if (had == null || had.isEmpty) assignedUid = '';
       }
       await _writeSyncRecordInner(db, businessId, entity: entity, entityId: entityId, op: op, payload: payload, uid: uid);
+      // Online-only: send it to the cloud right away (fires after the save's
+      // transaction has finished).
+      SyncEngine.instance.triggerSync();
     } catch (e) {
       debugPrint('[Sync] outbox write failed for $entity#$entityId: $e');
       if (assignedUid != null && table0 != null) {
@@ -633,6 +636,43 @@ class Repository {
     });
   }
 
+  /// Repairs a phone where signing in created an empty second copy of a
+  /// business and linked that copy to the cloud, leaving the real one (with
+  /// the bills) unlinked. If the local business holding [cloudId]'s link has
+  /// no records at all, the link moves to [localBusinessId] and the empty copy
+  /// is removed. Nothing is moved or removed if the holder has any data.
+  Future<bool> takeCloudLinkFromEmptyCopy(int localBusinessId, String cloudId) async {
+    final db = await _database;
+    await AppDatabase.ensureSyncSchema(db);
+    return db.transaction((txn) async {
+      final holder = await txn.query('sync_meta',
+          columns: ['key'], where: "key LIKE 'cloud_business.%' AND value = ?", whereArgs: [cloudId], limit: 1);
+      if (holder.isEmpty) return false;
+      final otherId = int.tryParse((holder.first['key'] as String).substring('cloud_business.'.length));
+      if (otherId == null || otherId == localBusinessId) return otherId == localBusinessId;
+      const tables = [
+        'invoices', 'products', 'customers', 'suppliers', 'payments', 'expenses', 'purchases',
+        'quotations', 'delivery_challans', 'staff_members', 'bank_accounts',
+      ];
+      for (final t in tables) {
+        try {
+          final n = Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM $t WHERE business_id = ?', [otherId])) ?? 0;
+          if (n > 0) return false;
+        } catch (_) {
+          // Table missing on an old install: nothing in it.
+        }
+      }
+      final pending = Sqflite.firstIntValue(await txn.rawQuery(
+              "SELECT COUNT(*) FROM sync_queue WHERE business_id = ? AND status != 'synced'", [otherId])) ?? 0;
+      if (pending > 0) return false;
+      await txn.delete('sync_meta', where: 'key = ?', whereArgs: ['cloud_business.$otherId']);
+      await txn.delete('businesses', where: 'id = ?', whereArgs: [otherId]);
+      await txn.insert('sync_meta', {'key': 'cloud_business.$localBusinessId', 'value': cloudId},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      return true;
+    });
+  }
+
   /// Local businesses already linked to a cloud business (cloud id -> local id).
   Future<Map<String, int>> linkedCloudBusinesses() async {
     final db = await _database;
@@ -707,7 +747,47 @@ class Repository {
     return highest;
   }
 
+  SyncService get _numberService => SyncService(SyncEngine.instance.apiClient);
+
+  /// Next bill number. The server hands it out (one series for every phone
+  /// and the web, so two devices can never issue the same number). Only when
+  /// the server cannot be reached does the phone number the bill itself, in
+  /// its own series (INV-B-0001 ...), which also cannot clash.
   Future<String> nextInvoiceNumber(int businessId, String prefix) async {
+    final cloudId = await cloudBusinessIdFor(businessId);
+    if (cloudId != null && cloudId.isNotEmpty) {
+      final db = await _database;
+      for (var attempt = 0; attempt < 5; attempt++) {
+        final fromServer = await _numberService.nextInvoiceNumber(cloudId, prefix);
+        if (fromServer == null) break;
+        // A bill on this phone that is not uploaded yet may already use it.
+        final local = await db.query('invoices',
+            columns: ['id'],
+            where: 'business_id = ? AND LOWER(TRIM(number)) = ?',
+            whereArgs: [businessId, fromServer.trim().toLowerCase()],
+            limit: 1);
+        if (local.isNotEmpty) continue;
+        final seq = InvoiceNumbering.extractSequence(fromServer);
+        if (seq != null) {
+          await db.rawUpdate(
+              'UPDATE businesses SET invoice_sequence = MAX(COALESCE(invoice_sequence, 0), ?) WHERE id = ?',
+              [seq, businessId]);
+        }
+        return fromServer;
+      }
+    }
+    return _nextLocalInvoiceNumber(businessId, prefix);
+  }
+
+  /// Whether a number typed by hand is free on the server (every device).
+  /// Null when the server cannot be reached.
+  Future<bool?> isInvoiceNumberFreeEverywhere(int businessId, String number) async {
+    final cloudId = await cloudBusinessIdFor(businessId);
+    if (cloudId == null || cloudId.isEmpty) return null;
+    return _numberService.invoiceNumberAvailable(cloudId, number.trim());
+  }
+
+  Future<String> _nextLocalInvoiceNumber(int businessId, String prefix) async {
     final db = await _database;
     final code = await invoiceSeriesCode(businessId);
     final effective = seriesPrefix(prefix, code);
@@ -733,7 +813,14 @@ class Repository {
     });
   }
 
+  /// Preview of the next number for the bill screen (nothing is reserved;
+  /// the real number is taken from the server when the bill is saved).
   Future<String> peekNextInvoiceNumber(int businessId, String prefix) async {
+    final cloudId = await cloudBusinessIdFor(businessId);
+    if (cloudId != null && cloudId.isNotEmpty) {
+      final fromServer = await _numberService.peekInvoiceNumber(cloudId, prefix);
+      if (fromServer != null && await isInvoiceNumberAvailable(businessId, fromServer)) return fromServer;
+    }
     final db = await _database;
     final code = await invoiceSeriesCode(businessId);
     final effective = seriesPrefix(prefix, code);
@@ -5694,6 +5781,66 @@ class Repository {
     return rows.map(AuditEntry.fromMap).toList();
   }
 
+  /// Waiting and stuck changes of [businessId] (all businesses when null). A
+  /// change is stuck when the server refused it [stuckAfterAttempts] times.
+  /// Upload state of the newest queued change for one record: null when nothing
+  /// for it is waiting (it reached the cloud), else its status and last error.
+  Future<({String status, String? error})?> pendingSyncFor(int businessId, String entity, int entityId) async {
+    final db = await _database;
+    final rows = await db.query(
+      'sync_queue',
+      columns: ['status', 'last_error'],
+      where: "business_id = ? AND entity = ? AND entity_id = ? AND status != 'synced'",
+      whereArgs: [businessId, entity, entityId],
+      orderBy: 'id DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return (status: rows.first['status']?.toString() ?? 'pending', error: rows.first['last_error']?.toString());
+  }
+
+  Future<SyncQueueHealth> syncQueueHealth({int? businessId, int stuckAfterAttempts = 3}) async {
+    final db = await _database;
+    final where = businessId == null ? '' : ' AND business_id = ?';
+    final args = [if (businessId != null) businessId];
+    final waiting = await db.rawQuery(
+      "SELECT COUNT(*) AS c, MIN(created_at) AS t FROM sync_queue "
+      "WHERE status != 'synced' AND NOT (status = 'failed' AND attempts >= ?)$where",
+      [stuckAfterAttempts, ...args],
+    );
+    final stuck = await db.rawQuery(
+      "SELECT COUNT(*) AS c FROM sync_queue WHERE status = 'failed' AND attempts >= ?$where",
+      [stuckAfterAttempts, ...args],
+    );
+    final lastErr = await db.rawQuery(
+      "SELECT last_error FROM sync_queue WHERE status = 'failed' AND attempts >= ?$where "
+      'ORDER BY id DESC LIMIT 1',
+      [stuckAfterAttempts, ...args],
+    );
+    final raw = lastErr.isEmpty ? null : lastErr.first['last_error']?.toString();
+    final err = raw?.replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    return SyncQueueHealth(
+      waiting: (waiting.first['c'] as num?)?.toInt() ?? 0,
+      stuck: (stuck.first['c'] as num?)?.toInt() ?? 0,
+      oldestWaitingAt: DateTime.tryParse(waiting.first['t']?.toString() ?? ''),
+      lastError: err == null || err.isEmpty ? null : (err.length > 200 ? err.substring(0, 200) : err),
+    );
+  }
+
+  /// When the oldest change still waiting to upload was made (null: none).
+  Future<String?> oldestPendingSyncAt({int? businessId}) async {
+    final db = await _database;
+    final rows = await db.rawQuery(
+      'SELECT MIN(created_at) AS t FROM sync_queue WHERE status != ?'
+      '${businessId == null ? '' : ' AND business_id = ?'}',
+      ['synced', if (businessId != null) businessId],
+    );
+    final t = rows.isEmpty ? null : rows.first['t'];
+    if (t == null) return null;
+    final parsed = DateTime.tryParse(t.toString());
+    return parsed?.toUtc().toIso8601String();
+  }
+
   Future<int> pendingSyncCount() async {
     final db = await _database;
     final rows = await db.rawQuery(
@@ -7487,6 +7634,16 @@ class Repository {
     final db = await _database;
     final rows = await db.rawQuery(
         'SELECT COUNT(*) AS c FROM products WHERE business_id = ? AND inactive = 0 AND stock > 0 AND stock <= low_stock_threshold',
+        [businessId]);
+    return rows.isEmpty ? 0 : rows.first['c'] as int;
+  }
+
+  /// Products whose stock went below zero: more was sold than recorded,
+  /// usually two phones selling the last pieces while offline.
+  Future<int> negativeStockCount(int businessId) async {
+    final db = await _database;
+    final rows = await db.rawQuery(
+        'SELECT COUNT(*) AS c FROM products WHERE business_id = ? AND inactive = 0 AND stock < 0',
         [businessId]);
     return rows.isEmpty ? 0 : rows.first['c'] as int;
   }

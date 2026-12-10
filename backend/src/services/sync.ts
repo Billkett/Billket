@@ -7,6 +7,7 @@ import {
   withBusinessQuotaLock,
 } from './subscriptionService.js';
 import { isExemptAccount as isExemptBusiness } from './auth.js';
+import { publish as publishLive } from './liveEvents.js';
 
 export async function enqueueSync(input: {
   businessId: string;
@@ -15,6 +16,8 @@ export async function enqueueSync(input: {
   op: 'upsert' | 'delete' | 'create' | 'update';
   payload?: string | null;
   idempotencyKey?: string | null;
+  /** The device that sent the change, so live updates don't echo it back. */
+  source?: string | null;
 }) {
   const normalizedOp: 'upsert' | 'delete' | 'create' =
     input.op === 'update' ? 'upsert' : input.op;
@@ -66,10 +69,17 @@ export async function enqueueSync(input: {
   }
 
   if (existing) {
-    if (
-      existing.status === 'failed' ||
-      (input.payload && input.payload !== existing.payload)
-    ) {
+    // A change that is still being saved (the same request sent twice at once, or a
+    // retry while the first is running): wait for it rather than saving it twice.
+    if (existing.status === 'pending') existing = await settledQueueItem(existing);
+    // The same key with different data is a different change: refuse it rather than
+    // overwrite what was already saved under that key.
+    if (existing.status === 'synced' && input.payload && !samePayload(input.payload, existing.payload)) {
+      throw new Error('IDEMPOTENCY_KEY_REUSED');
+    }
+    // Only a change the server refused (or that never finished) is processed again;
+    // a saved one is answered with its original result.
+    if (existing.status === 'failed' || existing.status === 'pending') {
       await prisma.syncQueueItem.update({
         where: { id: existing.id },
         data: {
@@ -91,17 +101,31 @@ export async function enqueueSync(input: {
     }) ?? existing;
   }
 
-  const record = await prisma.syncQueueItem.create({
-    data: {
-      businessId: input.businessId,
-      entity: input.entity,
-      entityId: input.entityId,
-      op: normalizedOp,
-      payload: input.payload ?? null,
-      idempotencyKey: persistedIdempotencyKey,
-      status: 'pending',
-    },
-  });
+  let record;
+  try {
+    record = await prisma.syncQueueItem.create({
+      data: {
+        businessId: input.businessId,
+        entity: input.entity,
+        entityId: input.entityId,
+        op: normalizedOp,
+        payload: input.payload ?? null,
+        idempotencyKey: persistedIdempotencyKey,
+        status: 'pending',
+      },
+    });
+  } catch (err: any) {
+    // Two identical requests at the same moment: the other one created the entry.
+    // Answer with its result instead of an error, and never save the change twice.
+    if (err?.code !== 'P2002' || !persistedIdempotencyKey) throw err;
+    const twin = await prisma.syncQueueItem.findUnique({ where: { idempotencyKey: persistedIdempotencyKey } });
+    if (!twin) throw err;
+    const settled = await settledQueueItem(twin);
+    if (settled.status === 'synced' && input.payload && !samePayload(input.payload, settled.payload)) {
+      throw new Error('IDEMPOTENCY_KEY_REUSED');
+    }
+    return settled;
+  }
 
   try {
     await processSyncItem(record.id);
@@ -112,9 +136,86 @@ export async function enqueueSync(input: {
     );
   }
 
-  return await prisma.syncQueueItem.findUnique({
+  const saved = await prisma.syncQueueItem.findUnique({
     where: { id: record.id },
   }) ?? record;
+  if (saved.status === 'synced') publishLive(input.businessId, input.source ?? null);
+  return saved;
+}
+
+/** Fields that change on every send of the same change, ignored when comparing. */
+const VOLATILE_FIELDS = new Set(['updatedAt', 'updated_at', 'originDevice', 'origin_device']);
+
+function canonical(value: any): any {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).filter(k => !VOLATILE_FIELDS.has(k)).sort().map(k => [k, canonical(value[k])]));
+  }
+  return value;
+}
+
+/** True when two payloads describe the same change (apart from send-time stamps). */
+export function samePayload(a: string | null | undefined, b: string | null | undefined): boolean {
+  if ((a ?? null) === (b ?? null)) return true;
+  try {
+    return JSON.stringify(canonical(JSON.parse(a ?? 'null'))) === JSON.stringify(canonical(JSON.parse(b ?? 'null')));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Waits (briefly) for a change that another request is saving right now. A change
+ * left "pending" for longer than that was interrupted (its transaction rolled back),
+ * so it is returned as is and the caller processes it again.
+ */
+async function settledQueueItem(item: any, waitMs = 8000): Promise<any> {
+  const end = Date.now() + waitMs;
+  let current = item;
+  while (current?.status === 'pending' && Date.now() < end) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    current = await prisma.syncQueueItem.findUnique({ where: { id: item.id } }) ?? current;
+  }
+  return current;
+}
+
+/**
+ * What became of a change sent with [idempotencyKey]: lets a client whose connection
+ * dropped mid-save find out whether it was saved before trying again.
+ */
+export async function syncOperationStatus(businessId: string, idempotencyKey: string) {
+  const namespaced = `billket:v1:${encodeURIComponent(businessId)}:${encodeURIComponent(idempotencyKey)}`;
+  const item = await prisma.syncQueueItem.findFirst({
+    where: { businessId, idempotencyKey: { in: [namespaced, idempotencyKey] } },
+    select: { status: true, entity: true, entityId: true, lastError: true, syncedAt: true, payload: true },
+  });
+  if (!item) return { status: 'not_found' as const };
+  let number: string | null = null;
+  try { const stored = JSON.parse(item.payload ?? 'null'); if (typeof stored?.number === 'string') number = stored.number; } catch { /* no number */ }
+  return {
+    status: item.status === 'synced' ? 'saved' as const : item.status === 'failed' ? 'refused' as const : 'in_progress' as const,
+    entity: item.entity,
+    entityId: item.entityId,
+    error: item.status === 'failed' ? item.lastError : null,
+    number,
+    savedAt: item.syncedAt,
+  };
+}
+
+// Moving to the cloud: a phone that kept its bills on the device uploads all of them at
+// once. Counting those by arrival time would fill a Free plan's yearly allowance with
+// last year's bills and refuse the rest for good. During the move period, a bill dated
+// before Billket went online-only is counted by its own date instead. The period ends,
+// so back-dating can't be used to get round the allowance later.
+const CLOUD_MOVE_BEFORE = new Date(process.env.CLOUD_MOVE_BEFORE ?? '2026-12-15T00:00:00+05:30');
+const CLOUD_MOVE_UNTIL = new Date(process.env.CLOUD_MOVE_UNTIL ?? '2027-03-31T23:59:59+05:30');
+
+/** The bill's own date when it is a bill moving to the cloud, otherwise null. */
+export function cloudMoveDate(payload: Record<string, any>, now: Date = new Date()): Date | null {
+  if (now > CLOUD_MOVE_UNTIL) return null;
+  const date = dateVal(payload, 'date', 'invoice_date', 'invoiceDate');
+  if (!date || Number.isNaN(date.getTime()) || date >= CLOUD_MOVE_BEFORE || date > now) return null;
+  return date;
 }
 
 async function enforceQuotaForNewSyncRecord(
@@ -126,8 +227,8 @@ async function enforceQuotaForNewSyncRecord(
     payload: Record<string, any>;
   },
   db: any = prisma,
-): Promise<void> {
-  if (input.op === 'delete') return;
+): Promise<Date | null> {
+  if (input.op === 'delete') return null;
 
   const entity = input.entity.toLowerCase();
   const scopedId = toScopedId(input.businessId, input.entityId);
@@ -151,7 +252,7 @@ async function enforceQuotaForNewSyncRecord(
     if (!existing) {
       await assertBusinessQuotaAvailable(input.businessId, 'customers', db);
     }
-    return;
+    return null;
   }
 
   if (['supplier', 'suppliers'].includes(entity)) {
@@ -162,7 +263,7 @@ async function enforceQuotaForNewSyncRecord(
     if (!existing) {
       await assertBusinessQuotaAvailable(input.businessId, 'suppliers', db);
     }
-    return;
+    return null;
   }
 
   if (['product', 'products'].includes(entity)) {
@@ -173,7 +274,7 @@ async function enforceQuotaForNewSyncRecord(
     if (!existing) {
       await assertBusinessQuotaAvailable(input.businessId, 'products', db);
     }
-    return;
+    return null;
   }
 
   if (['invoice', 'invoices'].includes(entity)) {
@@ -184,10 +285,12 @@ async function enforceQuotaForNewSyncRecord(
         : { businessId: input.businessId, number },
       select: { id: true },
     });
-    if (!existing) {
+    if (existing) return null;
+    const moved = cloudMoveDate(input.payload);
+    if (!moved || await countsThisPeriod(input.businessId, 'invoices', moved, db)) {
       await assertBusinessQuotaAvailable(input.businessId, 'invoices', db);
     }
-    return;
+    return moved;
   }
 
   const isPurchase =
@@ -202,10 +305,53 @@ async function enforceQuotaForNewSyncRecord(
       where: existsWhere(),
       select: { id: true },
     });
-    if (!existing) {
+    if (existing) return null;
+    const moved = cloudMoveDate(input.payload);
+    if (!moved || await countsThisPeriod(input.businessId, 'purchases', moved, db)) {
       await assertBusinessQuotaAvailable(input.businessId, 'purchases', db);
     }
+    return moved;
   }
+  return null;
+}
+
+/** True when a moving bill's own date falls in the period its plan's allowance counts in. */
+async function countsThisPeriod(
+  businessId: string,
+  resource: 'invoices' | 'purchases',
+  date: Date,
+  db: any,
+): Promise<boolean> {
+  const status = await getBusinessSubscriptionStatus(businessId, db, { only: resource });
+  return date >= new Date(status.quotaWindowStart);
+}
+
+/** Puts a bill that just moved to the cloud at its own date, so it counts in its own year. */
+async function placeMovedBill(
+  db: any,
+  businessId: string,
+  entity: string,
+  entityId: string,
+  payload: Record<string, any>,
+  date: Date,
+  createdSince: Date,
+): Promise<void> {
+  const uid = payloadUid(payload, entityId);
+  const ids = [...new Set([toScopedId(businessId, entityId), entityId, ...(uid ? [toScopedId(businessId, uid)] : [])])];
+  // Only a row created by this upload is moved; an existing one keeps its place.
+  const fresh = { createdAt: { gte: createdSince } };
+  if (['invoice', 'invoices'].includes(entity)) {
+    const number = String(payload.number ?? entityId);
+    await db.invoice.updateMany({
+      where: { businessId, ...fresh, OR: [...(uid ? [{ syncUid: uid }] : []), { number }] },
+      data: { createdAt: date },
+    });
+    return;
+  }
+  await db.expense.updateMany({
+    where: { businessId, ...fresh, OR: [{ id: { in: ids } }, ...(uid ? [{ syncUid: uid }] : [])] },
+    data: { createdAt: date },
+  });
 }
 
 export async function processSyncItem(queueItemId: string): Promise<boolean> {
@@ -247,8 +393,9 @@ export async function processSyncItem(queueItemId: string): Promise<boolean> {
       if (op === 'delete') {
         await handleDelete(entity, item.entityId, businessId, payload, tx);
       } else {
+        let movedDate: Date | null = null;
         if (quotaSensitive) {
-          await enforceQuotaForNewSyncRecord({
+          movedDate = await enforceQuotaForNewSyncRecord({
             businessId,
             entity,
             entityId: item.entityId,
@@ -257,8 +404,12 @@ export async function processSyncItem(queueItemId: string): Promise<boolean> {
           }, tx);
         }
 
+        const createdSince = new Date(Date.now() - 1000);
         const result = await handleUpsert(entity, item.entityId, businessId, payload, tx);
         adjustedPayload = result?.adjustedPayload ?? null;
+        if (movedDate) {
+          await placeMovedBill(tx, businessId, normalizedEntity, item.entityId, payload, movedDate, createdSince);
+        }
       }
 
       await tx.syncQueueItem.update({
@@ -375,6 +526,18 @@ function strVal(data: Record<string, any>, ...keys: string[]): string | undefine
   const v = val(data, ...keys);
   if (v === undefined) return undefined;
   return String(v);
+}
+
+function objectVal(data: Record<string, any>, ...keys: string[]): Record<string, any> {
+  const value = val(data, ...keys);
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch { /* Ignore malformed optional metadata and preserve core invoice data. */ }
+  }
+  return {};
 }
 
 /** Parses app dates. Plain `YYYY-MM-DD` values are stored as UTC midnight so the day never shifts. */
@@ -1443,6 +1606,7 @@ async function upsertInvoice(
         (row) => customerName === undefined || norm(row.name) === norm(customerName),
       )
     : undefined;
+  const complianceMeta = objectVal(data, 'custom_fields_json', 'customFieldsJson');
 
   const fields = {
     number: finalNumber,
@@ -1465,7 +1629,26 @@ async function upsertInvoice(
     status: strVal(data, 'status'),
     notes: strVal(data, 'notes'),
     irn: strVal(data, 'irn'),
+    ackNo: strVal(data, 'ack_no', 'ackNo') ?? strVal(complianceMeta, 'ack_no'),
+    ackDate: strVal(data, 'ack_date', 'ackDate') ?? strVal(complianceMeta, 'ack_date'),
+    signedQrCode: strVal(data, 'signed_qr_code', 'signedQrCode') ?? strVal(complianceMeta, 'signed_qr_code'),
+    einvoiceStatus: strVal(data, 'einvoice_status', 'einvoiceStatus') ?? strVal(complianceMeta, 'einvoice_status'),
+    einvoiceCancelledAt: dateVal(data, 'einvoice_cancel_date', 'einvoiceCancelledAt') ?? dateVal(complianceMeta, 'einvoice_cancel_date'),
+    einvoiceCancelReason: strVal(data, 'einvoice_cancel_reason', 'einvoiceCancelReason') ?? strVal(complianceMeta, 'einvoice_cancel_reason'),
+    einvoiceCancelRemarks: strVal(data, 'einvoice_cancel_remarks', 'einvoiceCancelRemarks') ?? strVal(complianceMeta, 'einvoice_cancel_remarks'),
     ewbNo: strVal(data, 'eway_bill_number', 'ewbNo'),
+    ewbStatus: strVal(data, 'ewb_status', 'ewbStatus') ?? strVal(complianceMeta, 'ewb_status'),
+    ewbDate: strVal(data, 'ewb_date', 'ewbDate') ?? strVal(complianceMeta, 'ewb_date'),
+    ewbValidUntil: strVal(data, 'ewb_valid_until', 'ewbValidUntil') ?? strVal(complianceMeta, 'ewb_valid_until'),
+    ewbCancelledAt: dateVal(data, 'ewb_cancel_date', 'ewbCancelledAt') ?? dateVal(complianceMeta, 'ewb_cancel_date'),
+    ewbCancelReason: strVal(data, 'ewb_cancel_reason', 'ewbCancelReason') ?? strVal(complianceMeta, 'ewb_cancel_reason'),
+    ewbCancelRemarks: strVal(data, 'ewb_cancel_remarks', 'ewbCancelRemarks') ?? strVal(complianceMeta, 'ewb_cancel_remarks'),
+    vehicleNumber: strVal(data, 'vehicle_number', 'vehicleNumber') ?? strVal(complianceMeta, 'vehicle_number'),
+    ewbDistanceKm: intVal(data, 'distance_km', 'ewbDistanceKm') ?? intVal(complianceMeta, 'distance_km'),
+    ewbTransportMode: strVal(data, 'transport_mode', 'ewbTransportMode') ?? strVal(complianceMeta, 'transport_mode'),
+    transporterName: strVal(data, 'transporter_name', 'transporterName') ?? strVal(complianceMeta, 'transporter_name'),
+    transporterId: strVal(data, 'transporter_id', 'transporterId') ?? strVal(complianceMeta, 'transporter_id'),
+    transDocNo: strVal(data, 'trans_doc_no', 'transDocNo') ?? strVal(complianceMeta, 'trans_doc_no'),
   };
 
   // Bills synced before this change never reduced server stock: leave them alone.
@@ -1955,7 +2138,8 @@ async function deactivateStaffAccount(
   if (!existing || !existing.isActive) return; // already removed: nothing to end
   await db.staffAccount.update({
     where: { id: existing.id },
-    data: { isActive: false, tokenVersion: { increment: 1 } },
+    // The PIN is a sign-in secret: a removed staff member no longer needs one kept.
+    data: { isActive: false, pinHash: null, tokenVersion: { increment: 1 } },
   });
 }
 

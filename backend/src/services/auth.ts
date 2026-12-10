@@ -10,6 +10,7 @@ import { getCachedPlan, setCachedPlan } from '../lib/plan_cache.js';
 
 /** Plans that allow one signed-in phone at a time. */
 const SINGLE_DEVICE_TIERS = new Set(['free', 'starter']);
+const DESKTOP_SIGN_IN = new Set(['web', 'windows', 'macos', 'linux']);
 
 /**
  * May this account stay signed in on several phones at once? Silver and above:
@@ -18,7 +19,9 @@ const SINGLE_DEVICE_TIERS = new Set(['free', 'starter']);
  * (9999999999, "Billket Superstore") and admins.
  */
 /** Plans with continuous multi-phone cloud sync. */
-const SYNC_TIERS = new Set(['silver', 'gold', 'business_pro']);
+// Billket is online-only: every plan keeps its data in the cloud database
+// (Free and Starter on one phone; multiple phones and the web from Silver).
+const SYNC_TIERS = new Set(['free', 'starter', 'silver', 'gold', 'business_pro']);
 /** Plans with cloud backup & restore (Starter: cloud save, no sync). */
 const BACKUP_TIERS = new Set(['starter', 'silver', 'gold', 'business_pro']);
 
@@ -37,8 +40,8 @@ export function isExemptAccount(
 
 /**
  * Does this business's plan include [feature]?
- *  - Free: nothing in the cloud (everything stays on the phone).
- *  - Starter: cloud backup & restore, no sync.
+ *  - Sync (the cloud database): every plan; Billket works online only.
+ *  - Backup & restore of the phone file: Starter and above.
  *  - Silver and above: backup and multi-phone sync.
  * Exempt accounts (999999999, demo store, admins) always may. Nothing is ever
  * deleted when a plan does not include a feature; the request is just refused.
@@ -91,7 +94,11 @@ export async function allowsManyPhones(
 async function tokenVersionForNewSignIn(
   user: { id: string; email?: string | null; role?: string | null; tokenVersion: number },
   business: { id: string; name?: string | null; phone?: string | null; email?: string | null },
+  platform?: string,
 ): Promise<number> {
+  // A browser / computer sign-in never ends the phone's session: on one-phone
+  // plans the web is closed anyway (upgrade screen), so it is not a device.
+  if (platform && DESKTOP_SIGN_IN.has(platform.toLowerCase())) return user.tokenVersion;
   if (await allowsManyPhones(user, business)) return user.tokenVersion;
   const updated = await prisma.user.update({
     where: { id: user.id },
@@ -106,6 +113,7 @@ export async function registerUser(input: {
   email: string;
   password: string;
   businessName?: string;
+  platform?: string;
 }) {
   const cleanEmail = input.email.trim().toLowerCase();
   const existing = await prisma.user.findUnique({ where: { email: cleanEmail } });
@@ -135,6 +143,7 @@ export async function registerUser(input: {
   });
 
   const token = signAccessToken({
+    authAt: Math.floor(Date.now() / 1000), // when the person actually signed in (refresh does not renew it)
     sub: user.id,
     email: user.email,
     role: user.role,
@@ -159,7 +168,7 @@ export async function registerUser(input: {
   };
 }
 
-export async function loginUser(input: { email: string; password: string }) {
+export async function loginUser(input: { email: string; password: string; platform?: string }) {
   const cleanEmail = input.email.trim().toLowerCase();
   const user = await prisma.user.findUnique({
     where: { email: cleanEmail },
@@ -190,11 +199,12 @@ export async function loginUser(input: { email: string; password: string }) {
   }
 
   const token = signAccessToken({
+    authAt: Math.floor(Date.now() / 1000), // when the person actually signed in (refresh does not renew it)
     sub: user.id,
     email: user.email,
     role: user.role,
     businessId: business.id,
-    tokenVersion: await tokenVersionForNewSignIn(user, business),
+    tokenVersion: await tokenVersionForNewSignIn(user, business, input.platform),
   });
 
   return {
@@ -292,6 +302,7 @@ export async function googleAuth(input: {
   googleId?: string;
   idToken?: string;
   businessName?: string;
+  platform?: string;
 }) {
   let email = input.email;
   let name = input.name;
@@ -349,11 +360,12 @@ export async function googleAuth(input: {
   }
 
   const token = signAccessToken({
+    authAt: Math.floor(Date.now() / 1000), // when the person actually signed in (refresh does not renew it)
     sub: user.id,
     email: user.email,
     role: user.role,
     businessId: business.id,
-    tokenVersion: await tokenVersionForNewSignIn(user, business),
+    tokenVersion: await tokenVersionForNewSignIn(user, business, input.platform),
   });
 
   return {
@@ -381,6 +393,9 @@ export async function phoneAuth(input: {
   otp: string;
   sessionId?: string;
   name?: string;
+  platform?: string;
+  /** Sign in only; never create an account (account-deletion page). */
+  existingOnly?: boolean;
 }) {
   const cleanPhone = TwoFactorService.getInstance().cleanPhone(input.phone);
   if (!TwoFactorService.getInstance().isValidIndianPhone(cleanPhone)) {
@@ -421,6 +436,11 @@ export async function phoneAuth(input: {
     if (existingBiz?.owner) {
       user = existingBiz.owner;
     }
+  }
+
+  if (!user && input.existingOnly) {
+    // The code proved they own this number, so saying "no account" leaks nothing.
+    throw new Error('NO_ACCOUNT');
   }
 
   if (!user) {
@@ -479,11 +499,12 @@ export async function phoneAuth(input: {
   }
 
   const token = signAccessToken({
+    authAt: Math.floor(Date.now() / 1000), // when the person actually signed in (refresh does not renew it)
     sub: user.id,
     email: user.email,
     role: user.role,
     businessId: business.id,
-    tokenVersion: await tokenVersionForNewSignIn(user, business),
+    tokenVersion: await tokenVersionForNewSignIn(user, business, input.platform),
   });
 
   return {
@@ -508,149 +529,9 @@ export async function phoneAuth(input: {
  * Permanently deletes a user, all businesses owned by the user, and all child
  * relational data (invoices, customers, suppliers, inventory, backups) from the system.
  */
+/** Kept for older callers: deletes the account the new, complete way. */
 export async function deleteUserAccount(userId: string): Promise<void> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    include: { businesses: true },
-  });
-
-  if (!user) {
-    throw new Error('USER_NOT_FOUND');
-  }
-
-  const businessIds = user.businesses.map((b) => b.id);
-
-  await prisma.$transaction(async (tx) => {
-    if (businessIds.length > 0) {
-      // 1. Delete invoice items & invoices
-      await tx.invoiceItem.deleteMany({
-        where: { invoice: { businessId: { in: businessIds } } },
-      });
-      await tx.invoice.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-
-      // 2. Delete quotations & items
-      await tx.quotationItem.deleteMany({
-        where: { quotation: { businessId: { in: businessIds } } },
-      });
-      await tx.quotation.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-
-      // 3. Delete sales orders & items
-      await tx.salesOrderItem.deleteMany({
-        where: { order: { businessId: { in: businessIds } } },
-      });
-      await tx.salesOrder.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-
-      // 4. Delete purchase orders & items
-      await tx.purchaseOrderItem.deleteMany({
-        where: { order: { businessId: { in: businessIds } } },
-      });
-      await tx.purchaseOrder.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-
-      // 5. Delete delivery challans & items
-      await tx.deliveryChallanItem.deleteMany({
-        where: { challan: { businessId: { in: businessIds } } },
-      });
-      await tx.deliveryChallan.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-
-      // 6. Delete returns & items
-      await tx.returnItem.deleteMany({
-        where: { return: { businessId: { in: businessIds } } },
-      });
-      await tx.return.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-
-      // 7. Delete stock moves, serial numbers, batches
-      await tx.stockMove.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.serialNumber.deleteMany({
-        where: { product: { businessId: { in: businessIds } } },
-      });
-      await tx.batch.deleteMany({
-        where: { product: { businessId: { in: businessIds } } },
-      });
-
-      // 8. Delete financial transactions & operational records
-      await tx.payment.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.expense.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.cheque.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.bankAccount.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.ledgerEntry.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.syncQueueItem.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.subscriptionOrder.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.unitConversion.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-
-      // 9. Delete master records
-      await tx.customer.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.supplier.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-      await tx.product.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-
-      // 10. Delete business audit logs
-      await tx.auditLog.deleteMany({
-        where: { businessId: { in: businessIds } },
-      });
-
-      // 11. Delete the businesses
-      await tx.business.deleteMany({
-        where: { id: { in: businessIds } },
-      });
-    }
-
-    // 12. Delete user audit logs
-    await tx.auditLog.deleteMany({
-      where: { actorId: userId },
-    });
-
-    // 13. Delete user record
-    await tx.user.delete({
-      where: { id: userId },
-    });
-  });
-
-  // 14. Purge tenant filesystem backups if any
-  try {
-    const backupsBaseDir = path.resolve(process.cwd(), 'backups', 'tenants');
-    for (const bId of businessIds) {
-      const bDir = path.join(backupsBaseDir, bId);
-      if (fs.existsSync(bDir)) {
-        fs.rmSync(bDir, { recursive: true, force: true });
-      }
-    }
-  } catch (err) {
-    console.error('[account delete] backup folders not removed:', err);
-  }
+  const { deleteAccount } = await import('./accountDeletion.js');
+  await deleteAccount(userId);
 }
 

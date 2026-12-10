@@ -109,6 +109,8 @@ class _CustomerListTabState extends State<CustomerListTab> {
   void _add() {
     final businessId = context.read<Session>().businessId!;
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       builder: (_) => CustomerFormSheet(onSaved: _load, businessId: businessId),
@@ -159,7 +161,7 @@ class _CustomerListTabState extends State<CustomerListTab> {
                     )
                   ])
                 : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, kFabListClearance),
                     itemCount: filtered.length,
                     itemBuilder: (context, i) {
                       final c = filtered[i];
@@ -261,6 +263,8 @@ class _SupplierListTabState extends State<SupplierListTab> {
 
   void _add() {
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       builder: (_) => SupplierFormSheet(
@@ -313,7 +317,7 @@ class _SupplierListTabState extends State<SupplierListTab> {
                     )
                   ])
                 : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, kFabListClearance),
                     itemCount: filtered.length,
                     itemBuilder: (context, i) {
                       final s = filtered[i];

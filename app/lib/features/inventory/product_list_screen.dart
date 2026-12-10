@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../core/api_client.dart';
-import '../../core/inventory_service.dart';
 import '../../core/models.dart';
 import '../../core/money.dart';
 import '../../core/session.dart';
@@ -11,7 +9,6 @@ import '../../finance/stock_moves_screen.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import 'product_form.dart';
-import '../../core/error_reporter.dart';
 
 class ProductListTab extends StatefulWidget {
   const ProductListTab({super.key});
@@ -30,29 +27,8 @@ class _ProductListTabState extends State<ProductListTab> {
     final businessId = session.businessId;
     if (businessId == null) return;
 
-    if (session.token != null && session.token!.isNotEmpty) {
-      try {
-        final client = ApiClient()..setToken(session.token!);
-        final remoteProducts = await InventoryService(client).fetchProducts();
-        for (final dto in remoteProducts) {
-          final product = Product(
-            name: dto.name,
-            unit: 'pc',
-            gstRate: dto.gstRate.toInt(),
-            purchasePrice: 0,
-            salePrice: dto.salePrice.toInt(),
-            stock: dto.stock.toInt(),
-          );
-          await Repository.instance.upsertProduct(
-            product,
-            businessIdOverride: businessId,
-          );
-        }
-      } catch (e) {
-        ErrorReporter.report(e, where: 'Products: cloud refresh');
-        // Fall back to local SQLite data if the backend is unavailable.
-      }
-    }
+    // Products come in from the cloud through sync (with their ids, so they
+    // are never duplicated); this list just reads what is on the phone.
 
     final products = await Repository.instance.products(businessId);
     if (!mounted) return;
@@ -68,6 +44,7 @@ class _ProductListTabState extends State<ProductListTab> {
   void _add() {
     final businessId = context.read<Session>().businessId!;
     showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       builder: (_) => ProductFormSheet(
@@ -137,7 +114,7 @@ class _ProductListTabState extends State<ProductListTab> {
       ),
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-        child: Text('${all.length} product(s), $inStock in stock',
+        child: Text('${all.length} ${all.length == 1 ? 'product' : 'products'}, $inStock in stock',
             style: const TextStyle(
                 fontSize: 12, color: StitchColors.textSecondary)),
       ),
@@ -151,7 +128,7 @@ class _ProductListTabState extends State<ProductListTab> {
                         title: 'No products found')
                   ])
                 : GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 90),
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, kFabListClearance),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: 2,

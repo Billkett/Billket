@@ -7,6 +7,8 @@ import '../../core/money.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
 import '../../data/repositories.dart';
+import '../../sync/cloud_save_message.dart';
+import '../../sync/sync_engine.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 import '../../core/subscription_service.dart';
@@ -138,6 +140,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
     final updated = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Row(
           children: [
@@ -203,6 +206,8 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
 
   void _pickSupplier() {
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       builder: (context) {
@@ -242,6 +247,8 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
               onPressed: () async {
                 Navigator.pop(context);
                 await showModalBottomSheet<void>(
+                  showDragHandle: false,
+                  useSafeArea: true,
                   context: context,
                   isScrollControlled: true,
                   builder: (context) => SupplierFormSheet(
@@ -274,6 +281,8 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
     }
 
     showModalBottomSheet<void>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -310,6 +319,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
         onAddNew: () async {
           Navigator.pop(context);
           await showModalBottomSheet<void>(
+            useSafeArea: true,
             context: context,
             isScrollControlled: true,
             builder: (context) => ProductFormSheet(
@@ -340,6 +350,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
     int selectedGst = line.tax;
 
     showModalBottomSheet<void>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -357,7 +368,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
           return Padding(
             padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
             child: SafeArea(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -549,6 +560,8 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
     bool isCreatingNewVendor = false;
 
     final commit = await showModalBottomSheet<bool>(
+      showDragHandle: false,
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
@@ -871,6 +884,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
                     // Payment Mode (for Advance or Full)
                     if (paymentType != 0) ...[
                       DropdownButtonFormField<String>(
+                        isExpanded: true,
                         initialValue: (mode != null && mode != 'Credit') ? mode : 'Cash',
                         decoration: inputDecoration(paymentType == 1 ? 'Advance Payment Mode' : 'Payment Mode'),
                         items: paymentModes
@@ -1079,8 +1093,10 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
           );
         }
 
+        final cloud = await SyncEngine.instance.confirmCloudSave(
+            businessId: businessId, entity: 'purchase', entityId: widget.existingPurchaseId!);
         if (mounted) {
-          showAppMessage(context, 'Purchase updated · stock updated ✓');
+          showCloudSaveMessage(context, cloud, 'Purchase', verb: 'updated · stock updated ✓');
           if (reviewItems.isNotEmpty) {
             await RestockPriceUpdateSheet.show(
               context,
@@ -1139,8 +1155,10 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
           );
         }
 
+        final cloud = await SyncEngine.instance.confirmCloudSave(
+            businessId: businessId, entity: 'purchase', entityId: newId);
         if (mounted) {
-          showAppMessage(context, 'Purchase saved · stock updated ✓');
+          showCloudSaveMessage(context, cloud, 'Purchase', verb: 'saved · stock updated ✓');
           if (reviewItems.isNotEmpty) {
             await RestockPriceUpdateSheet.show(
               context,

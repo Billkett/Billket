@@ -24,6 +24,7 @@ class UpgradePaywallSheet extends StatelessWidget {
     List<String> bulletPoints = const [],
   }) {
     return showModalBottomSheet(
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -49,7 +50,7 @@ class UpgradePaywallSheet extends StatelessWidget {
         right: 24,
         bottom: MediaQuery.of(context).viewInsets.bottom + 24,
       ),
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           // Drag handle
@@ -194,12 +195,16 @@ class UpgradePaywallSheet extends StatelessWidget {
               child: const Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text(
+                  Flexible(
+                   child: Text(
                     'View Plans & Upgrade',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
                     ),
+                   ),
                   ),
                   SizedBox(width: 8),
                   Icon(Icons.arrow_forward_rounded, size: 20),
@@ -214,19 +219,22 @@ class UpgradePaywallSheet extends StatelessWidget {
             children: [
               Icon(Icons.shield_outlined, size: 14, color: Colors.grey.shade500),
               const SizedBox(width: 4),
-              Text(
-                'Secured by Razorpay • Instant Activation',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Colors.grey.shade500,
-                  fontWeight: FontWeight.w500,
+              Flexible(
+                child: Text(
+                  'Secured by Razorpay • Instant Activation',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Colors.grey.shade500,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
         ],
-      ),
+      )),
     );
   }
 }

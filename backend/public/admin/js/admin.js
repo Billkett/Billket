@@ -371,6 +371,9 @@ function loadCurrentView() {
     case 'audit':
       renderAuditView();
       break;
+    case 'privacy':
+      renderPrivacyView();
+      break;
     default:
       renderOverviewView();
   }
@@ -658,7 +661,7 @@ async function renderSubscriptionsView() {
         <div class="panel-header">
           <div>
             <h3 class="panel-title">Business Subscription Roster</h3>
-            <p class="panel-subtitle">Enforce plan capabilities & restrict offline synchronization if past due</p>
+            <p class="panel-subtitle">Plan capabilities and what each business may use</p>
           </div>
         </div>
         <div class="table-responsive">
@@ -731,7 +734,7 @@ async function renderSyncView() {
       <div class="view-header">
         <div class="view-title-group">
           <h1>Cloud Synchronization Telemetry & Inspector</h1>
-          <p>Real-time stream of incoming SQLite offline mutation payloads & conflict resolution</p>
+          <p>Changes received from phones and the web, and any the server refused</p>
         </div>
       </div>
 
@@ -806,30 +809,26 @@ async function renderSyncView() {
         if (item) openInspectModal(item);
       });
     });
-    const item = JSON.parse(b.getAttribute('data-item'));
-    openInspectModal(item);
-  });
-});
 
-document.querySelectorAll('.btn-retry-sync').forEach((b) => {
-  b.addEventListener('click', async () => {
-    const id = b.getAttribute('data-id');
-    b.disabled = true;
-    b.textContent = 'Retrying...';
-    try {
-      await api(`/api/v1/admin/sync/retry/${id}`, { method: 'POST' });
-      showToast('Sync item processed successfully!');
-      renderSyncView();
-    } catch (err) {
-      showToast(err.message, 'error');
-      b.disabled = false;
-      b.textContent = 'Retry';
-    }
-  });
-});
+    document.querySelectorAll('.btn-retry-sync').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = b.getAttribute('data-id');
+        b.disabled = true;
+        b.textContent = 'Retrying...';
+        try {
+          await api(`/api/v1/admin/sync/retry/${id}`, { method: 'POST' });
+          showToast('Sync item processed successfully!');
+          renderSyncView();
+        } catch (err) {
+          showToast(err.message, 'error');
+          b.disabled = false;
+          b.textContent = 'Retry';
+        }
+      });
+    });
   } catch (err) {
-  mount.innerHTML = `<div class="auth-error-banner">Failed to load sync queue: ${err.message}</div>`;
-}
+    mount.innerHTML = `<div class="auth-error-banner">Failed to load sync queue: ${err.message}</div>`;
+  }
 }
 
 // --- VIEW 5: HEALTH & BACKUPS ---
@@ -1027,6 +1026,62 @@ async function renderAuditView() {
     `;
   } catch (err) {
     mount.innerHTML = `<div class="auth-error-banner">Failed to load audit logs: ${err.message}</div>`;
+  }
+}
+
+async function renderPrivacyView() {
+  const mount = document.getElementById('view-mount-point');
+  try {
+    const data = await api('/api/v1/admin/privacy-requests');
+    const rows = data.requests || [];
+    mount.innerHTML = `
+      <div class="view-header">
+        <div class="view-title-group">
+          <h1>Privacy Requests</h1>
+          <p>Account deletions. No names, phone numbers or emails are kept here: each request shows only a one-way reference.</p>
+        </div>
+      </div>
+      <div class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">${data.summary.completed} completed · ${data.summary.failed} failed</h3>
+            <p class="panel-subtitle">${data.summary.retainedPaymentRecords} payment records kept for tax law after deletion</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="admin-table">
+            <thead><tr><th>Requested</th><th>Type</th><th>From</th><th>Status</th><th>Reference</th><th>Businesses</th><th>Finished</th><th></th></tr></thead>
+            <tbody>
+              ${rows.length ? rows.map((r) => `
+                <tr>
+                  <td>${new Date(r.createdAt).toLocaleString('en-IN')}</td>
+                  <td>${escapeHtml(r.kind === 'account_deletion' ? 'Account deletion' : r.kind)}</td>
+                  <td>${escapeHtml(r.channel)}</td>
+                  <td><span class="status-badge ${r.status === 'completed' ? 'status-active' : 'status-expired'}">${escapeHtml(r.status)}${r.errorCode ? ' · ' + escapeHtml(r.errorCode) : ''}</span></td>
+                  <td><code>${escapeHtml(r.subject)}</code></td>
+                  <td>${r.businessCount}</td>
+                  <td>${r.completedAt ? new Date(r.completedAt).toLocaleString('en-IN') : '--'}</td>
+                  <td>${r.canRetry ? `<button class="btn-secondary btn-sm" data-retry-privacy="${escapeHtml(r.id)}">Finish deletion</button>` : ''}</td>
+                </tr>`).join('') : '<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">No privacy requests yet</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    mount.querySelectorAll('[data-retry-privacy]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        if (!confirm('Finish this deletion? The account holder already confirmed it. This cannot be undone.')) return;
+        button.disabled = true;
+        try {
+          await api(`/api/v1/admin/privacy-requests/${encodeURIComponent(button.getAttribute('data-retry-privacy'))}/retry`, { method: 'POST', body: '{}' });
+        } catch (err) {
+          alert(`Could not finish: ${err.message}`);
+        }
+        renderPrivacyView();
+      });
+    });
+  } catch (err) {
+    mount.innerHTML = `<div class="auth-error-banner">Failed to load privacy requests: ${escapeHtml(err.message)}</div>`;
   }
 }
 
