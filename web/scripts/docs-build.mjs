@@ -227,6 +227,30 @@ const entries = [...existing.map(loc => `  <url><loc>${loc}</loc></url>`),
   `  <url><loc>${site}${DOCS_BASE}</loc></url>`,
   ...published.map(a => `  <url><loc>${site}${a.route}</loc><lastmod>${a.data.lastUpdated}</lastmod></url>`)]
 fs.writeFileSync(path.join(dist, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join('\n')}\n</urlset>\n`)
+// llms.txt (llmstxt.org): a plain Markdown map of the public site for AI tools.
+// Built from the same published articles as the docs, so it never goes stale.
+const llmsLine = (a) => `- [${a.data.title}](${site}${a.route}): ${a.data.description}`
+const llms = [
+  '# Billket',
+  '',
+  '> Billket is a GST billing, inventory and payments app for Indian businesses, on Android and on the web. It needs an internet connection: bills, stock and payments are saved on Billket\'s servers so every phone and the web show the same figures.',
+  '',
+  `- Website: ${site}/`,
+  '- Web app (sign-in required): https://app.billket.com/',
+  `- Documentation: ${site}${DOCS_BASE}`,
+  '',
+  ...CATEGORIES.flatMap(c => {
+    const list = published.filter(a => a.category === c.id)
+    return list.length ? [`## ${c.title}`, '', c.description, '', ...list.map(llmsLine), ''] : []
+  }),
+  '## Legal',
+  '',
+  `- [Privacy Policy](${site}/privacy): how Billket collects, uses, keeps and deletes personal data.`,
+  `- [Terms of Service](${site}/terms): the terms for using Billket.`,
+  `- [Delete your account](${site}/account-deletion): how to delete a Billket account and its data.`,
+  '',
+]
+fs.writeFileSync(path.join(dist, 'llms.txt'), llms.join('\n'))
 // robots.txt points at the sitemap on the site's real address (VITE_PUBLIC_SITE_URL).
 const robotsFile = path.join(dist, 'robots.txt')
 if (fs.existsSync(robotsFile)) fs.writeFileSync(robotsFile, fs.readFileSync(robotsFile, 'utf8').replace(/^Sitemap: .*$/m, `Sitemap: ${site}/sitemap.xml`))
