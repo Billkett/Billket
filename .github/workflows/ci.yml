@@ -53,7 +53,12 @@ jobs:
       - name: Analyze (errors and warnings fail the build)
         run: flutter analyze --no-fatal-infos
       - name: Download Flutter's fonts (the small-phone layout test measures real text)
-        run: flutter precache --universal --no-android --no-ios
+        # The cached Flutter install can carry the fonts' stamp without the
+        # fonts folder; remove a stale stamp so precache downloads them.
+        run: |
+          [ -d "$FLUTTER_ROOT/bin/cache/artifacts/material_fonts" ] || rm -f "$FLUTTER_ROOT/bin/cache/material_fonts.stamp"
+          flutter precache --universal --no-android --no-ios
+          ls "$FLUTTER_ROOT/bin/cache/artifacts/material_fonts" | head -3
       - name: Tests
         run: flutter test
 
