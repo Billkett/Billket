@@ -55,7 +55,19 @@ void main() {
     // The default test font draws every letter as a square, about twice as
     // wide as real text. Load Flutter's own Roboto (close to the app's Inter)
     // so widths match a phone.
-    final fonts = '${Platform.environment['FLUTTER_ROOT'] ?? ''}/bin/cache/artifacts/material_fonts';
+    // FLUTTER_ROOT is not always set (CI); flutter_tester itself runs from
+    // <flutter>/bin/cache/artifacts/engine/<platform>/, so look up from there too.
+    final candidates = <String>[
+      if ((Platform.environment['FLUTTER_ROOT'] ?? '').isNotEmpty)
+        '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts',
+      File(Platform.resolvedExecutable).parent.parent.parent.uri.resolve('material_fonts').toFilePath(),
+    ];
+    final fonts = candidates.firstWhere(
+      (dir) => File('$dir/roboto-regular.ttf').existsSync(),
+      orElse: () => throw StateError(
+          'Flutter material_fonts not found (tried ${candidates.join(', ')}); '
+          'without real fonts this layout test would measure square placeholder letters.'),
+    );
     for (final family in ['Roboto', 'Inter']) {
       final loader = FontLoader(family);
       for (final f in ['roboto-regular.ttf', 'roboto-medium.ttf', 'roboto-bold.ttf', 'roboto-black.ttf']) {
