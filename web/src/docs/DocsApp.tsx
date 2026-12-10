@@ -9,6 +9,7 @@ import { buildComponents } from './lib/components.js'
 import { LEGAL_OWNER_FACTS } from '../features/legal/legalConfig'
 import { SearchDialog } from './SearchDialog'
 import './docs.css'
+import { appLink, websiteLink } from '../lib/sites'
 
 const loaders = import.meta.glob('./content/**/*.md', { query: '?raw', import: 'default' }) as Record<string, () => Promise<string>>
 const components = buildComponents(plans, LEGAL_OWNER_FACTS)
@@ -93,8 +94,8 @@ export default function DocsApp() {
           <Search size={16} aria-hidden="true" /><span>Search the docs</span><kbd>Ctrl K</kbd>
         </button>
         <nav className="docs-header-links" aria-label="Billket">
-          <a href="/">billket.com</a>
-          <a href="/" className="docs-open-app">Open Billket <ExternalLink size={14} aria-hidden="true" /></a>
+          <a href={websiteLink('/')}>billket.com</a>
+          <a href={appLink('/')} className="docs-open-app">Open Billket <ExternalLink size={14} aria-hidden="true" /></a>
         </nav>
       </div>
     </header>

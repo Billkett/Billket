@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { appLink } from '../../lib/sites'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   ArrowDownLeft, ArrowRight, ArrowUpRight, BarChart3, Barcode, Boxes, Building2, Check, CloudUpload, Fingerprint, Landmark, LayoutDashboard,
@@ -25,7 +26,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
   }, [])
   useEffect(() => { document.title = 'Billket — GST billing, inventory & payments for Indian businesses' }, [])
 
-  const appHref = signedIn ? '/' : '/login'
+  const appHref = appLink(signedIn ? '/' : '/login')
   const appLabel = signedIn ? 'Open dashboard' : 'Sign in'
   const navItems = [['#features', 'Features'], ['#demo', 'Try GST'], ['#pricing', 'Pricing'], ['#faq', 'FAQ']]
 
@@ -36,7 +37,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
         <a href="#top" className="lp-logo" aria-label="Billket home"><img src="/billket-logo.png" alt=""/><span>Bill<em>ket</em></span></a>
         <nav className="lp-nav-links" aria-label="Primary">{navItems.map(([href, label]) => <a key={href} href={href} onClick={() => setMenuOpen(false)}>{label}</a>)}<Link to="/docs" onClick={() => setMenuOpen(false)}>Docs</Link></nav>
         <div className="lp-nav-actions">
-          <Link to={appHref} className="lp-nav-signin">{appLabel}</Link>
+          <a href={appHref} className="lp-nav-signin">{appLabel}</a>
           <a href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer" className="lp-btn lp-btn-dark lp-btn-sm">Get the app</a>
           <button className="lp-menu-toggle" aria-label={menuOpen ? 'Close menu' : 'Open menu'} aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}>{menuOpen ? <X size={20}/> : <Menu size={20}/>}</button>
         </div>
@@ -62,7 +63,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
         <div className="lp-footer-brand"><a href="#top" className="lp-logo"><img src="/billket-logo.png" alt=""/><span>Bill<em>ket</em></span></a><p>Business, in balance. GST billing, inventory and payments for Indian businesses — on your phone and on the web.</p></div>
         <div className="lp-footer-cols">
           <div><b>Product</b><a href="#features">Features</a><a href="#demo">GST calculator</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a></div>
-          <div><b>Get Billket</b><a href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer">Android app</a><span className="lp-muted-link">iPhone app · coming soon</span><Link to={appHref}>{signedIn ? 'Web dashboard' : 'Web sign in'}</Link></div>
+          <div><b>Get Billket</b><a href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer">Android app</a><span className="lp-muted-link">iPhone app · coming soon</span><a href={appHref}>{signedIn ? 'Web dashboard' : 'Web sign in'}</a></div>
           <div><b>Help</b><Link to="/docs">Billket Docs</Link><Link to="/docs/getting-started/quickstart">Quickstart</Link><Link to="/docs/troubleshooting/connection-problems">Troubleshooting</Link><Link to="/docs/changelog">What's new</Link></div>
           <div><b>Legal</b><Link to="/privacy">Privacy Policy</Link><Link to="/terms">Terms of Service</Link><Link to="/account-deletion">Delete your account</Link></div>
         </div>
@@ -96,7 +97,7 @@ function Hero({ appHref, signedIn }: { appHref: string; signedIn: boolean }) {
         <span className="lp-pill lp-hero-pill"><ReceiptIndianRupee size={14}/> GST billing · Inventory · Payments</span>
         <h1>Run your business.<br/><span className="lp-gradient-text">Not your paperwork.</span></h1>
         <p className="lp-lead">Billket brings GST invoices, stock, parties, payments and compliance into one beautifully simple app — on your phone and on the web, always in sync.</p>
-        <div className="lp-hero-ctas"><StoreButtons/><Link to={appHref} className="lp-btn lp-btn-ghost">{signedIn ? 'Open dashboard' : 'Use Billket on the web'} <ArrowRight size={16}/></Link></div>
+        <div className="lp-hero-ctas"><StoreButtons/><a href={appHref} className="lp-btn lp-btn-ghost">{signedIn ? 'Open dashboard' : 'Use Billket on the web'} <ArrowRight size={16}/></a></div>
         <ul className="lp-hero-ticks"><li><Check size={15}/> Free plan available</li><li><Check size={15}/> e-Invoice & e-Way bill ready</li><li><Check size={15}/> Phone and web, one account</li></ul>
       </div>
       <div className="lp-stage" ref={stage} aria-hidden="true">
@@ -381,7 +382,7 @@ function SyncSection({ appHref }: { appHref: string }) {
         <h2>Bill at the counter.<br/>Review at your desk.</h2>
         <p className="lp-lead">Create an invoice on your phone and it appears on the web dashboard moments later. Same account, same business, same numbers — everywhere.</p>
         <ul className="lp-sync-points"><li><Smartphone size={18}/><span><b>Android app</b>Quick billing at the counter</span></li><li><Monitor size={18}/><span><b>Web workspace</b>Big-screen review of sales, stock, parties and GST</span></li><li><RefreshCw size={18}/><span><b>Multi-device sync</b>Changes flow both ways automatically</span></li></ul>
-        <Link to={appHref} className="lp-btn lp-btn-dark">Open the web workspace <ArrowRight size={16}/></Link>
+        <a href={appHref} className="lp-btn lp-btn-dark">Open the web workspace <ArrowRight size={16}/></a>
         <p className="lp-fine">Web workspace and multi-device sync are included from the Silver plan.</p>
       </div>
       <div className="lp-sync-visual" aria-hidden="true" data-reveal>
@@ -406,7 +407,7 @@ function Pricing({ signedIn }: { signedIn: boolean }) {
         <p className="lp-plan-month">{plan.price === 0 ? 'Free forever' : `About ₹${Math.round(plan.price / 12).toLocaleString('en-IN')} a month`}</p>
         {plan.price === 0
           ? <a className="lp-btn lp-btn-outline" href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer">Start free in the app</a>
-          : <Link className={`lp-btn ${plan.badge === 'Most popular' ? 'lp-btn-brand' : 'lp-btn-outline'}`} to={`${signedIn ? '/subscription' : '/login'}?plan=${plan.tier}`}>Choose {plan.name}</Link>}
+          : <a className={`lp-btn ${plan.badge === 'Most popular' ? 'lp-btn-brand' : 'lp-btn-outline'}`} href={appLink(`${signedIn ? '/subscription' : '/login'}?plan=${plan.tier}`)}>Choose {plan.name}</a>}
         <ul>{plan.features.map(feature => <li key={feature}><Check size={15}/>{feature}</li>)}{plan.web && <li className="is-web"><Monitor size={15}/>Web workspace access</li>}</ul>
       </article>)}</div>
     </div>
@@ -448,7 +449,7 @@ function FinalCta({ appHref }: { appHref: string }) {
   return <section className="lp-cta-section">
     <div className="lp-container">
       <div className="lp-cta" data-reveal>
-        <div className="lp-cta-copy"><h2>Your next bill could take ten seconds.</h2><p>Download Billket, set up your business with your GSTIN, and send your first invoice today.</p><StoreButtons tone="light"/><Link to={appHref} className="lp-cta-web">Or continue on the web <ArrowRight size={15}/></Link></div>
+        <div className="lp-cta-copy"><h2>Your next bill could take ten seconds.</h2><p>Download Billket, set up your business with your GSTIN, and send your first invoice today.</p><StoreButtons tone="light"/><a href={appHref} className="lp-cta-web">Or continue on the web <ArrowRight size={15}/></a></div>
         <div className="lp-cta-qr"><div className="lp-qr-card"><QRCodeSVG value={PLAY_STORE_URL} size={132} bgColor="#ffffff" fgColor="#0b1020" level="M" title="QR code to download Billket on Google Play"/></div><span>Scan to download<br/>on Android</span></div>
       </div>
     </div>

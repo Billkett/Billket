@@ -6,10 +6,14 @@ import './mobile.css'
 import App from './App.tsx'
 import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { initMonitoring } from './lib/monitoring'
+import { siteRedirect } from './lib/sites'
 
-initMonitoring()
+// A page opened on the wrong address (the dashboard on www, docs on app) moves before anything shows.
+const elsewhere = siteRedirect(window.location.href)
+if (elsewhere) window.location.replace(elsewhere)
+else initMonitoring()
 
-createRoot(document.getElementById('root')!).render(
+if (!elsewhere) createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppErrorBoundary>
       <App />

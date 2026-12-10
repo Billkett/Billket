@@ -37,6 +37,7 @@ rm -rf dist
 VITE_API_BASE_URL=https://api.billket.com \
 VITE_ALLOW_INSECURE_HTTP=false \
 VITE_PUBLIC_SITE_URL=https://www.billket.com \
+VITE_APP_URL=https://app.billket.com \
   npm run build
 
 step "3/4 No local addresses in the build"

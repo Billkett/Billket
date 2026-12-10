@@ -36,6 +36,7 @@ const Reminders = lazy(() => import('./components/Reminders').then(module => ({ 
 const CompliancePage = lazy(() => import('./features/compliance/CompliancePage').then(module => ({ default: module.CompliancePage })))
 import { LandingPage } from './features/marketing/LandingPage'
 import { LEGAL_PATHS } from './features/legal/legalConfig'
+import { onAppAddress, siteRedirect } from './lib/sites'
 import { clearPendingPlan, pendingPlan, rememberPlan } from './lib/pendingPlan'
 import { setMonitoringUser } from './lib/monitoring'
 
@@ -109,6 +110,9 @@ function Application() {
     if (!isStaff && loc.pathname !== '/subscription') nav(`/subscription?plan=${plan}`, { replace: true })
   }, [session, activeBusiness, requiresBusinessSetup, subscription.data, isStaff, loc.pathname, nav])
 
+  // In-app navigation to a page that lives on the other address (e.g. a docs link inside the app).
+  const elsewhere = siteRedirect(window.location.href)
+  if (elsewhere) { window.location.replace(elsewhere); return null }
   // Billket Docs is public and static: it never needs sign-in or the Billket server.
   if (loc.pathname === '/docs' || loc.pathname.startsWith('/docs/')) return <Suspense fallback={<PageSkeleton label="Loading Billket Docs" />}><DocsApp /></Suspense>
   // Privacy, Terms and account deletion are public: no sign-in, no business needed.
@@ -117,7 +121,8 @@ function Application() {
   </Suspense>
   if (loc.pathname === '/home') return <LandingPage signedIn={!!session} />
   if (!session) {
-    if (loc.pathname === '/') return <LandingPage />
+    // app.billket.com starts at sign-in; the marketing home page lives on www.
+    if (loc.pathname === '/') return onAppAddress() ? <Navigate to="/login" replace /> : <LandingPage />
     if (loc.pathname !== '/login') return <Navigate to="/login" replace />
     return <Login onLogin={s => { api.saveSession(s); setSession(s); nav('/') }} />
   }
