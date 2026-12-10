@@ -410,6 +410,7 @@ function Pricing({ signedIn }: { signedIn: boolean }) {
           : <a className={`lp-btn ${plan.badge === 'Most popular' ? 'lp-btn-brand' : 'lp-btn-outline'}`} href={appLink(`${signedIn ? '/subscription' : '/login'}?plan=${plan.tier}`)}>Choose {plan.name}</a>}
         <ul>{plan.features.map(feature => <li key={feature}><Check size={15}/>{feature}</li>)}{plan.web && <li className="is-web"><Monitor size={15}/>Web workspace access</li>}</ul>
       </article>)}</div>
+      <p className="lp-plans-hint" aria-hidden="true">Swipe to see all {PLANS.length} plans →</p>
     </div>
   </section>
 }

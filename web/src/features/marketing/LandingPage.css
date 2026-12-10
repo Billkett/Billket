@@ -503,9 +503,54 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
   .lp-phone { width: 150px; }
 }
 
+/* ---------- Phones: layout, touch and motion ---------- */
+.lp-plans-hint { display: none; }
+@media (max-width: 720px) {
+  /* Shorter page: less air between sections. */
+  .lp-section { padding: 64px 0; }
+  .lp-section-head { margin-bottom: 32px; }
+  .lp-invoice-story { padding-block: 56px; }
+  /* Solid header while scrolling: no text showing through, lighter blur. */
+  .lp-nav.is-scrolled, .lp-nav.is-open { background: #fbfbfd; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .landing section[id] { scroll-margin-top: 64px; }
+  /* Hero floats: no glass blur (costly on phones), no endless bobbing. */
+  .lp-float { backdrop-filter: none; -webkit-backdrop-filter: none; background: #fff; animation: none; }
+  .lp-gradient-text { animation: none; background-position: 0 center; }
+  /* Gentler, quicker scroll-in. */
+  .lp-reveal-ready [data-reveal] { transform: translateY(14px); transition-duration: 480ms; }
+  /* Feature tabs: four equal buttons that always fit, icon over label. */
+  .lp-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; gap: 4px; margin-bottom: 24px; overflow: visible; border-radius: 20px; }
+  .lp-tabs button { flex-direction: column; justify-content: center; gap: 4px; min-height: 60px; padding: 6px 4px; border-radius: 16px; font-size: 13px; line-height: 1.15; text-align: center; white-space: normal; }
+  /* Feature cards: no empty gap between icon and title, no lift on tap. */
+  .lp-tile { min-height: 0; padding: 22px; gap: 8px; }
+  .lp-tile h3 { margin-top: 6px; font-size: 20px; }
+  .lp-tile:hover, .lp-plan:hover { transform: none; }
+  .lp-tile-icon-bg { opacity: 0.6; }
+  /* GST rate chips: all five on one row. */
+  .lp-chips { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
+  .lp-chips button { min-width: 0; min-height: 40px; padding: 0 2px; font-size: 13px; }
+  /* Plans: swipeable cards with a hint, no scrollbar. */
+  .lp-plans { scrollbar-width: none; scroll-padding-inline: 16px; }
+  .lp-plans::-webkit-scrollbar { display: none; }
+  .lp-plan { flex-basis: 84%; }
+  .lp-plans-hint { display: block; margin: 4px 0 0; color: var(--muted); font-size: 13px; text-align: center; }
+  /* Footer and FAQ: finger-sized targets. */
+  .lp-footer-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 28px 16px; }
+  .lp-footer-cols > div { gap: 0; }
+  .lp-footer-cols a, .lp-footer-cols .lp-muted-link { display: flex; align-items: center; min-height: 40px; }
+  .lp-footer-cols b { margin-bottom: 2px; }
+  .lp-stores a { min-height: 48px; }
+  .lp-cta-web { min-height: 44px; margin-top: 12px; }
+  .lp-demo-remove { width: 36px; height: 36px; }
+}
+@media (hover: none) {
+  .lp-tile:hover, .lp-plan:hover { transform: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lp-reveal-ready [data-reveal] { opacity: 1; transform: none; }
   .lp-marquee-track { animation: none; }
   .lp-float, .lp-gradient-text,   .lp-stage-tilt, .lp-phone, .lp-float { transition: none; }
   .lp-flow-connector > span, .lp-flow-check { animation: none; }
+  .lp-float, .lp-gradient-text, .lp-sync-line span, .lp-mini-chart span, .lp-hero-copy, .lp-stage, .lp-tab-panel, .fv, .lp-demo-line { animation: none; }
 }

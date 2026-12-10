@@ -274,6 +274,24 @@
   .docs-search-foot { display: none; }
   .docs-home-search kbd { display: none; }
   .docs-steps > ol > li { padding-left: 24px; }
+  /* Search becomes a round icon button so the header never squeezes its text. */
+  .docs-search-trigger { flex: 0 0 40px; justify-content: center; width: 40px; height: 40px; margin-left: auto; padding: 0; border-radius: 12px; }
+  .docs-search-trigger span { display: none; }
+  .docs-header-links { margin-left: 6px; }
+  .docs-header-links .docs-open-app { min-height: 40px; }
+  /* Finger-sized links. */
+  .docs-nav a { padding: 10px 12px; }
+  .docs-breadcrumbs ol { row-gap: 2px; }
+  .docs-breadcrumbs a { display: inline-flex; align-items: center; min-height: 32px; }
+  .docs-toc-mobile a { padding-block: 8px; }
+  .docs-related li { padding: 12px 0; }
+  .docs-link-list li a, .docs-related li a { padding-block: 6px; }
+  .docs-pager a { min-height: 56px; }
+  .docs-topic h3 a, .docs-topic li a, .docs-topic-more, .docs-latest a { display: flex; align-items: center; min-height: 40px; }
+  .docs-topic li { padding: 0; border-top: 1px solid #f1f3f8; }
+  .docs-topic ul { font-size: 15px; }
+  .docs-footer nav { flex-direction: column; gap: 0; }
+  .docs-footer a { display: inline-flex; align-items: center; min-height: 40px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   html:has(.docs-root) { scroll-behavior: smooth; }
