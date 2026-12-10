@@ -59,6 +59,7 @@ export function LegalShell({ id, children }: { id: LegalDocumentId; children: Re
       <div className="legal-container legal-footer-inner">
         <span>© {COPYRIGHT_YEAR} Billket</span>
         <LegalLinks current={id} />
+        <Link to="/docs">Billket Docs</Link>
       </div>
     </footer>
   </div>

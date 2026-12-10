@@ -34,7 +34,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
     <header className={`lp-nav ${scrolled ? 'is-scrolled' : ''} ${menuOpen ? 'is-open' : ''}`}>
       <div className="lp-nav-inner">
         <a href="#top" className="lp-logo" aria-label="Billket home"><img src="/billket-logo.png" alt=""/><span>Bill<em>ket</em></span></a>
-        <nav className="lp-nav-links" aria-label="Primary">{navItems.map(([href, label]) => <a key={href} href={href} onClick={() => setMenuOpen(false)}>{label}</a>)}</nav>
+        <nav className="lp-nav-links" aria-label="Primary">{navItems.map(([href, label]) => <a key={href} href={href} onClick={() => setMenuOpen(false)}>{label}</a>)}<Link to="/docs" onClick={() => setMenuOpen(false)}>Docs</Link></nav>
         <div className="lp-nav-actions">
           <Link to={appHref} className="lp-nav-signin">{appLabel}</Link>
           <a href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer" className="lp-btn lp-btn-dark lp-btn-sm">Get the app</a>
@@ -63,6 +63,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
         <div className="lp-footer-cols">
           <div><b>Product</b><a href="#features">Features</a><a href="#demo">GST calculator</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a></div>
           <div><b>Get Billket</b><a href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer">Android app</a><span className="lp-muted-link">iPhone app · coming soon</span><Link to={appHref}>{signedIn ? 'Web dashboard' : 'Web sign in'}</Link></div>
+          <div><b>Help</b><Link to="/docs">Billket Docs</Link><Link to="/docs/getting-started/quickstart">Quickstart</Link><Link to="/docs/troubleshooting/connection-problems">Troubleshooting</Link><Link to="/docs/changelog">What's new</Link></div>
           <div><b>Legal</b><Link to="/privacy">Privacy Policy</Link><Link to="/terms">Terms of Service</Link><Link to="/account-deletion">Delete your account</Link></div>
         </div>
       </div>
