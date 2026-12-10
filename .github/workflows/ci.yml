@@ -52,6 +52,8 @@ jobs:
       - run: flutter pub get
       - name: Analyze (errors and warnings fail the build)
         run: flutter analyze --no-fatal-infos
+      - name: Download Flutter's fonts (the small-phone layout test measures real text)
+        run: flutter precache --universal --no-android --no-ios
       - name: Tests
         run: flutter test
 
