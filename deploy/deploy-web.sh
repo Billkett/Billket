@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Deploys the Billket website (billket.com, app.billket.com) to AWS Amplify Hosting.
+# Deploys the Billket website to AWS Amplify Hosting:
+#   https://www.billket.com (main address) and https://app.billket.com.
+#   billket.com (no www) is redirected to www by nginx on the API server
+#   (/etc/nginx/sites-available/zz-billket-apex.conf), because Hostinger DNS
+#   cannot point a bare domain at Amplify.
 #
 # What it does, stopping at the first failure:
 #   1. checks, type-checks, lints and tests the web app
@@ -17,9 +21,6 @@ BRANCH="${AMPLIFY_BRANCH:-main}"
 REGION="${AWS_REGION:-ap-south-1}"
 
 cd "$(dirname "$0")/../web"
-export VITE_API_BASE_URL=https://api.billket.com
-export VITE_ALLOW_INSECURE_HTTP=false
-export VITE_PUBLIC_SITE_URL=https://billket.com
 
 step() { echo; echo "==> $*"; }
 
@@ -32,7 +33,11 @@ npm test
 
 step "2/4 Production build"
 rm -rf dist
-npm run build
+# Live settings only for the build (the tests use their own defaults).
+VITE_API_BASE_URL=https://api.billket.com \
+VITE_ALLOW_INSECURE_HTTP=false \
+VITE_PUBLIC_SITE_URL=https://www.billket.com \
+  npm run build
 
 step "3/4 No local addresses in the build"
 # A real local server always has a port (localhost:4000, 10.0.2.2:4000, ...).

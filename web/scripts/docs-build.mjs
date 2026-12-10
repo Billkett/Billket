@@ -227,4 +227,7 @@ const entries = [...existing.map(loc => `  <url><loc>${loc}</loc></url>`),
   `  <url><loc>${site}${DOCS_BASE}</loc></url>`,
   ...published.map(a => `  <url><loc>${site}${a.route}</loc><lastmod>${a.data.lastUpdated}</lastmod></url>`)]
 fs.writeFileSync(path.join(dist, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join('\n')}\n</urlset>\n`)
+// robots.txt points at the sitemap on the site's real address (VITE_PUBLIC_SITE_URL).
+const robotsFile = path.join(dist, 'robots.txt')
+if (fs.existsSync(robotsFile)) fs.writeFileSync(robotsFile, fs.readFileSync(robotsFile, 'utf8').replace(/^Sitemap: .*$/m, `Sitemap: ${site}/sitemap.xml`))
 console.log(`Billket Docs pre-rendered: ${published.length} articles, home, 404, sitemap (${entries.length} URLs)`)
