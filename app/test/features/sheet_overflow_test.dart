@@ -62,8 +62,18 @@ void main() {
         '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts',
       File(Platform.resolvedExecutable).parent.parent.parent.uri.resolve('material_fonts').toFilePath(),
     ];
+    // File names differ in case between Flutter installs (Roboto-Regular.ttf
+    // vs roboto-regular.ttf), and Linux file names are case-sensitive.
+    File? fontFile(String dir, String name) {
+      final folder = Directory(dir);
+      if (!folder.existsSync()) return null;
+      for (final entity in folder.listSync()) {
+        if (entity is File && entity.uri.pathSegments.last.toLowerCase() == name) return entity;
+      }
+      return null;
+    }
     final fonts = candidates.firstWhere(
-      (dir) => File('$dir/roboto-regular.ttf').existsSync(),
+      (dir) => fontFile(dir, 'roboto-regular.ttf') != null,
       orElse: () => throw StateError(
           'Flutter material_fonts not found (tried ${candidates.join(', ')}); '
           'without real fonts this layout test would measure square placeholder letters.'),
@@ -71,15 +81,15 @@ void main() {
     for (final family in ['Roboto', 'Inter']) {
       final loader = FontLoader(family);
       for (final f in ['roboto-regular.ttf', 'roboto-medium.ttf', 'roboto-bold.ttf', 'roboto-black.ttf']) {
-        final file = File('$fonts/$f');
-        if (file.existsSync()) {
+        final file = fontFile(fonts, f);
+        if (file != null) {
           loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
         }
       }
       await loader.load();
     }
-    final icons = File('$fonts/materialicons-regular.otf');
-    if (icons.existsSync()) {
+    final icons = fontFile(fonts, 'materialicons-regular.otf');
+    if (icons != null) {
       await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
     }
   });
