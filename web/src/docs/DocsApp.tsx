@@ -1,3 +1,5 @@
+import { StatusArt } from '../components/StatusArt'
+import '../components/StatusScreen.css'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, BookOpen, ChevronDown, ChevronRight, ExternalLink, Menu, Search, X } from 'lucide-react'
@@ -405,14 +407,16 @@ function Lightbox({ src, alt, onClose }: { src: string; alt: string; onClose: ()
 
 function NotFound({ path, onSearch }: { path: string; onSearch: (seed?: string) => void }) {
   useEffect(() => { setHead('Page not found — Billket Docs', 'This Billket Docs page does not exist.', path, 'noindex, follow') }, [path])
-  const guess = path.split('/').pop()?.replace(/-/g, ' ') ?? ''
+  const guess = path.endsWith('/404.html') ? '' : path.split('/').pop()?.replace(/-/g, ' ') ?? ''
   const suggestions = useMemo(() => {
     const words = guess.split(' ').filter(w => w.length > 2)
     return manifest.filter(d => words.some(w => d.route.includes(w) || d.title.toLowerCase().includes(w))).slice(0, 5)
   }, [guess])
   return <main id="docs-main" className="docs-main docs-notfound" tabIndex={-1}>
+    <div className="docs-notfound-art"><StatusArt kind="not-found" /></div>
+    <p className="ss-eyebrow">Error 404</p>
     <h1>We couldn’t find that page</h1>
-    <p>The address <code>{path}</code> isn’t part of Billket Docs. It may have moved, or the link may be mistyped.</p>
+    <p>{path.endsWith('/404.html') ? 'That page' : <>The address <code>{path}</code></>} isn’t part of Billket Docs. It may have moved, or the link may be mistyped.</p>
     {suggestions.length > 0 && <><h2>Did you mean</h2><ul className="docs-link-list">{suggestions.map(d => <li key={d.route}><Link to={d.route}>{d.title}</Link><span>{d.description}</span></li>)}</ul></>}
     <p className="docs-notfound-actions"><button type="button" className="docs-button" onClick={() => onSearch(guess)}><Search size={16} aria-hidden="true" /> Search the docs</button><Link className="docs-button docs-button-quiet" to={DOCS_BASE}>Go to the docs home</Link></p>
   </main>

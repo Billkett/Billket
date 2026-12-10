@@ -1,7 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { CloudOff, RefreshCw, WifiOff } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, CONNECTION_EVENT, currentConnection, reportConnection, type ConnectionState } from '../lib/api'
+import { StatusScreen } from './StatusScreen'
 import './ConnectionGate.css'
 
 /**
@@ -62,15 +63,21 @@ export function ConnectionGate() {
   const offline = state === 'offline'
   return <div className="conn-gate" role="alertdialog" aria-modal="true" aria-labelledby="conn-title" aria-describedby="conn-desc">
     <div className="conn-card">
-      <div className={`conn-icon ${offline ? 'is-offline' : ''}`}>{offline ? <WifiOff size={26} /> : <CloudOff size={26} />}</div>
-      <h2 id="conn-title">{offline ? 'You’re not connected to the internet' : 'We’re having trouble connecting to Billket'}</h2>
-      <p id="conn-desc">{offline
-        ? 'Billket requires an internet connection. Please reconnect to continue.'
-        : 'Your internet seems to be working, but Billket is not answering right now. Please try again in a moment.'}</p>
-      <p className="conn-note">Anything you were typing is still on the page, but it has <b>not</b> been saved. Save it again once you’re back online.</p>
-      <button className="conn-retry" onClick={() => { attempt.current = 0; void check() }} disabled={checking}>
-        <RefreshCw size={16} className={checking ? 'conn-spin' : undefined} />{checking ? 'Checking…' : 'Try again'}
-      </button>
+      <StatusScreen
+        art={offline ? 'offline' : 'unreachable'}
+        layout="card"
+        titleId="conn-title"
+        descriptionId="conn-desc"
+        title={offline ? 'You’re not connected to the internet' : 'We’re having trouble connecting to Billket'}
+        actions={<button type="button" className="ss-btn conn-retry" onClick={() => { attempt.current = 0; void check() }} disabled={checking}>
+          <RefreshCw size={16} className={checking ? 'conn-spin' : undefined} aria-hidden="true" />{checking ? 'Checking…' : 'Try again'}
+        </button>}
+        footer={<p className="ss-note">Anything you were typing is still on the page, but it has <b>not</b> been saved. Save it again once you’re back online.</p>}
+      >
+        <p>{offline
+          ? 'Billket requires an internet connection. Please reconnect to continue.'
+          : 'Your internet seems to be working, but Billket is not answering right now. Please try again in a moment.'}</p>
+      </StatusScreen>
     </div>
   </div>
 }

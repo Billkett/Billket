@@ -2,7 +2,7 @@ import { ConnectionGate } from './components/ConnectionGate'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider, useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, ArrowDownLeft, DatabaseBackup, History, BarChart3, Boxes, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, CornerDownLeft, CreditCard, FileCheck2, FileText, Landmark, LayoutDashboard, LogOut, Menu, ReceiptIndianRupee, Search, Settings2, ShieldCheck, ShoppingCart, Sparkles, Users, Wallet, X } from 'lucide-react'
+import { Activity, ArrowDownLeft, DatabaseBackup, History, BarChart3, Boxes, Building2, Check, ChevronDown, ChevronRight, ClipboardList, CornerDownLeft, CreditCard, FileCheck2, FileText, Landmark, LayoutDashboard, LogOut, Menu, ReceiptIndianRupee, Search, Settings2, ShieldCheck, ShoppingCart, Users, Wallet, X } from 'lucide-react'
 import './styles.css'
 import { api, ApiError, PLAN_REQUIRED_EVENT, type Business, type Session, type SubscriptionStatus } from './lib/api'
 import { useLiveUpdates } from './lib/liveUpdates'
@@ -36,7 +36,8 @@ const Reminders = lazy(() => import('./components/Reminders').then(module => ({ 
 const CompliancePage = lazy(() => import('./features/compliance/CompliancePage').then(module => ({ default: module.CompliancePage })))
 import { LandingPage } from './features/marketing/LandingPage'
 import { LEGAL_PATHS } from './features/legal/legalConfig'
-import { onAppAddress, siteRedirect } from './lib/sites'
+import { isAppPath, onAppAddress, onSiteAddress, siteRedirect } from './lib/sites'
+import { NotFoundPage, WorkspaceNotFound } from './components/NotFoundPage'
 import { clearPendingPlan, pendingPlan, rememberPlan } from './lib/pendingPlan'
 import { setMonitoringUser } from './lib/monitoring'
 
@@ -120,10 +121,12 @@ function Application() {
     {loc.pathname === '/privacy' ? <PrivacyPage /> : loc.pathname === '/terms' ? <TermsPage /> : <AccountDeletionPage session={session} onSession={next => { if (!next) queryClient.clear(); setSession(next) }} />}
   </Suspense>
   if (loc.pathname === '/home') return <LandingPage signedIn={!!session} />
+  // The website (www) never shows a workspace screen, even after signing in there to delete an account.
+  if (onSiteAddress()) return loc.pathname === '/' ? <LandingPage signedIn={!!session} /> : <NotFoundPage path={loc.pathname} />
   if (!session) {
     // app.billket.com starts at sign-in; the marketing home page lives on www.
     if (loc.pathname === '/') return onAppAddress() ? <Navigate to="/login" replace /> : <LandingPage />
-    if (loc.pathname !== '/login') return <Navigate to="/login" replace />
+    if (loc.pathname !== '/login') return isAppPath(loc.pathname) ? <Navigate to="/login" replace /> : <NotFoundPage path={loc.pathname} />
     return <Login onLogin={s => { api.saveSession(s); setSession(s); nav('/') }} />
   }
   if (loc.pathname === '/login') return <Navigate to="/" replace />
@@ -180,7 +183,7 @@ function Application() {
         <Route path="/activity" element={gate('Link a business to see its activity.', business => <ActivityPage business={business} />)} />
         <Route path="/import" element={gate('Link a business to import data.', business => <ImportPage business={business} />)} />
         <Route path="/compliance" element={gate('Link a business to manage compliance documents.', business => <CompliancePage business={business} />)} />
-        <Route path="*" element={<WorkspaceGate subscription={subscription.data} loading={subscription.isLoading} error={subscription.error} onRetry={() => subscription.refetch()}><PlannedPage page={page?.label ?? 'Workspace'} /></WorkspaceGate>} />
+        <Route path="*" element={<WorkspaceNotFound path={loc.pathname} onHome={() => nav('/')} />} />
       </Routes></Suspense></div>
     </main>
     {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} onGo={path => { setPaletteOpen(false); setDrawer(false); nav(path) }} />}
@@ -254,10 +257,6 @@ function Dashboard({ business, isLoading, error, onRetry, subscription, subscrip
   if (error) return <div className="state-card error-state"><Activity size={26}/><h3>We couldn’t load your businesses</h3><p>{error instanceof ApiError ? error.message : 'Check your API connection and try again.'}</p><button className="secondary-button" onClick={onRetry}>Try again</button></div>
   if (!business) return <div className="state-card"><div className="empty-icon"><Building2 size={24}/></div><h3>No business linked to this account</h3><p>Your account is signed in, but the API did not return a business. Ask an administrator to check your access.</p></div>
   return <WorkspaceGate subscription={subscription} loading={subscriptionLoading} error={subscriptionError} onRetry={onSubscriptionRetry}><DashboardPage business={business} businessId={business.id} ownerName={ownerName} /></WorkspaceGate>
-}
-
-function PlannedPage({ page }: { page: string }) {
-  return <div className="planned-page"><div className="planned-icon"><Sparkles size={24}/></div><div className="eyebrow"><span/> Billket web</div><h1>Page not found</h1><p>There’s no page at this address{page && page !== 'Workspace' ? ` (${page})` : ''}. It may have moved, or the link may be mistyped.</p><button className="secondary-button" onClick={() => history.back()}><ChevronLeft size={16}/> Go back</button></div>
 }
 
 function canUseWeb(tier?: string, expired?: boolean) { return !expired && ['silver', 'gold', 'business_pro'].includes((tier ?? '').toLowerCase()) }

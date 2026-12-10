@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appLink, onAppAddress, siteRedirect, websiteLink } from './sites'
+import { appLink, isAppPath, onAppAddress, onSiteAddress, siteRedirect, websiteLink } from './sites'
 
 const sites = { site: 'https://www.billket.com', app: 'https://app.billket.com' }
 const go = (href: string) => siteRedirect(href, sites)
@@ -16,6 +16,19 @@ describe('website and app addresses', () => {
     expect(go('https://www.billket.com/sales/123')).toBe('https://app.billket.com/sales/123')
     expect(go('https://www.billket.com/login?plan=gold')).toBe('https://app.billket.com/login?plan=gold')
     expect(go('https://www.billket.com/subscription?plan=silver#pay')).toBe('https://app.billket.com/subscription?plan=silver#pay')
+  })
+
+  it('keeps unknown addresses on www so the website can say "page not found"', () => {
+    for (const path of ['/nothing-here', '/pricing-old', '/admin', '/salesman']) {
+      expect(go(`https://www.billket.com${path}`)).toBeNull()
+    }
+    expect(isAppPath('/sales')).toBe(true)
+    expect(isAppPath('/sales/123/')).toBe(true)
+    expect(isAppPath('/salesman')).toBe(false)
+    expect(isAppPath('/')).toBe(false)
+    expect(onSiteAddress('https://www.billket.com/x', sites)).toBe(true)
+    expect(onSiteAddress('https://app.billket.com/x', sites)).toBe(false)
+    expect(onSiteAddress('http://localhost:5173/x', sites)).toBe(false)
   })
 
   it('keeps the app on app.billket.com and sends website pages to www', () => {

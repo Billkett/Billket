@@ -22,6 +22,15 @@ function isWebsitePath(path: string) {
     path === '/docs' || path.startsWith('/docs/')
 }
 
+/** Pages of the web app (sign-in and every workspace screen, including deeper paths like /sales/123). */
+const APP_SECTIONS = ['/login', '/sales', '/parties', '/inventory', '/banking', '/payments', '/purchases', '/quotations',
+  '/orders', '/delivery', '/returns', '/reports', '/staff', '/subscription', '/settings', '/activity', '/import', '/compliance']
+
+export function isAppPath(path: string) {
+  const clean = path.replace(/\/+$/, '') || '/'
+  return APP_SECTIONS.some(section => clean === section || clean.startsWith(`${section}/`))
+}
+
 /** Paths that work on both addresses (deleting an account may use the app's sign-in). */
 function isSharedPath(path: string) {
   return path === '/account-deletion' || path === '/robots.txt' || path === '/sitemap.xml'
@@ -38,8 +47,8 @@ export function siteRedirect(href: string, sites: Sites = { site: PUBLIC_SITE_UR
   const path = url.pathname.replace(/\/+$/, '') || '/'
   const rest = `${url.pathname}${url.search}${url.hash}`
   if (url.host === site.host) {
-    if (isWebsitePath(path) || isSharedPath(path)) return null
-    return `${app.origin}${rest}`
+    // App pages move to the app. Anything else unknown stays here and shows the website's "page not found".
+    return isAppPath(path) ? `${app.origin}${rest}` : null
   }
   if (url.host === app.host) {
     if (path === '/' || isSharedPath(path) || !isWebsitePath(path)) return null
@@ -54,6 +63,15 @@ export function onAppAddress(href = window.location.href, sites: Sites = { site:
   try {
     const app = new URL(sites.app)
     return new URL(href).host === app.host && new URL(sites.site).host !== app.host
+  } catch { return false }
+}
+
+/** True on the website address when the website and the app are split: no workspace screen is ever shown here. */
+export function onSiteAddress(href = window.location.href, sites: Sites = { site: PUBLIC_SITE_URL, app: APP_URL }) {
+  if (!sites.site || !sites.app) return false
+  try {
+    const site = new URL(sites.site)
+    return new URL(href).host === site.host && new URL(sites.app).host !== site.host
   } catch { return false }
 }
 

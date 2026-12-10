@@ -302,3 +302,11 @@
   .docs-article { max-width: none; }
   .docs-prose a::after { content: ' (' attr(href) ')'; color: #475569; font-size: .85em; }
 }
+
+/* Page not found: animated art (components/StatusArt.tsx) above the message. */
+.docs-notfound { text-align: center; }
+.docs-notfound-art { width: min(300px, 80%); margin: 8px auto 6px; }
+.docs-notfound-art svg { display: block; width: 100%; height: auto; overflow: visible; }
+.docs-notfound .ss-eyebrow { font-family: inherit; }
+.docs-notfound .docs-link-list { text-align: left; }
+.docs-notfound-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
