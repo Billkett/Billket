@@ -12,7 +12,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, { faile
     return <div role="alert">
       <StatusScreen
         art="error"
-        eyebrow="Unexpected error"
+        eyebrow="Error 500"
         title="Something went wrong"
         actions={<><button type="button" className="ss-btn" onClick={() => window.location.reload()}>Reload the page</button><a className="ss-btn ss-btn-quiet" href="/">Go to the start</a></>}
         footer={<p className="ss-note">Everything you had already saved is safe on Billket’s servers. Anything not yet saved on this page may need to be entered again. If this keeps happening, contact Billket support.</p>}
