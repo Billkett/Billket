@@ -60,6 +60,7 @@ test('API: per-user limit applies across IPs', async () => {
 test('CORS: own domains allowed, other sites refused, apps (no Origin) unaffected', async () => {
   assert.equal(isAllowedOrigin(undefined), true);
   assert.equal(isAllowedOrigin('https://api.billket.com'), true);
+  assert.equal(isAllowedOrigin('https://app.billket.com'), true);
   assert.equal(isAllowedOrigin('https://www.billket.com'), true);
   assert.equal(isAllowedOrigin('https://evil.example'), false);
 

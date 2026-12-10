@@ -58,7 +58,7 @@ export const userRequestLimiter = new RequestRateLimiter(envInt('RATE_LIMIT_USER
 /** Browser origins allowed to call the API. Mobile apps send no Origin. */
 export const allowedOrigins = new Set(
   (process.env.CORS_ORIGINS ??
-    'https://api.billket.com,https://billket.com,https://www.billket.com')
+    'https://api.billket.com,https://billket.com,https://www.billket.com,https://app.billket.com')
     .split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean),
