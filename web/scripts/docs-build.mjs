@@ -172,11 +172,9 @@ function page({ route, title, description, body, robots = 'index, follow', jsonL
     `<link rel="canonical" href="${site}${route}" />`,
     `<meta name="robots" content="${robots}" />`,
     `<meta property="og:type" content="article" />`,
-    `<meta property="og:site_name" content="Billket Docs" />`,
     `<meta property="og:title" content="${esc(title)}" />`,
     `<meta property="og:description" content="${esc(description)}" />`,
     `<meta property="og:url" content="${site}${route}" />`,
-    `<meta name="twitter:card" content="summary" />`,
     jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : '',
   ].filter(Boolean).join('\n    ')
   const html = template
