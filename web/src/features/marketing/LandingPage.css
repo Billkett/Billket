@@ -86,10 +86,13 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
 .lp-hero-pill { background: rgba(255, 255, 255, 0.8); border: 1px solid var(--line); color: var(--brand); box-shadow: var(--shadow-xs); }
 .lp-hero h1 { margin: 22px 0 0; font-size: clamp(44px, 5.4vw, 76px); line-height: 1; }
 .lp-hero .lp-lead { max-width: 540px; }
-.lp-hero-ctas { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; margin-top: 34px; }
+/* The web button is exactly as wide as the two store buttons under it. */
+.lp-hero-ctas { display: flex; flex-direction: column; align-items: stretch; width: fit-content; max-width: 100%; gap: 12px; margin-top: 34px; }
+.lp-hero-ctas .lp-stores { flex-wrap: nowrap; }
+@media (max-width: 359px) { .lp-hero-ctas .lp-stores { flex-wrap: wrap; justify-content: center; } }
 /* Main call to action: Billket's brand gradient, with a soft light sweep on hover. */
 .lp-btn-hero {
-  position: relative; overflow: hidden; isolation: isolate; min-height: 58px; padding: 0 32px; gap: 10px; font-size: 17px; font-weight: 700; color: #fff;
+  position: relative; overflow: hidden; isolation: isolate; min-height: 56px; padding: 0 24px; border-radius: 14px; gap: 10px; font-size: 17px; font-weight: 700; color: #fff;
   background: linear-gradient(135deg, #1a237e 0%, #2e3192 48%, #3f51b5 100%);
   box-shadow: 0 16px 32px -14px rgba(46, 49, 146, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
@@ -458,7 +461,7 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
   .lp-hero-inner { grid-template-columns: 1fr; }
   .lp-hero-copy { text-align: center; }
   .lp-hero .lp-lead { margin-inline: auto; }
-  .lp-hero-ctas { align-items: center; }
+  .lp-hero-ctas { margin-inline: auto; }
   .lp-stage { max-width: 640px; width: 100%; margin: 12px auto 0; }
   .lp-invoice-flow { grid-template-columns: minmax(0, 1fr); max-width: 520px; margin-inline: auto; gap: 10px; }
   .lp-flow-step { min-height: 0; }
@@ -554,9 +557,7 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
   .lp-footer-cols a, .lp-footer-cols .lp-muted-link { display: flex; align-items: center; min-height: 40px; }
   .lp-footer-cols b { margin-bottom: 2px; }
   .lp-stores a { min-height: 48px; }
-  .lp-hero-ctas { gap: 14px; margin-top: 28px; }
-  .lp-btn-hero { width: 100%; max-width: 360px; }
-  .lp-hero-ctas .lp-stores { justify-content: center; }
+  .lp-hero-ctas { gap: 12px; margin-top: 28px; }
   .lp-cta-web { min-height: 44px; margin-top: 12px; }
   .lp-demo-remove { width: 36px; height: 36px; }
 }
