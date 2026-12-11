@@ -98,7 +98,7 @@ function Hero({ appHref, signedIn }: { appHref: string; signedIn: boolean }) {
         <h1>Run your business.<br/><span className="lp-gradient-text">Not your paperwork.</span></h1>
         <p className="lp-lead">Billket brings GST invoices, stock, parties, payments and compliance into one beautifully simple app — on your phone and on the web, always in sync.</p>
         <div className="lp-hero-ctas">
-          <a href={appHref} className="lp-btn lp-btn-hero">{signedIn ? 'Open dashboard' : 'Use Billket on the web'} <ArrowRight size={18}/></a>
+          <a href={appHref} className="lp-btn lp-btn-hero"><Monitor className="lp-btn-hero-icon" size={20} strokeWidth={2.2} aria-hidden="true"/>{signedIn ? 'Open dashboard' : 'Use Billket on the web'} <ArrowRight className="lp-btn-hero-arrow" size={18} aria-hidden="true"/></a>
           <StoreButtons/>
         </div>
       </div>

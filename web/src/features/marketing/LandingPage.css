@@ -105,8 +105,10 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
 .lp-btn-hero:hover::after { transform: translateX(100%); }
 .lp-btn-hero:active { transform: translateY(0) scale(0.98); }
 .lp-btn-hero:focus-visible { outline: 3px solid #a5b4fc; outline-offset: 3px; }
-.lp-btn-hero svg { transition: transform var(--dur) var(--ease); }
-.lp-btn-hero:hover svg { transform: translateX(4px); }
+.lp-btn-hero svg { flex: none; }
+.lp-btn-hero-icon { opacity: 0.95; }
+.lp-btn-hero-arrow { transition: transform var(--dur) var(--ease); }
+.lp-btn-hero:hover .lp-btn-hero-arrow { transform: translateX(4px); }
 
 /* Device stage */
 .lp-stage { --rx: 0deg; --ry: 0deg; --px: 0px; --py: 0px; position: relative; height: clamp(420px, 44vw, 540px); perspective: 1400px; animation: hero-in 1100ms 120ms var(--ease-out) both; }
