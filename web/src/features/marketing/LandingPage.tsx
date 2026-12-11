@@ -97,8 +97,10 @@ function Hero({ appHref, signedIn }: { appHref: string; signedIn: boolean }) {
         <span className="lp-pill lp-hero-pill"><ReceiptIndianRupee size={14}/> GST billing · Inventory · Payments</span>
         <h1>Run your business.<br/><span className="lp-gradient-text">Not your paperwork.</span></h1>
         <p className="lp-lead">Billket brings GST invoices, stock, parties, payments and compliance into one beautifully simple app — on your phone and on the web, always in sync.</p>
-        <div className="lp-hero-ctas"><StoreButtons/><a href={appHref} className="lp-btn lp-btn-ghost">{signedIn ? 'Open dashboard' : 'Use Billket on the web'} <ArrowRight size={16}/></a></div>
-        <ul className="lp-hero-ticks"><li><Check size={15}/> Free plan available</li><li><Check size={15}/> e-Invoice & e-Way bill ready</li><li><Check size={15}/> Phone and web, one account</li></ul>
+        <div className="lp-hero-ctas">
+          <a href={appHref} className="lp-btn lp-btn-hero">{signedIn ? 'Open dashboard' : 'Use Billket on the web'} <ArrowRight size={18}/></a>
+          <StoreButtons/>
+        </div>
       </div>
       <div className="lp-stage" ref={stage} aria-hidden="true">
         <div className="lp-stage-tilt">

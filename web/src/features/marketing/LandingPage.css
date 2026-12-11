@@ -86,10 +86,24 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
 .lp-hero-pill { background: rgba(255, 255, 255, 0.8); border: 1px solid var(--line); color: var(--brand); box-shadow: var(--shadow-xs); }
 .lp-hero h1 { margin: 22px 0 0; font-size: clamp(44px, 5.4vw, 76px); line-height: 1; }
 .lp-hero .lp-lead { max-width: 540px; }
-.lp-hero-ctas { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 18px; margin-top: 34px; }
-.lp-hero-ticks { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 26px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 14px; }
-.lp-hero-ticks li { display: inline-flex; align-items: center; gap: 6px; }
-.lp-hero-ticks svg { color: var(--success); }
+.lp-hero-ctas { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; margin-top: 34px; }
+/* Main call to action: Billket's brand gradient, with a soft light sweep on hover. */
+.lp-btn-hero {
+  position: relative; overflow: hidden; isolation: isolate; min-height: 58px; padding: 0 32px; gap: 10px; font-size: 17px; font-weight: 700; color: #fff;
+  background: linear-gradient(135deg, #1a237e 0%, #2e3192 48%, #3f51b5 100%);
+  box-shadow: 0 16px 32px -14px rgba(46, 49, 146, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.lp-btn-hero::after {
+  content: ''; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.22) 50%, transparent 70%);
+  transform: translateX(-100%); transition: transform 700ms var(--ease);
+}
+.lp-btn-hero:hover { color: #fff; transform: translateY(-2px); box-shadow: 0 22px 40px -16px rgba(46, 49, 146, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.18); }
+.lp-btn-hero:hover::after { transform: translateX(100%); }
+.lp-btn-hero:active { transform: translateY(0) scale(0.98); }
+.lp-btn-hero:focus-visible { outline: 3px solid #a5b4fc; outline-offset: 3px; }
+.lp-btn-hero svg { transition: transform var(--dur) var(--ease); }
+.lp-btn-hero:hover svg { transform: translateX(4px); }
 
 /* Device stage */
 .lp-stage { --rx: 0deg; --ry: 0deg; --px: 0px; --py: 0px; position: relative; height: clamp(420px, 44vw, 540px); perspective: 1400px; animation: hero-in 1100ms 120ms var(--ease-out) both; }
@@ -444,7 +458,7 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
   .lp-hero-inner { grid-template-columns: 1fr; }
   .lp-hero-copy { text-align: center; }
   .lp-hero .lp-lead { margin-inline: auto; }
-  .lp-hero-ctas, .lp-hero-ticks { justify-content: center; }
+  .lp-hero-ctas { align-items: center; }
   .lp-stage { max-width: 640px; width: 100%; margin: 12px auto 0; }
   .lp-invoice-flow { grid-template-columns: minmax(0, 1fr); max-width: 520px; margin-inline: auto; gap: 10px; }
   .lp-flow-step { min-height: 0; }
@@ -540,11 +554,14 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
   .lp-footer-cols a, .lp-footer-cols .lp-muted-link { display: flex; align-items: center; min-height: 40px; }
   .lp-footer-cols b { margin-bottom: 2px; }
   .lp-stores a { min-height: 48px; }
+  .lp-hero-ctas { gap: 14px; margin-top: 28px; }
+  .lp-btn-hero { width: 100%; max-width: 360px; }
+  .lp-hero-ctas .lp-stores { justify-content: center; }
   .lp-cta-web { min-height: 44px; margin-top: 12px; }
   .lp-demo-remove { width: 36px; height: 36px; }
 }
 @media (hover: none) {
-  .lp-tile:hover, .lp-plan:hover { transform: none; }
+  .lp-tile:hover, .lp-plan:hover, .lp-btn-hero:hover { transform: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -552,5 +569,6 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
   .lp-marquee-track { animation: none; }
   .lp-float, .lp-gradient-text,   .lp-stage-tilt, .lp-phone, .lp-float { transition: none; }
   .lp-flow-connector > span, .lp-flow-check { animation: none; }
+  .lp-btn-hero, .lp-btn-hero::after, .lp-btn-hero svg { transition: none; }
   .lp-float, .lp-gradient-text, .lp-sync-line span, .lp-mini-chart span, .lp-hero-copy, .lp-stage, .lp-tab-panel, .fv, .lp-demo-line { animation: none; }
 }
