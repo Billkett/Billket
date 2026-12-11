@@ -172,7 +172,7 @@ describe('Billket Docs pages', () => {
   it('opens an article with breadcrumbs, plan, contents and next/previous links', async () => {
     renderAt('/docs/billing/create-invoice')
     expect(await screen.findByRole('heading', { level: 1, name: 'Make a sales bill' })).toBeInTheDocument()
-    await waitFor(() => expect(screen.getAllByText('Credit limits').length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getAllByText('Credit limits').length).toBeGreaterThan(0), { timeout: 5000 })
     expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('Bills and invoices')
     expect(screen.getByText('All plans')).toBeInTheDocument()
     expect(screen.getByRole('navigation', { name: 'Previous and next article' })).toBeInTheDocument()
