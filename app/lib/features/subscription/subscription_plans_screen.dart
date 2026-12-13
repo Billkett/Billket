@@ -864,7 +864,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
       ['Tally XML Export', '❌', '❌', '✅', '✅', '✅'],
       ['P&L Financials', '❌', 'Basic', 'Basic', 'Advanced', 'Advanced'],
       ['Balance Sheet / Acct', '❌', '❌', '❌', '✅', '✅'],
-      ['Web app (browser)', '❌', '❌', '✅', '✅', '✅'],
+      ['Web app (browser)', '❌', '❌', '❌', '✅', '✅'],
       ['Companies Allowed', '1', '1', '2', '5', '10'],
       ['Staff Users', '1', '1', '2', '5', 'Unlimited'],
       ['Cloud backup files', '❌', '✅', '✅', '✅', '✅'],

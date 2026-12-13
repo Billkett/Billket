@@ -396,7 +396,7 @@ function SyncSection({ appHref }: { appHref: string }) {
         <p className="lp-lead">Create an invoice on your phone and it appears on the web dashboard moments later. Same account, same business, same numbers — everywhere.</p>
         <ul className="lp-sync-points"><li><Smartphone size={18}/><span><b>Android app</b>Quick billing at the counter</span></li><li><Monitor size={18}/><span><b>Web workspace</b>Big-screen review of sales, stock, parties and GST</span></li><li><RefreshCw size={18}/><span><b>Multi-device sync</b>Changes flow both ways automatically</span></li></ul>
         <a href={appHref} className="lp-btn lp-btn-dark">Open the web workspace <ArrowRight size={16}/></a>
-        <p className="lp-fine">Web workspace and multi-device sync are included from the Silver plan.</p>
+        <p className="lp-fine">Multi-device sync is included from Silver; the web workspace from Gold.</p>
       </div>
       <div className="lp-sync-visual" aria-hidden="true" data-reveal>
         <div className="lp-sync-device lp-sync-phone"><Smartphone size={26}/><b>INV-0143</b><span>₹6,490 · just now</span></div>
@@ -435,9 +435,9 @@ const FAQS = [
   ['Is there really a free plan?', 'Yes. The Free plan includes GST and non-GST billing for up to 10 sales invoices and 10 purchases a year, 50 customers, 50 suppliers and 100 items. Upgrade whenever you outgrow it.'],
   ['Does Billket work without the internet?', 'No. Billket is an online service: bills, stock and payments are saved to Billket’s servers as you work, which is what keeps every phone and the web in step. You need a working internet connection, on Wi-Fi or mobile data, on both the app and the web. If the connection drops, Billket tells you straight away and waits for it to come back before you continue.'],
   ['Can I generate e-Invoices and e-Way bills?', 'Yes. Connect your NIC credentials and Billket generates the IRN with a signed QR code, plus e-Way bills for goods movement. These are included from the Silver plan.'],
-  ['Can I use Billket on my computer?', 'Yes — sign in to the web workspace from any modern browser on Silver, Gold or Business Pro. There is no separate Windows app.'],
+  ['Can I use Billket on my computer?', 'Yes — sign in to the web workspace from any modern browser on Gold or Business Pro. There is no separate Windows app.'],
   ['Can my staff use it without seeing everything?', 'Yes. Add staff with their own mobile number and PIN, and choose what each role can see and do. Staff limits depend on your plan.'],
-  ['Is there an iPhone app?', 'The iPhone app is coming soon. In the meantime, iPhone users on Silver and above can use the web workspace in Safari.'],
+  ['Is there an iPhone app?', 'The iPhone app is coming soon. In the meantime, iPhone users on Gold and above can use the web workspace in Safari.'],
 ] as const
 
 function Faq() {

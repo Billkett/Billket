@@ -323,12 +323,11 @@ class SubscriptionService extends ChangeNotifier {
   bool get canAccessCustomerLoyalty =>
       !isExpired && _currentTier == SubscriptionTier.businessPro;
 
-  /// Billket on a computer or in a browser: Silver and higher
-  /// (Free and Starter use the phone app).
+  /// Billket on a computer or in a browser: Gold and higher
+  /// (Free, Starter and Silver use the phone app).
   bool get canAccessDesktop =>
       !isExpired &&
-      (_currentTier == SubscriptionTier.silver ||
-          _currentTier == SubscriptionTier.gold ||
+      (_currentTier == SubscriptionTier.gold ||
           _currentTier == SubscriptionTier.businessPro);
 
   bool get canExportExcel =>

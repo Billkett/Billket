@@ -66,7 +66,7 @@ export function SubscriptionPage({ business, status, loading }: { business?: Bus
       </div>
       {!loading && <div className="sub-current-meta">
         <div><CalendarClock size={16}/><span>{expired ? 'Expired' : daysLeft == null ? 'No expiry' : `${daysLeft} day${daysLeft === 1 ? '' : 's'} left`}</span></div>
-        <div><ShieldCheck size={16}/><span>{rank(current) >= 2 && !expired ? 'Web workspace included' : 'Web workspace needs Silver or above'}</span></div>
+        <div><ShieldCheck size={16}/><span>{rank(current) >= 3 && !expired ? 'Web workspace included' : 'Web workspace needs Gold or above'}</span></div>
         <div><CreditCard size={16}/><span>Secure payment by Razorpay · UPI, cards, net banking</span></div>
         <div><FileText size={16}/><span>Paid once a year, no automatic renewal · <a href="/terms#plans" target="_blank" rel="noopener">Terms</a> · <a href="/privacy#payments" target="_blank" rel="noopener">Privacy</a></span></div>
       </div>}

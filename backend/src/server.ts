@@ -2016,7 +2016,7 @@ app.addHook('preHandler', async (request, reply) => {
   const status = await getBusinessSubscriptionStatus(biz.id, prisma, { planOnly: true });
   if (!status.plan.features.windowsDesktop) {
     return reply.code(403).send({
-      error: 'Billket on computer needs the Silver plan or higher. Use the phone app, or upgrade.',
+      error: 'Billket on computer needs the Gold plan or higher. Use the phone app, or upgrade.',
       code: 'DESKTOP_PLAN_REQUIRED',
     });
   }

@@ -30,8 +30,8 @@ This table is built from the same plan settings Billket uses to decide what you 
 |---|---|
 | Are trying Billket, or make only a few bills a year | **Free** |
 | Run a small shop on one phone and want unlimited bills, quotations and returns | **Starter** |
-| Want the web app, a second user or phone, barcodes, e-invoices or bank management | **Silver** |
-| Have a bigger team, several businesses, need the balance sheet or near-expiry alerts | **Gold** |
+| Want a second user or phone, barcodes, e-invoices or bank management | **Silver** |
+| Want the web app, a bigger team, several businesses, the balance sheet or near-expiry alerts | **Gold** |
 | Need unlimited staff, items, customers and businesses | **Business Pro** |
 
 ## Limits

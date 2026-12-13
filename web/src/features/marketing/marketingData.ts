@@ -9,8 +9,8 @@ export type MarketingPlan = { tier: string; name: string; price: number; badge?:
 export const PLANS: MarketingPlan[] = [
   { tier: 'free', name: 'Free', price: 0, web: false, features: ['10 sales invoices & 10 purchases a year', '50 customers & 50 suppliers', '100 items with basic stock', 'GST & non-GST billing', '20 WhatsApp invoices a month'] },
   { tier: 'starter', name: 'Starter', price: 799, web: false, features: ['Unlimited sales & purchases', 'Returns, estimates & quotations', '500 customers & suppliers, 1,000 items', 'Basic P&L, Excel export & cloud backups', '500 WhatsApp invoices a month'] },
-  { tier: 'silver', name: 'Silver', price: 1699, badge: 'Most popular', web: true, features: ['Sales & purchase orders, delivery challans', 'Barcode scanning & low-stock alerts', 'E-invoice IRN & 10 e-way bills a month', 'Bank hub & Tally XML export', 'Multi-device sync, 2 companies & 2 users'] },
-  { tier: 'gold', name: 'Gold', price: 2999, badge: 'Best value', web: true, features: ['10,000 customers & 25,000 items', 'Unlimited e-way bills & restores', 'Full accounting, balance sheet & party P&L', '5 companies & 5 staff with advanced roles', 'Priority support'] },
+  { tier: 'silver', name: 'Silver', price: 1699, badge: 'Most popular', web: false, features: ['Sales & purchase orders, delivery challans', 'Barcode scanning & low-stock alerts', 'E-invoice IRN & 10 e-way bills a month', 'Bank hub & Tally XML export', 'Multi-device sync (phones), 2 companies & 2 users'] },
+  { tier: 'gold', name: 'Gold', price: 2999, badge: 'Best value', web: true, features: ['Billket web app on any computer', '10,000 customers & 25,000 items', 'Unlimited e-way bills & restores', 'Full accounting, balance sheet & party P&L', '5 companies & 5 staff with advanced roles', 'Priority support'] },
   { tier: 'business_pro', name: 'Business Pro', price: 4999, web: true, features: ['Everything in Gold, unlimited', 'Up to 10 business companies', 'Unlimited staff access', 'Dedicated relationship manager'] },
 ]
 

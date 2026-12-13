@@ -10,7 +10,7 @@ related: [/docs/getting-started/how-billket-works, /docs/billing/invoice-numberi
 keywords: [multiple devices, several phones, multi device, sync, counter, devices, second phone]
 ---
 
-From Silver, a business can be used on several phones and in the web app at the same time, for example two billing counters and the owner's phone.
+From Silver, a business can be used on several phones at the same time, for example two billing counters and the owner's phone. From Gold, the web app can be used alongside the phones too.
 
 ## How it works
 

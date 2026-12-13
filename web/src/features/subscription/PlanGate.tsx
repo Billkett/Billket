@@ -13,8 +13,8 @@ const WEB_GAINS = [
 const tierName = (tier: string) => PLANS.find(plan => plan.tier === tier)?.name ?? tier.replace('_', ' ')
 
 /**
- * Shown on the web to businesses on Free or Starter (or whose plan has ended): the web workspace is part
- * of Silver and above. Explains what the web adds, and goes straight to checkout for the chosen plan.
+ * Shown on the web to businesses on Free, Starter or Silver (or whose plan has ended): the web workspace is part
+ * of Gold and above. Explains what the web adds, and goes straight to checkout for the chosen plan.
  */
 export function PlanGate({ tier, expired = false }: { tier: string; expired?: boolean }) {
   const webPlans = PLANS.filter(plan => plan.web)
@@ -27,9 +27,9 @@ export function PlanGate({ tier, expired = false }: { tier: string; expired?: bo
         <h1 id="pg-title">{expired ? 'Renew to open your web workspace' : 'Run your business from any computer'}</h1>
         <p>{expired
           ? <>Your <b>{tierName(current)}</b> plan has ended. Your data is safe; renew to keep using the web workspace and paid features.</>
-          : <>This business is on the <b>{tierName(current)}</b> plan, which covers the Billket phone app. The web workspace comes with <b>Silver</b>, <b>Gold</b> and <b>Business Pro</b>.</>}</p>
+          : <>This business is on the <b>{tierName(current)}</b> plan, which covers the Billket phone app. The web workspace comes with <b>Gold</b> and <b>Business Pro</b>.</>}</p>
         <div className="pg-actions">
-          <NavLink className="pg-cta" to={`/subscription?plan=${renewable ? current : 'silver'}`}>{renewable ? `Renew ${tierName(current)}` : 'Upgrade to Silver'} <ArrowRight size={17}/></NavLink>
+          <NavLink className="pg-cta" to={`/subscription?plan=${renewable ? current : 'gold'}`}>{renewable ? `Renew ${tierName(current)}` : 'Upgrade to Gold'} <ArrowRight size={17}/></NavLink>
           <a className="pg-ghost" href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer"><Smartphone size={16}/> Keep billing in the app</a>
         </div>
         <small className="pg-note">Prices are before 18% GST, added at payment. What you paid for your current plan counts towards the new one.</small>

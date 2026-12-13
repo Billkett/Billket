@@ -155,6 +155,29 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
    ========================================================================== */
 .app-frame { min-height: 100vh; }
 
+/* Full-screen plan page (plan without the web): no menu, just the brand and sign out */
+.gate-frame { min-height: 100vh; display: flex; flex-direction: column; background: var(--canvas); }
+.gate-bar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; padding: 10px clamp(16px, 4vw, 40px); background: rgba(255, 255, 255, 0.88); backdrop-filter: saturate(180%) blur(16px); -webkit-backdrop-filter: saturate(180%) blur(16px); border-bottom: 1px solid var(--line); }
+.gate-brand { display: inline-flex; align-items: center; gap: 9px; color: var(--ink); text-decoration: none; }
+.gate-brand img { width: 32px; height: 32px; object-fit: contain; }
+.gate-brand b { font-size: 21px; font-weight: 850; letter-spacing: -0.035em; }
+.gate-brand b em { font-style: normal; color: var(--brand); }
+.gate-bar-actions { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.gate-bar-actions .business-switcher { margin: 0; width: 230px; max-width: 42vw; }
+.gate-link { padding: 8px 12px; border-radius: 10px; color: var(--brand); font-size: 14px; font-weight: 600; text-decoration: none; }
+.gate-link:hover { background: var(--surface-3); }
+.gate-signout { display: inline-flex; align-items: center; gap: 7px; height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink-2); font-size: 14px; font-weight: 600; cursor: pointer; transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease); }
+.gate-signout:hover { border-color: var(--line-strong); background: var(--surface-3); }
+.gate-main { flex: 1; width: 100%; max-width: 1240px; margin: 0 auto; padding: clamp(18px, 3vw, 36px) clamp(14px, 4vw, 40px) 56px; box-sizing: border-box; }
+@media (max-width: 560px) {
+  .gate-signout span, .gate-link { display: none; }
+  .gate-signout { width: 40px; padding: 0; justify-content: center; }
+  .gate-bar-actions .business-switcher { width: 170px; }
+  .gate-bar .business-meta small { display: none; }
+  .gate-bar .business-select { padding: 6px 8px; }
+  .gate-brand b { font-size: 19px; }
+}
+
 .sidebar {
   position: fixed; z-index: 30; inset: 0 auto 0 0; width: var(--sidebar-w);
   display: flex; flex-direction: column; padding: 18px 14px 14px;
@@ -193,7 +216,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .business-menu button > svg { color: var(--brand); }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }
 
-.nav-list { flex: 1; overflow: auto; margin: 0 -6px; padding: 0 6px; }
+.nav-list { flex: 1; overflow: auto; overscroll-behavior: contain; margin: 0 -6px; padding: 0 6px; }
 .nav-group { margin: 14px 0 4px; }
 .nav-group > p { margin: 0 10px 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .nav-link {

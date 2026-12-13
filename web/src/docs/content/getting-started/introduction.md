@@ -10,7 +10,7 @@ related: [/docs/getting-started/quickstart, /docs/getting-started/how-billket-wo
 keywords: [about, overview, features, introduction]
 ---
 
-Billket helps a shop or small business make bills, keep track of stock, collect money and prepare GST returns. You can use it on an Android phone, and on paid plans from Silver upwards, in a web browser on your computer as well.
+Billket helps a shop or small business make bills, keep track of stock, collect money and prepare GST returns. You can use it on an Android phone, and on the Gold and Business Pro plans, in a web browser on your computer as well.
 
 ## Who Billket is for
 
@@ -41,7 +41,7 @@ What you can use depends on your plan. See [Plans and limits](/docs/plans/plans-
 ## Where you can use Billket
 
 - **Android app:** on every plan, including Free.
-- **Web app:** in a browser such as Chrome or Edge, on Silver, Gold and Business Pro. It works on a computer, a tablet or a phone's browser.
+- **Web app:** in a browser such as Chrome or Edge, on Gold and Business Pro. It works on a computer, a tablet or a phone's browser.
 
 Both show the same business, because your records are kept on Billket's servers rather than on one device. There is no iPhone app at the moment.
 

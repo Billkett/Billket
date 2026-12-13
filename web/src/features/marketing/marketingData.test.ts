@@ -22,7 +22,7 @@ describe('landing page GST demo', () => {
     expect(totals.total).toBe(389_499)
   })
 
-  it('keeps web access aligned with the Silver-and-above server rule', () => {
-    expect(PLANS.filter(plan => plan.web).map(plan => plan.tier)).toEqual(['silver', 'gold', 'business_pro'])
+  it('keeps web access aligned with the Gold-and-above server rule', () => {
+    expect(PLANS.filter(plan => plan.web).map(plan => plan.tier)).toEqual(['gold', 'business_pro'])
   })
 })

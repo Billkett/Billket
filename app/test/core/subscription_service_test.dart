@@ -148,9 +148,9 @@ void main() {
       expect(sub.canAddStaffUser(1), true);
       expect(sub.canAddStaffUser(2), false);
 
-      // Accounting still locked (Gold+); computer/browser use is open from Silver
+      // Accounting and computer/browser use are Gold and up; Silver is phones only
       expect(sub.canAccessAccountingModule, false);
-      expect(sub.canAccessDesktop, true);
+      expect(sub.canAccessDesktop, false);
     });
 
     test('Gold Plan unlocks Desktop, Full Accounting, 10k customers, 25k items, 5 companies', () async {

@@ -26,7 +26,7 @@
       "title": "Where you can use Billket",
       "rows": [
         { "label": "Android app", "source": "features.android", "values": [true, true, true, true, true] },
-        { "label": "Web app in a browser", "source": "features.windowsDesktop", "values": [false, false, true, true, true] },
+        { "label": "Web app in a browser", "source": "features.windowsDesktop", "values": [false, false, false, true, true] },
         { "label": "Several phones on one business", "source": "features.multiDeviceSync", "values": [false, false, true, true, true] }
       ]
     },

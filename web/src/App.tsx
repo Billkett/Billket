@@ -37,7 +37,7 @@ const CompliancePage = lazy(() => import('./features/compliance/CompliancePage')
 import { LandingPage } from './features/marketing/LandingPage'
 import { LEGAL_PATHS } from './features/legal/legalConfig'
 import { staffCan } from './lib/staff'
-import { isAppPath, onAppAddress, onSiteAddress, siteRedirect } from './lib/sites'
+import { isAppPath, onAppAddress, onSiteAddress, siteRedirect, websiteLink } from './lib/sites'
 import { NotFoundPage, WorkspaceNotFound } from './components/NotFoundPage'
 import { clearPendingPlan, pendingPlan, rememberPlan } from './lib/pendingPlan'
 import { setMonitoringUser } from './lib/monitoring'
@@ -74,6 +74,26 @@ function App() {
 function Application() {
   const [session, setSession] = useState<Session | null>(() => api.session())
   const [drawer, setDrawer] = useState(false)
+  // Scrolling the side menu never scrolls the page behind it, even at the top or bottom of the menu.
+  const sidebarRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const aside = sidebarRef.current
+    if (!aside) return
+    const onWheel = (event: WheelEvent) => {
+      const list = aside.querySelector<HTMLElement>('.nav-list')
+      event.preventDefault()
+      if (list) list.scrollTop += event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
+    }
+    aside.addEventListener('wheel', onWheel, { passive: false })
+    return () => aside.removeEventListener('wheel', onWheel)
+  })
+  // The phone menu covers the page: keep the page still underneath while it is open.
+  useEffect(() => {
+    if (!drawer) return
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.body.style.overflow = previous }
+  }, [drawer])
   const [paletteOpen, setPaletteOpen] = useState(false)
   const nav = useNavigate()
   const loc = useLocation()
@@ -146,8 +166,29 @@ function Application() {
   const initial = (session.user.name || session.user.email || session.user.phone || 'U').slice(0, 1).toUpperCase()
   const tier = subscription.data?.tier
 
+  // A plan without the web (Free, Starter, Silver, or ended): a full-screen upgrade page, with no menu
+  // or workspace around it. Only the plans page, switching business and signing out stay available.
+  if (activeBusiness && subscription.data && !canUseWeb(tier, subscription.data.isExpired)) {
+    return <div className="gate-frame">
+      <header className="gate-bar">
+        <a className="gate-brand" href={websiteLink('/')}><img src="/billket-logo.png" alt="" /><b>Bill<em>ket</em></b></a>
+        <div className="gate-bar-actions">
+          {(businesses.data?.length ?? 0) > 1 && <BusinessSwitcher businesses={businesses.data ?? []} active={activeBusiness} loading={businesses.isLoading} onSelect={selectBusiness} />}
+          {loc.pathname === '/subscription' && <NavLink className="gate-link" to="/">Why upgrade</NavLink>}
+          <button className="gate-signout" onClick={() => void signOut()}><LogOut size={16}/><span>Sign out</span></button>
+        </div>
+      </header>
+      <ConnectionGate />
+      <main className="gate-main"><Suspense fallback={<PageSkeleton label="Loading plans" />}>
+        {loc.pathname === '/subscription'
+          ? <SubscriptionPage business={activeBusiness} status={subscription.data} loading={subscription.isLoading} />
+          : <PlanGate tier={tier ?? 'free'} expired={!!subscription.data.isExpired} />}
+      </Suspense></main>
+    </div>
+  }
+
   return <div className="app-frame">
-    <aside className={`sidebar ${drawer ? 'sidebar-open' : ''}`} aria-label="Workspace navigation">
+    <aside ref={sidebarRef} className={`sidebar ${drawer ? 'sidebar-open' : ''}`} aria-label="Workspace navigation">
       <div className="brand"><img src="/billket-logo.png" alt="Billket" /><div className="brand-copy"><b>Bill<em>ket</em></b><span>Smart Billing. Better Business.</span></div><button className="icon-button close-drawer" aria-label="Close navigation" onClick={() => setDrawer(false)}><X size={18}/></button></div>
       <BusinessSwitcher businesses={businesses.data ?? []} active={activeBusiness} loading={businesses.isLoading} onSelect={selectBusiness} />
       <nav className="nav-list">{groups.map(group => <section className="nav-group" key={group}><p>{group}</p>{links.filter(link => link.group === group).map(link => <NavLink onClick={() => setDrawer(false)} end={link.path === '/'} to={link.path} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} key={link.path}><link.icon size={18} strokeWidth={1.8}/><span>{link.label}</span>{!link.ready && <span className="soon-pill">Soon</span>}</NavLink>)}</section>)}</nav>
@@ -260,6 +301,6 @@ function Dashboard({ business, isLoading, error, onRetry, subscription, subscrip
   return <WorkspaceGate subscription={subscription} loading={subscriptionLoading} error={subscriptionError} onRetry={onSubscriptionRetry}><DashboardPage business={business} businessId={business.id} ownerName={ownerName} canViewCosts={canViewCosts} canViewPL={canViewPL} /></WorkspaceGate>
 }
 
-function canUseWeb(tier?: string, expired?: boolean) { return !expired && ['silver', 'gold', 'business_pro'].includes((tier ?? '').toLowerCase()) }
+function canUseWeb(tier?: string, expired?: boolean) { return !expired && ['gold', 'business_pro'].includes((tier ?? '').toLowerCase()) }
 
 export default App

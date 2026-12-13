@@ -113,7 +113,7 @@ mixin RebuildOnPlanChange<T extends StatefulWidget> on State<T> {
   }
 }
 
-/// Shown on a computer or in a browser when the plan is Free or Starter:
+/// Shown on a computer or in a browser when the plan is Free, Starter or Silver:
 /// those plans use Billket on the phone only.
 class DesktopPlanLockedScreen extends StatelessWidget {
   const DesktopPlanLockedScreen({super.key});
@@ -155,14 +155,14 @@ class DesktopPlanLockedScreen extends StatelessWidget {
                     child: Column(
                       children: [
                         const Text(
-                          'Billket on computer needs the Silver plan',
+                          'Billket on computer needs the Gold plan',
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: StitchColors.textPrimary),
                         ),
                         const SizedBox(height: 10),
                         Text(
                           'Your business is on the ${tier.displayName} plan, which works in the Billket phone app. '
-                          'Upgrade to Silver or higher to use Billket on a computer or in a browser. '
+                          'Upgrade to Gold or higher to use Billket on a computer or in a browser. '
                           'Your data is safe and stays the same on your phone.',
                           textAlign: TextAlign.center,
                           style: const TextStyle(fontSize: 14, height: 1.45, color: StitchColors.textSecondary),
@@ -185,7 +185,7 @@ class DesktopPlanLockedScreen extends StatelessWidget {
                             context,
                             featureName: 'Billket on computer',
                             description: 'Use Billket in a web browser on your computer.',
-                            requiredTier: SubscriptionTier.silver,
+                            requiredTier: SubscriptionTier.gold,
                           ),
                           icon: const Icon(Icons.workspace_premium_rounded),
                           label: const Text('See plans', style: TextStyle(fontWeight: FontWeight.w700)),

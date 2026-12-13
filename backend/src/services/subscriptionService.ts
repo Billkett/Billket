@@ -238,7 +238,7 @@ export const SUBSCRIPTION_PLANS: Record<string, PlanFeatureMatrix> = {
     },
     features: {
       android: true,
-      windowsDesktop: true, // computer / browser from Silver up (2026-12-03)
+      windowsDesktop: false, // web app in a browser is Gold and up (2026-12-13); Silver is phones only
       gstBilling: true,
       nonGstBilling: true,
       salesReturn: true,
