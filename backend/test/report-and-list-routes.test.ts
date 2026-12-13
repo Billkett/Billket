@@ -83,6 +83,13 @@ test('Reports, Home, reminders and the sales list are built on the server', asyn
     assert.equal(home.activeProducts, 1);
     assert.deepEqual(Object.keys(home.snapshots).sort(), ['month', 'today', 'week', 'year']);
     assert.equal(home.months.length, 6);
+    // The phone app's Home figures: sales/purchases/expenses with change pills, to collect / to pay.
+    assert.deepEqual(Object.keys(home.home).sort(), ['month', 'today', 'week', 'year']);
+    assert.equal(typeof home.home.month.trends.sales.formatted, 'string');
+    assert.equal(typeof home.home.year.profit, 'number');
+    assert.equal(home.home.year.salesHistory.length, 12);
+    assert.equal(typeof home.toCollect.total, 'number');
+    assert.equal(typeof home.toPay.partyCount, 'number');
   });
 
   await t.test('every report answers, and dated reports need a period', async () => {

@@ -1,5 +1,9 @@
 /** Home dashboard figures (shared by the server and the web app). */
-import type { Expense, Invoice, Payment, Product } from './model.js'
+import type { Expense, Invoice, Party, Payment, Product } from './model.js'
+import type { Doc } from './documents.js'
+import type { PurchaseBill } from './purchases.js'
+import { invoiceBalances } from './ledger.js'
+import { costOfSales } from './reports.js'
 
 export function summarizeDashboard(invoices: Invoice[], products: Product[], now: Date) {
   const monthStart = indiaMonthStart(now)
@@ -104,4 +108,187 @@ export function snapshotTotals(invoices: Invoice[], payments: Payment[], expense
     expenses: spent.reduce((sum, expense) => sum + amount(expense.amount), 0),
     expenseCount: spent.length,
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The phone app's Home screen, figure for figure (app/lib/data/repositories.dart: dashboardTotals,
+// dashboardPerformance, receivablesSummary, payablesSummary). Phones read a local ledger; here the same
+// numbers come from bills, payments, expenses, purchases and notes. Dates are compared as YYYY-MM-DD.
+
+export type Trend = { percent: number; formatted: string; negative: boolean; flat: boolean }
+
+/** The app's TrendInfo.compute. */
+export function trend(current: number, previous: number): Trend {
+  if (previous === 0) {
+    if (current > 0) return { percent: 100, formatted: '+100%', negative: false, flat: false }
+    if (current < 0) return { percent: -100, formatted: '-100%', negative: true, flat: false }
+    return { percent: 0, formatted: '0.0%', negative: false, flat: true }
+  }
+  const change = ((current - previous) / Math.abs(previous)) * 100
+  return { percent: change, formatted: `${change > 0 ? '+' : ''}${change.toFixed(1)}%`, negative: change < 0, flat: Math.abs(change) < 0.05 }
+}
+
+type DayRange = { from: string; to: string }
+const isoDay = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10)
+/** The India-time calendar day of a stored date ("2026-12-13", or a timestamp such as 2026-12-12T18:30:00Z). */
+const dayOf = (value: string) => {
+  if (!value) return ''
+  if (value.length <= 10) return value
+  const time = new Date(value).getTime()
+  return Number.isFinite(time) ? new Date(time + IST_OFFSET_MS).toISOString().slice(0, 10) : value.slice(0, 10)
+}
+const within = (value: string, range: DayRange) => { const d = dayOf(value); return d >= range.from && d <= range.to }
+
+/** Current and comparison periods, as dashboardPerformance picks them (India time; weeks start Monday). */
+export function homePeriods(timeframe: Timeframe, now: Date) {
+  const ist = new Date(now.getTime() + IST_OFFSET_MS)
+  const y = ist.getUTCFullYear(), m = ist.getUTCMonth(), d = ist.getUTCDate()
+  const today = isoDay(y, m, d)
+  let cur: DayRange, prev: DayRange, label: string, elapsed = 0
+  if (timeframe === 'week') {
+    const offset = (ist.getUTCDay() + 6) % 7
+    cur = { from: isoDay(y, m, d - offset), to: isoDay(y, m, d - offset + 6) }
+    prev = { from: isoDay(y, m, d - offset - 7), to: isoDay(y, m, d - offset - 1) }
+    label = 'vs last week'; elapsed = offset
+  } else if (timeframe === 'month') {
+    cur = { from: isoDay(y, m, 1), to: isoDay(y, m + 1, 0) }
+    prev = { from: isoDay(y, m - 1, 1), to: isoDay(y, m, 0) }
+    label = 'vs last month'; elapsed = d - 1
+  } else if (timeframe === 'year') {
+    cur = { from: `${y}-01-01`, to: `${y}-12-31` }
+    prev = { from: `${y - 1}-01-01`, to: `${y - 1}-12-31` }
+    label = 'vs last year'; elapsed = Math.round((Date.UTC(y, m, d) - Date.UTC(y, 0, 1)) / 86_400_000)
+  } else {
+    cur = { from: today, to: today }
+    prev = { from: isoDay(y, m, d - 1), to: isoDay(y, m, d - 1) }
+    label = 'vs yesterday'
+  }
+  // Like for like: "This month" on the 13th is compared with the first 13 days of last month.
+  if (timeframe !== 'today') {
+    const [py, pm, pd] = prev.from.split('-').map(Number)
+    const sameSpanEnd = isoDay(py, pm - 1, pd + elapsed)
+    if (sameSpanEnd < prev.to) prev = { ...prev, to: sameSpanEnd }
+  }
+  return { cur, prev, label, today }
+}
+
+export type HomeInput = {
+  invoices: Invoice[]; payments: Payment[]; expenses: Expense[]; products: Product[]
+  customers: Party[]; suppliers: Party[]; purchases: PurchaseBill[]; notes: Doc[]
+  partyUid: (party: Party) => string
+}
+
+const live = (invoice: Invoice) => invoice.status?.toLowerCase() !== 'cancelled'
+
+function periodFigures(input: HomeInput, range: DayRange) {
+  const bills = input.invoices.filter(invoice => live(invoice) && within(invoice.date, range))
+  const sales = bills.reduce((s, i) => s + (i.total || 0), 0)
+  const taxable = bills.reduce((s, i) => s + ((i.taxable ?? 0) > 0 ? i.taxable! : i.total || 0), 0)
+  const returns = input.notes.filter(n => n.kind === 'credit_note' && within(n.date, range)).reduce((s, n) => s + (n.taxable || n.subtotal || 0), 0)
+  let purchases = 0, expenses = 0
+  for (const e of input.expenses) {
+    if (!within(e.date, range)) continue
+    if (e.category === 'Purchase') purchases += e.amount || 0; else expenses += e.amount || 0
+  }
+  const cogs = costOfSales(bills, input.products)
+  const revenue = taxable - returns
+  return { sales, purchases, expenses, revenue, profit: revenue - cogs - expenses }
+}
+
+/** Daily (week, month) or monthly (year) sales and profit for the small charts, as the app draws them. */
+function history(input: HomeInput, timeframe: Timeframe, cur: DayRange) {
+  if (timeframe === 'today') return { sales: [], profit: [] }
+  const buckets: DayRange[] = []
+  const [y, m, d] = cur.from.split('-').map(Number)
+  if (timeframe === 'year') for (let i = 0; i < 12; i++) buckets.push({ from: isoDay(y, i, 1), to: isoDay(y, i + 1, 0) })
+  else { const days = timeframe === 'week' ? 7 : Number(cur.to.slice(8, 10)); for (let i = 0; i < days; i++) { const day = isoDay(y, m - 1, d + i); buckets.push({ from: day, to: day }) } }
+  const figures = buckets.map(bucket => periodFigures(input, bucket))
+  return { sales: figures.map(f => f.sales), profit: figures.map(f => f.profit) }
+}
+
+export type HomeSnapshot = {
+  sales: number; purchases: number; expenses: number; revenue: number; profit: number
+  trends: { sales: Trend; purchases: Trend; expenses: Trend; revenue: Trend; profit: Trend }
+  comparisonLabel: string; salesHistory: number[]; profitHistory: number[]
+}
+
+export function homeSnapshot(input: HomeInput, timeframe: Timeframe, now: Date): HomeSnapshot {
+  const { cur, prev, label } = homePeriods(timeframe, now)
+  const a = periodFigures(input, cur), b = periodFigures(input, prev)
+  const h = history(input, timeframe, cur)
+  return {
+    ...a,
+    trends: { sales: trend(a.sales, b.sales), purchases: trend(a.purchases, b.purchases), expenses: trend(a.expenses, b.expenses), revenue: trend(a.revenue, b.revenue), profit: trend(a.profit, b.profit) },
+    comparisonLabel: label, salesHistory: h.sales, profitHistory: h.profit,
+  }
+}
+
+const norm = (value?: string | null) => (value ?? '').trim().toLowerCase()
+
+/**
+ * "To collect": each active customer's running balance (opening + bills − receipts − credit notes, as on
+ * their statement), plus unpaid bills with no customer grouped by the name on the bill. A party is overdue
+ * when one of its unpaid bills is past its due date.
+ */
+export function receivablesSummary(input: HomeInput, today: string) {
+  const balances = invoiceBalances(input.invoices, input.payments)
+  const customers = input.customers.filter(c => !c.inactive)
+  const byId = new Map<string, Party>(), byUid = new Map<string, Party>(), byName = new Map<string, Party>()
+  for (const c of customers) { byId.set(c.id, c); byUid.set(input.partyUid(c), c); if (!byName.has(norm(c.name))) byName.set(norm(c.name), c) }
+  const balance = new Map<Party, number>(customers.map(c => [c, c.openingBalance ?? 0]))
+  const overdue = new Set<Party>()
+  const walkIns = new Map<string, { balance: number; overdue: boolean }>()
+  for (const invoice of input.invoices) {
+    if (!live(invoice)) continue
+    const owner = invoice.customerId ? byId.get(invoice.customerId) ?? byUid.get(invoice.customerId) : byName.get(norm(invoice.customerName))
+    const open = balances.get(invoice.id)?.outstanding ?? 0
+    const late = open > 0 && !!invoice.dueDate && dayOf(invoice.dueDate) < today
+    if (owner) { balance.set(owner, (balance.get(owner) ?? 0) + (invoice.total || 0)); if (late) overdue.add(owner); continue }
+    if (invoice.customerId || open <= 0) continue
+    const name = invoice.customerName?.trim() || 'Walk-in Customer'
+    const group = walkIns.get(name) ?? { balance: 0, overdue: false }
+    group.balance += open; group.overdue ||= late
+    walkIns.set(name, group)
+  }
+  for (const p of input.payments) {
+    if ((p.type ?? 'in') !== 'in') continue
+    const owner = (p.partyId ? byId.get(p.partyId) ?? byUid.get(p.partyId) : undefined) ?? byName.get(norm(p.partyName))
+    if (owner) balance.set(owner, (balance.get(owner) ?? 0) - (p.amount || 0))
+  }
+  for (const n of input.notes) {
+    if (n.kind !== 'credit_note') continue
+    const owner = byUid.get(n.partyUid ?? '') ?? byName.get(norm(n.partyName))
+    if (owner) balance.set(owner, (balance.get(owner) ?? 0) - (n.total || 0))
+  }
+  let total = 0, partyCount = 0, overdueCount = 0, overdueAmount = 0
+  const add = (amount: number, late: boolean) => { if (amount <= 0) return; total += amount; partyCount += 1; if (late) { overdueCount += 1; overdueAmount += amount } }
+  for (const [party, amount] of balance) add(amount, overdue.has(party))
+  for (const group of walkIns.values()) add(group.balance, group.overdue)
+  return { total, partyCount, overdueCount, overdueAmount }
+}
+
+/** "To pay": each active supplier's balance (opening + purchases − payments − debit notes), plus unpaid purchases from vendors not on the list. */
+export function payablesSummary(input: HomeInput) {
+  const suppliers = input.suppliers.filter(s => !s.inactive)
+  const byId = new Map<string, Party>(), byUid = new Map<string, Party>(), byName = new Map<string, Party>()
+  for (const s of suppliers) { byId.set(s.id, s); byUid.set(input.partyUid(s), s); if (!byName.has(norm(s.name))) byName.set(norm(s.name), s) }
+  const balance = new Map<Party, number>(suppliers.map(s => [s, s.openingBalance ?? 0]))
+  let direct = 0
+  for (const bill of input.purchases) {
+    const owner = byName.get(norm(bill.supplierName))
+    if (owner) balance.set(owner, (balance.get(owner) ?? 0) + bill.total); else direct += bill.outstanding
+  }
+  for (const p of input.payments) {
+    if (p.type !== 'out') continue
+    const owner = (p.partyId ? byId.get(p.partyId) ?? byUid.get(p.partyId) : undefined) ?? byName.get(norm(p.partyName))
+    if (owner) balance.set(owner, (balance.get(owner) ?? 0) - (p.amount || 0))
+  }
+  for (const n of input.notes) {
+    if (n.kind !== 'debit_note') continue
+    const owner = byUid.get(n.partyUid ?? '') ?? byName.get(norm(n.partyName))
+    if (owner) balance.set(owner, (balance.get(owner) ?? 0) - (n.total || 0))
+  }
+  let total = 0, partyCount = 0
+  for (const amount of [...balance.values(), direct]) if (amount > 0) { total += amount; partyCount += 1 }
+  return { total, partyCount }
 }

@@ -1,26 +1,27 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Boxes, CalendarDays, CheckCircle2, ChevronDown, CircleAlert, Package, PackagePlus, ReceiptIndianRupee, RefreshCw, ShieldCheck, UserPlus, Users, Wallet } from 'lucide-react'
+import { ArrowDownLeft, ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Minus, Package, PackagePlus, ReceiptIndianRupee, RefreshCw, ShieldCheck, TrendingDown, TrendingUp, UserPlus, Wallet } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
-import { api, businessQueryKey, type Business, type DashboardSummary } from '../../lib/api'
+import { api, businessQueryKey, type Business, type DashboardSummary, type HomeTrend } from '../../lib/api'
 import { Sk, SkeletonList, SkeletonRegion, SkeletonTable } from '../../components/Skeleton'
 import { pullBusinessChanges } from '../../lib/sync'
 import { TIMEFRAMES, type MonthTotal, type Timeframe } from './dashboardView'
 import './DashboardPage.css'
 
-const EMPTY_SNAPSHOT = { sales: 0, salesCount: 0, moneyIn: 0, moneyInCount: 0, expenses: 0, expenseCount: 0 }
+const FLAT: HomeTrend = { percent: 0, formatted: '0.0%', negative: false, flat: true }
+const EMPTY_HOME = { sales: 0, purchases: 0, expenses: 0, revenue: 0, profit: 0, trends: { sales: FLAT, purchases: FLAT, expenses: FLAT, revenue: FLAT, profit: FLAT }, comparisonLabel: 'vs last month', salesHistory: [] as number[], profitHistory: [] as number[] }
 const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 })
 const date = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' })
 const money = (paise: number) => currency.format(paise / 100)
 const wholeCurrency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })
-/** Snapshot figures drop paise once they reach ₹1,000 so three values fit side by side, as on the mobile card. */
-const snapshotMoney = (paise: number) => (Math.abs(paise) >= 100_000 ? wholeCurrency.format(Math.round(paise / 100)) : money(paise))
+/** Amounts as the app writes them (formatPaise): paise only when there are some, e.g. ₹66,592 and ₹3,552.98. */
+const appMoney = (paise: number) => (paise % 100 === 0 ? wholeCurrency.format(paise / 100) : money(paise))
 const safeDate = (value: string) => {
   const parsed = new Date(value)
   return Number.isNaN(parsed.getTime()) ? '—' : date.format(parsed)
 }
 
-export function DashboardPage({ business, businessId, ownerName }: { business: Business; businessId: string; ownerName?: string }) {
+export function DashboardPage({ business, businessId, ownerName, canViewCosts = true, canViewPL = true }: { business: Business; businessId: string; ownerName?: string; canViewCosts?: boolean; canViewPL?: boolean }) {
   const client = useQueryClient()
   const [timeframe, setTimeframe] = useState<Timeframe>('month')
   // One small request: the server adds up the figures (backend/src/services/reportRoutes.ts) instead of
@@ -46,7 +47,9 @@ export function DashboardPage({ business, businessId, ownerName }: { business: B
 
   const d: DashboardSummary | undefined = dashboard.data
   const loading = dashboard.isLoading
-  const snapshot = d?.snapshots[timeframe] ?? EMPTY_SNAPSHOT
+  // Same figures as the app's Home screen (backend/src/reportlib/dashboard.ts homeSnapshot).
+  const home = d?.home?.[timeframe] ?? EMPTY_HOME
+  const hidden = '••••'
   const months = d?.months ?? []
   const fetchErrors = dashboard.error ? [dashboard.error] : []
   const fetching = dashboard.isFetching
@@ -69,17 +72,38 @@ export function DashboardPage({ business, businessId, ownerName }: { business: B
           <label className="dash-timeframe"><span className="sr-only">Snapshot period</span><select value={timeframe} onChange={event => setTimeframe(event.target.value as Timeframe)}>{TIMEFRAMES.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select><ChevronDown size={15} aria-hidden="true"/></label>
         </header>
         <div className="dash-snapshot-values">
-          <SnapshotValue label="Sales" loading={loading} value={snapshotMoney(snapshot.sales)} hint={`${snapshot.salesCount} invoice${snapshot.salesCount === 1 ? '' : 's'}`} />
-          <SnapshotValue label="Money in" loading={loading} value={snapshotMoney(snapshot.moneyIn)} hint={`${snapshot.moneyInCount} payment${snapshot.moneyInCount === 1 ? '' : 's'}`} />
-          <SnapshotValue label="Expenses" loading={loading} value={snapshotMoney(snapshot.expenses)} hint={`${snapshot.expenseCount} entr${snapshot.expenseCount === 1 ? 'y' : 'ies'}`} />
+          <SnapshotValue label="Sales" loading={loading} value={appMoney(home.sales)} trend={home.trends.sales} />
+          <SnapshotValue label="Purchases" loading={loading} value={canViewCosts ? appMoney(home.purchases) : hidden} trend={canViewCosts ? home.trends.purchases : undefined} />
+          <SnapshotValue label="Expenses" loading={loading} value={canViewCosts ? appMoney(home.expenses) : hidden} trend={canViewCosts ? home.trends.expenses : undefined} />
         </div>
-        <footer><NavLink to="/sales">Open sales <ArrowRight size={15}/></NavLink><NavLink to="/payments">Payments &amp; expenses <ArrowRight size={15}/></NavLink></footer>
+        <footer><span className="dash-compare">Change {home.comparisonLabel}</span><NavLink to="/sales">Open sales <ArrowRight size={15}/></NavLink><NavLink to="/payments">Payments &amp; expenses <ArrowRight size={15}/></NavLink></footer>
       </section>
       <section className="dash-chart-card" aria-labelledby="dash-chart-title">
         <header><div><span className="dash-kicker">Last 6 months</span><h2 id="dash-chart-title">Invoice totals by month</h2></div></header>
         {loading ? <ChartSkeleton /> : !d ? <PanelState text="Invoice data is unavailable." retry={retry} /> : <MonthChart months={months} />}
       </section>
     </div>
+
+    <div className={`dash-cashflow ${canViewCosts ? '' : 'is-single'}`}>
+      <NavLink to="/parties" className="dash-flow is-collect" aria-label={`To collect: ${appMoney(d?.toCollect?.total ?? 0)}`}>
+        <header><span className="dash-flow-icon"><ArrowDownLeft size={17}/></span><b>To Collect</b><ChevronRight size={16} className="dash-flow-go"/></header>
+        {loading ? <Sk w="62%" h={28} r={8} /> : <strong>{appMoney(d?.toCollect?.total ?? 0)}</strong>}
+        <footer><span>{(d?.toCollect?.partyCount ?? 0) > 0 ? `${d!.toCollect!.partyCount} ${d!.toCollect!.partyCount === 1 ? 'party' : 'parties'}` : 'All clear'}</span>{(d?.toCollect?.overdueCount ?? 0) > 0 && <em>{d!.toCollect!.overdueCount} overdue</em>}</footer>
+      </NavLink>
+      {canViewCosts && <NavLink to="/parties?tab=suppliers" className="dash-flow is-pay" aria-label={`To pay: ${appMoney(d?.toPay?.total ?? 0)}`}>
+        <header><span className="dash-flow-icon"><ArrowUpRight size={17}/></span><b>To Pay</b><ChevronRight size={16} className="dash-flow-go"/></header>
+        {loading ? <Sk w="62%" h={28} r={8} /> : <strong>{appMoney(d?.toPay?.total ?? 0)}</strong>}
+        <footer><span>{(d?.toPay?.partyCount ?? 0) > 0 ? `${d!.toPay!.partyCount} ${d!.toPay!.partyCount === 1 ? 'supplier' : 'suppliers'}` : 'All clear'}</span></footer>
+      </NavLink>}
+    </div>
+
+    <section aria-labelledby="dash-overview-title">
+      <div className="dash-section-head"><h2 className="dash-section-title" id="dash-overview-title">Business overview</h2><span className="dash-section-note">{timeframeLabel}</span></div>
+      <div className="dash-overview">
+        <OverviewCard label="Revenue" loading={loading} value={appMoney(home.revenue)} trend={home.trends.revenue} comparison={home.comparisonLabel} data={home.salesHistory} />
+        <OverviewCard label="Net Profit" loading={loading} value={canViewPL ? appMoney(home.profit) : hidden} trend={canViewPL ? home.trends.profit : undefined} comparison={home.comparisonLabel} data={canViewPL ? home.profitHistory : []} negativeValue={canViewPL && home.profit < 0} />
+      </div>
+    </section>
 
     <section aria-labelledby="dash-quick-title">
       <h2 className="dash-section-title" id="dash-quick-title">Quick actions</h2>
@@ -92,14 +116,6 @@ export function DashboardPage({ business, businessId, ownerName }: { business: B
       </div>
     </section>
 
-    <section aria-labelledby="dash-overview-title">
-      <h2 className="dash-section-title" id="dash-overview-title">Business overview</h2>
-      <div className="dash-metrics">
-        <Metric icon={ArrowUpRight} label="Invoices this month" loading={loading} value={String(d?.monthInvoices ?? 0)} hint={`${money(d?.monthTotal ?? 0)} invoiced`} tone="blue" link="/sales" />
-        <Metric icon={Boxes} label="Active products" loading={loading} value={String(d?.activeProducts ?? 0)} hint={`${d?.lowStock ?? 0} need stock attention`} tone="green" link="/inventory" />
-        <Metric icon={Users} label="Customers & suppliers" loading={loading} value={String((d?.customers ?? 0) + (d?.suppliers ?? 0))} hint={`${d?.customers ?? 0} customers · ${d?.suppliers ?? 0} suppliers`} tone="orange" link="/parties" />
-      </div>
-    </section>
 
     <div className="dash-panels">
       <section className="dash-panel dash-invoices"><header><div><span className="dash-kicker">Recent activity</span><h2>Latest invoices</h2></div><NavLink to="/sales">View all <ArrowRight size={14}/></NavLink></header>
@@ -114,8 +130,37 @@ export function DashboardPage({ business, businessId, ownerName }: { business: B
   </div>
 }
 
-function SnapshotValue({ label, value, hint, loading }: { label: string; value: string; hint: string; loading: boolean }) {
-  return <div className="dash-snapshot-value"><span>{label}</span>{loading ? <><Sk className="sk-on-dark" w="78%" h={28} r={8} /><Sk className="sk-on-dark" w="44%" h={11} /></> : <><b>{value}</b><small>{hint}</small></>}</div>
+function SnapshotValue({ label, value, trend, loading }: { label: string; value: string; trend?: HomeTrend; loading: boolean }) {
+  return <div className="dash-snapshot-value"><span>{label}</span>{loading ? <><Sk className="sk-on-dark" w="78%" h={28} r={8} /><Sk className="sk-on-dark" w="44%" h={11} /></> : <><b>{value}</b>{trend ? <TrendChip trend={trend} /> : <small>Restricted</small>}</>}</div>
+}
+
+/** The app's green/red/grey change pill. */
+function TrendChip({ trend }: { trend: HomeTrend }) {
+  const Icon = trend.flat ? Minus : trend.negative ? TrendingDown : TrendingUp
+  return <span className={`dash-trend ${trend.flat ? 'is-flat' : trend.negative ? 'is-down' : 'is-up'}`}><Icon size={14} aria-hidden="true"/>{trend.flat ? 'No change' : trend.formatted}</span>
+}
+
+function OverviewCard({ label, value, trend, comparison, data, loading, negativeValue }: { label: string; value: string; trend?: HomeTrend; comparison: string; data: number[]; loading: boolean; negativeValue?: boolean }) {
+  const tone = !trend || trend.flat ? 'is-flat' : negativeValue || trend.negative ? 'is-down' : 'is-up'
+  const Icon = !trend || trend.flat ? Minus : trend.negative ? TrendingDown : TrendingUp
+  return <article className={`dash-overview-card ${tone}`}>
+    <header><span>{label}</span><span className="dash-overview-icon"><Icon size={16} aria-hidden="true"/></span></header>
+    {loading ? <Sk w="60%" h={26} r={8} /> : <b className={negativeValue ? 'is-negative' : undefined}>{value}</b>}
+    <small>{!trend ? 'Restricted' : trend.flat ? `No change ${comparison}` : `${trend.formatted} ${comparison}`}</small>
+    <Sparkline data={data} />
+  </article>
+}
+
+/** Small line chart of the period, like the app's sparkline. */
+function Sparkline({ data }: { data: number[] }) {
+  if (data.length < 2) return <div className="dash-spark is-empty" aria-hidden="true" />
+  const min = Math.min(...data, 0), max = Math.max(...data, 0)
+  const span = max - min || 1
+  const points = data.map((value, index) => `${(index / (data.length - 1)) * 100},${36 - ((value - min) / span) * 32 - 2}`)
+  return <svg className="dash-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true">
+    <polygon points={`0,36 ${points.join(' ')} 100,36`} className="dash-spark-fill" />
+    <polyline points={points.join(' ')} className="dash-spark-line" vectorEffect="non-scaling-stroke" />
+  </svg>
 }
 
 function QuickAction({ to, icon: Icon, label, detail, primary }: { to: string; icon: typeof ReceiptIndianRupee; label: string; detail: string; primary?: boolean }) {
@@ -143,10 +188,6 @@ function MonthChart({ months }: { months: MonthTotal[] }) {
     </div>
     <table className="sr-only"><caption>Invoice totals by month</caption><thead><tr><th>Month</th><th>Total</th><th>Invoices</th></tr></thead><tbody>{months.map(month => <tr key={month.key}><td>{month.label}</td><td>{money(month.total)}</td><td>{month.count}</td></tr>)}</tbody></table>
   </div>
-}
-
-function Metric({ icon: Icon, label, value, hint, tone, link, loading }: { icon: typeof ReceiptIndianRupee; label: string; value: string; hint: string; tone: string; link: string; loading: boolean }) {
-  return <NavLink className="dash-metric" to={link}><span className={`dash-metric-icon ${tone}`}><Icon size={18}/></span><span className="dash-metric-copy"><span className="dash-metric-label">{label}</span>{loading ? <><Sk w={64} h={26} r={7} style={{ margin: '4px 0 6px' }} /><Sk w="70%" h={10} /></> : <><b className="dash-metric-value">{value}</b><span className="dash-metric-hint">{hint}</span></>}</span><ArrowRight className="dash-metric-arrow" size={16}/></NavLink>
 }
 
 function PanelState({ text, retry }: { text: string; retry?: () => void }) {

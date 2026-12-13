@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { prisma } from './db.js';
 import { forgetBusiness, logRecordsFor, reportData, tableData } from './reportData.js';
 import { buildDueAlerts } from '../reportlib/dueAlerts.js';
-import { monthlyInvoiceTotals, snapshotTotals, summarizeDashboard, TIMEFRAMES } from '../reportlib/dashboard.js';
+import { homePeriods, homeSnapshot, monthlyInvoiceTotals, payablesSummary, receivablesSummary, snapshotTotals, summarizeDashboard, TIMEFRAMES } from '../reportlib/dashboard.js';
 import {
   balanceSheet, billWiseProfit, cashFlow, dayBook, gstr1, gstr2b, gstSummary, hsnSummary, partyStatement,
   profitAndLoss, salesSummary, stockSummary, type Range,
@@ -73,11 +73,17 @@ export function registerReportRoutes(app: FastifyInstance, authorize: Authorize)
   app.get('/api/v1/reports/dashboard', async (request, reply) => {
     const businessId = await authorize(request, reply);
     if (!businessId) return;
-    const data = await tableData(businessId);
+    // The full data (purchases, credit/debit notes, bill lines) so the figures match the phone app's Home.
+    const data = await reportData(businessId);
     const now = new Date();
     const summary = summarizeDashboard(data.invoices, data.products, now);
+    const home = { ...data, partyUid: (party: { id: string; syncUid?: string | null }) => refUid(businessId, party) };
+    const today = homePeriods('today', now).today;
     reply.header('Cache-Control', 'private, no-store');
     return {
+      home: Object.fromEntries(TIMEFRAMES.map(({ value }) => [value, homeSnapshot(home, value, now)])),
+      toCollect: receivablesSummary(home, today),
+      toPay: payablesSummary(home),
       snapshots: Object.fromEntries(TIMEFRAMES.map(({ value }) => [value, snapshotTotals(data.invoices, data.payments, data.expenses, value, now)])),
       months: monthlyInvoiceTotals(data.invoices, now),
       monthInvoices: summary.monthInvoices.length,

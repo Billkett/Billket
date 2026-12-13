@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Expense, Invoice, Payment, Product } from '../../lib/api'
-import { monthlyInvoiceTotals, snapshotTotals, summarizeDashboard, timeframeStart } from './dashboardView'
+import { homePeriods, homeSnapshot, monthlyInvoiceTotals, payablesSummary, receivablesSummary, snapshotTotals, summarizeDashboard, timeframeStart, trend } from './dashboardView'
 
 const invoice = (id: string, date: string, total: number): Invoice => ({ id, number: `INV-${id}`, customerName: 'Customer', date, subtotal: total, discount: 0, total, status: 'Finalized', items: [] })
 const product = (id: string, stock: number, lowStockThreshold: number, inactive = false): Product => ({ id, name: `Product ${id}`, gstRate: 0, salePrice: 0, stock, lowStockThreshold, inactive })
@@ -64,5 +64,59 @@ describe('dashboard snapshot', () => {
     )
     expect(snapshot).toEqual({ sales: 1_000, salesCount: 1, moneyIn: 900, moneyInCount: 2, expenses: 400, expenseCount: 1 })
     expect(snapshotTotals([invoice('today', '2026-05-16T05:00:00.000Z', 1_000), invoice('earlier', '2026-05-02T05:00:00.000Z', 500)], [], [], 'month', now).sales).toBe(1_500)
+  })
+})
+
+describe('home figures, as the phone app shows them', () => {
+  // 13 Dec 2026, 11:00 in India.
+  const now = new Date('2026-12-13T05:30:00.000Z')
+  const bill = (id: string, date: string, total: number, extra: Partial<Invoice> = {}): Invoice => ({ id, number: `INV-${id}`, customerName: 'Walk-in', date, subtotal: total, discount: 0, total, status: 'Unpaid', items: [], ...extra })
+  const expense = (id: string, date: string, amount: number, category: string): Expense => ({ id, category, amount, mode: 'Cash', date })
+  const party = (id: string, name: string, openingBalance = 0) => ({ id, name, openingBalance })
+  const base = { invoices: [] as Invoice[], payments: [] as Payment[], expenses: [] as Expense[], products: [] as Product[], customers: [], suppliers: [], purchases: [], notes: [], partyUid: (p: { id: string }) => p.id }
+
+  it('compares like for like: this month so far against the same days of last month', () => {
+    expect(homePeriods('month', now)).toMatchObject({ cur: { from: '2026-12-01', to: '2026-12-31' }, prev: { from: '2026-11-01', to: '2026-11-13' }, label: 'vs last month', today: '2026-12-13' })
+    expect(homePeriods('week', now)).toMatchObject({ cur: { from: '2026-12-07', to: '2026-12-13' }, prev: { from: '2026-11-30', to: '2026-12-06' } })
+    expect(homePeriods('today', now)).toMatchObject({ cur: { from: '2026-12-13', to: '2026-12-13' }, prev: { from: '2026-12-12', to: '2026-12-12' } })
+  })
+
+  it('leaves out cancelled bills, keeps purchases apart from expenses and works out the change', () => {
+    const snap = homeSnapshot({
+      ...base,
+      invoices: [bill('a', '2026-12-02', 10_000, { taxable: 8_000 }), bill('b', '2026-12-12T18:30:00.000Z', 5_000), bill('x', '2026-12-05', 99_999, { status: 'Cancelled' }), bill('old', '2026-11-04', 5_000)],
+      expenses: [expense('p', '2026-12-03', 3_000, 'Purchase'), expense('r', '2026-12-04', 2_000, 'Rent'), expense('r0', '2026-11-02', 1_000, 'Rent'), expense('late', '2026-11-20', 9_000, 'Rent')],
+    }, 'month', now)
+    expect(snap).toMatchObject({ sales: 15_000, purchases: 3_000, expenses: 2_000, revenue: 13_000, profit: 11_000, comparisonLabel: 'vs last month' })
+    expect(snap.trends.sales.formatted).toBe('+200.0%')
+    expect(snap.trends.expenses.formatted).toBe('+100.0%')
+    expect(snap.trends.purchases.formatted).toBe('+100%')
+    expect(snap.salesHistory).toHaveLength(31)
+    expect(snap.salesHistory[12]).toBe(5_000)
+  })
+
+  it('treats a period with nothing before it like the app does', () => {
+    expect(trend(0, 0)).toMatchObject({ formatted: '0.0%', flat: true })
+    expect(trend(500, 0)).toMatchObject({ formatted: '+100%', negative: false })
+    expect(trend(90, 100)).toMatchObject({ formatted: '-10.0%', negative: true })
+  })
+
+  it('adds up what customers owe, with overdue parties, and what is owed to suppliers', () => {
+    const input = {
+      ...base,
+      customers: [party('c1', 'Asha', 1_000), party('c2', 'Ravi'), party('c3', 'Paid up')],
+      suppliers: [party('s1', 'Metro Wholesale')],
+      invoices: [
+        bill('1', '2026-12-01', 4_000, { customerId: 'c1', dueDate: '2026-12-05' }),
+        bill('2', '2026-12-10', 2_000, { customerId: 'c2', dueDate: '2026-12-20' }),
+        bill('3', '2026-12-10', 3_000, { customerId: 'c3' }),
+        bill('4', '2026-12-11', 1_500, { customerName: 'Counter sale' }),
+        bill('5', '2026-12-11', 7_000, { customerId: 'c2', status: 'Cancelled' }),
+      ],
+      payments: [{ id: 'p1', partyId: 'c3', amount: 3_000, mode: 'Cash', date: '2026-12-10', type: 'in', invoiceId: '3' }, { id: 'p2', partyName: 'Metro Wholesale', amount: 1_000, mode: 'Cash', date: '2026-12-10', type: 'out' }],
+      purchases: [{ id: 'e1', uid: 'e1', number: 'PUR-1', supplierName: 'Metro Wholesale', date: '2026-12-03', total: 5_000, paid: 0, outstanding: 5_000, status: 'Unpaid', mode: 'Credit', notes: null, lines: [] }, { id: 'e2', uid: 'e2', number: 'PUR-2', supplierName: 'Direct vendor', date: '2026-12-03', total: 800, paid: 200, outstanding: 600, status: 'Partially paid', mode: 'Credit', notes: null, lines: [] }],
+    }
+    expect(receivablesSummary(input, '2026-12-13')).toEqual({ total: 8_500, partyCount: 3, overdueCount: 1, overdueAmount: 5_000 })
+    expect(payablesSummary(input)).toEqual({ total: 4_600, partyCount: 2 })
   })
 })

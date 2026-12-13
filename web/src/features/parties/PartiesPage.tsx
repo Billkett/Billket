@@ -16,7 +16,7 @@ const empty: Party[] = []
 const formatMoney = (paise = 0) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(paise / 100)
 
 export function PartiesPage({ businessId, businessName }: { businessId: string; businessName: string }) {
-  const [kind, setKind] = useState<PartyKind>('customers')
+  const [kind, setKind] = useState<PartyKind>(() => new URLSearchParams(window.location.search).get('tab') === 'suppliers' ? 'suppliers' : 'customers')
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Party | null>(null)
   const [formOpen, setFormOpen] = useState(false)

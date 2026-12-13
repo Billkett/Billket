@@ -36,6 +36,7 @@ const Reminders = lazy(() => import('./components/Reminders').then(module => ({ 
 const CompliancePage = lazy(() => import('./features/compliance/CompliancePage').then(module => ({ default: module.CompliancePage })))
 import { LandingPage } from './features/marketing/LandingPage'
 import { LEGAL_PATHS } from './features/legal/legalConfig'
+import { staffCan } from './lib/staff'
 import { isAppPath, onAppAddress, onSiteAddress, siteRedirect } from './lib/sites'
 import { NotFoundPage, WorkspaceNotFound } from './components/NotFoundPage'
 import { clearPendingPlan, pendingPlan, rememberPlan } from './lib/pendingPlan'
@@ -165,7 +166,7 @@ function Application() {
       {activeBusiness && canUseWeb(tier, subscription.data?.isExpired) && <AppLock business={activeBusiness} onSignOut={() => void signOut()} />}
       <ConnectionGate />
       <div className="content-wrap" key={loc.pathname}><Suspense fallback={<PageSkeleton label="Loading page" />}><Routes>
-        <Route path="/" element={<Dashboard business={activeBusiness} isLoading={businesses.isLoading} error={businesses.error} onRetry={() => businesses.refetch()} subscription={subscription.data} subscriptionLoading={subscription.isLoading} subscriptionError={subscription.error} onSubscriptionRetry={() => subscription.refetch()} ownerName={session.user.name || session.staff?.name} />} />
+        <Route path="/" element={<Dashboard business={activeBusiness} isLoading={businesses.isLoading} error={businesses.error} onRetry={() => businesses.refetch()} subscription={subscription.data} subscriptionLoading={subscription.isLoading} subscriptionError={subscription.error} onSubscriptionRetry={() => subscription.refetch()} ownerName={session.user.name || session.staff?.name}  canViewCosts={staffCan(session.staff, 'view_costs')} canViewPL={staffCan(session.staff, 'financial_reports')} />} />
         <Route path="/sales" element={gate('Link a business to view invoices.', business => <SalesPage business={business} businessId={business.id} businessName={business.name} />)} />
         <Route path="/parties" element={gate('Link a business to manage parties.', business => <PartiesPage businessId={business.id} businessName={business.name} />)} />
         <Route path="/inventory" element={gate('Link a business to view products.', business => <InventoryPage businessId={business.id} businessName={business.name} />)} />
@@ -252,11 +253,11 @@ function LiveWorkspace({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
-function Dashboard({ business, isLoading, error, onRetry, subscription, subscriptionLoading, subscriptionError, onSubscriptionRetry, ownerName }: { business?: Business; isLoading: boolean; error: unknown; onRetry: () => void; subscription?: SubscriptionStatus; subscriptionLoading: boolean; subscriptionError: unknown; onSubscriptionRetry: () => void; ownerName?: string }) {
+function Dashboard({ business, isLoading, error, onRetry, subscription, subscriptionLoading, subscriptionError, onSubscriptionRetry, ownerName, canViewCosts, canViewPL }: { business?: Business; isLoading: boolean; error: unknown; onRetry: () => void; subscription?: SubscriptionStatus; subscriptionLoading: boolean; subscriptionError: unknown; onSubscriptionRetry: () => void; ownerName?: string; canViewCosts: boolean; canViewPL: boolean }) {
   if (isLoading) return <PageSkeleton label="Connecting to your workspace" />
   if (error) return <div className="state-card error-state"><Activity size={26}/><h3>We couldn’t load your businesses</h3><p>{error instanceof ApiError ? error.message : 'Check your API connection and try again.'}</p><button className="secondary-button" onClick={onRetry}>Try again</button></div>
   if (!business) return <div className="state-card"><div className="empty-icon"><Building2 size={24}/></div><h3>No business linked to this account</h3><p>Your account is signed in, but the API did not return a business. Ask an administrator to check your access.</p></div>
-  return <WorkspaceGate subscription={subscription} loading={subscriptionLoading} error={subscriptionError} onRetry={onSubscriptionRetry}><DashboardPage business={business} businessId={business.id} ownerName={ownerName} /></WorkspaceGate>
+  return <WorkspaceGate subscription={subscription} loading={subscriptionLoading} error={subscriptionError} onRetry={onSubscriptionRetry}><DashboardPage business={business} businessId={business.id} ownerName={ownerName} canViewCosts={canViewCosts} canViewPL={canViewPL} /></WorkspaceGate>
 }
 
 function canUseWeb(tier?: string, expired?: boolean) { return !expired && ['silver', 'gold', 'business_pro'].includes((tier ?? '').toLowerCase()) }

@@ -70,3 +70,11 @@ export function staffFromLog(records: LogRecord[] | undefined): StaffMember[] {
 }
 
 export const roleLabel = (member: Pick<StaffMember, 'role' | 'roleTitle'>) => member.role === 'custom' && member.roleTitle ? member.roleTitle : ROLES.find(([role]) => role === member.role)?.[1] ?? 'Staff'
+
+/** What a signed-in person may see: owners everything, staff what their role or custom permissions allow (Session.has in the app). */
+export function staffCan(staff: { role?: string; permissions?: string[] } | undefined, permission: string) {
+  if (!staff) return true
+  const role = parseRole(staff.role ?? '')
+  if (role === 'admin') return true
+  return (staff.permissions ?? defaultPermissions(role)).includes(permission)
+}
