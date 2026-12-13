@@ -1,6 +1,7 @@
 import { registerMonitoring, flushMonitoring } from './monitoring.js';
 import { registerReportRoutes } from './services/reportRoutes.js';
 import { registerListRoutes } from './services/listRoutes.js';
+import { registerCalcRoutes } from './services/calcRoutes.js';
 import { registerInvoiceNumberRoutes } from './services/invoiceNumbers.js';
 import Fastify from 'fastify';
 import rawBodyPlugin from 'fastify-raw-body';
@@ -1989,8 +1990,8 @@ app.addHook('preHandler', async (request, reply) => {
   }
 });
 
-// Billket on a computer / in a browser needs Silver or higher. The app sends
-// X-Client-Platform; Free and Starter businesses get 403 there for everything
+// Billket on a computer / in a browser needs Gold or higher. The app sends
+// X-Client-Platform; Free, Starter and Silver businesses get 403 there for everything
 // except signing in, reading their business and plan, and buying a plan.
 const DESKTOP_PLATFORMS = new Set(['windows', 'macos', 'linux', 'web']);
 app.addHook('preHandler', async (request, reply) => {
@@ -2181,6 +2182,7 @@ app.put('/api/v1/businesses/:id', async (request, reply) => {
 // Reports, built on the server (see services/reportRoutes.ts)
 registerReportRoutes(app, (request, reply) => getAuthorizedBusinessId(request, reply));
 registerListRoutes(app, (request, reply) => getAuthorizedBusinessId(request, reply));
+registerCalcRoutes(app, (request, reply) => getAuthorizedBusinessId(request, reply));
 registerInvoiceNumberRoutes(app, (request, reply) => getAuthorizedBusinessId(request, reply));
 
 // Customers

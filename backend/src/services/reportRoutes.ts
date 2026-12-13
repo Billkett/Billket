@@ -39,6 +39,8 @@ export function registerReportRoutes(app: FastifyInstance, authorize: Authorize)
   // Any successful write drops that business's cached report data, so the next read is fresh.
   app.addHook('onResponse', async (request, reply) => {
     if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS' || reply.statusCode >= 400) return;
+    // Bill maths for the web's forms stores nothing, so it keeps the cache.
+    if (request.url.startsWith('/api/v1/calc')) return;
     const user = (request as unknown as { user?: { businessId?: string } }).user;
     const header = request.headers['x-business-id'];
     for (const id of [user?.businessId, typeof header === 'string' ? header : undefined]) if (id) forgetBusiness(id);

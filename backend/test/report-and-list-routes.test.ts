@@ -127,13 +127,71 @@ test('Reports, Home, reminders and the sales list are built on the server', asyn
     assert.deepEqual(changes.map((change: any) => change.entity), ['txn_app_lock']);
   });
 
+  await t.test('the web forms get their bill maths from the server', async () => {
+    const calc = async (body: Record<string, unknown>) => { const res = await app.inject({ method: 'POST', url: '/api/v1/calc', headers, payload: body }); assert.equal(res.statusCode, 200, res.body); return res.json(); };
+    // 2 × ₹100 at 18% within the state: ₹200 + ₹18 CGST + ₹18 SGST.
+    const invoice = await calc({ op: 'invoice', lines: [{ quantity: 2, price: 10000, gstRate: 18 }], businessState: 'Karnataka', customerState: 'Karnataka', amountPaid: 5000 });
+    assert.equal(invoice.quote.taxable, 20000);
+    assert.equal(invoice.quote.cgst, 1800);
+    assert.equal(invoice.quote.sgst, 1800);
+    assert.equal(invoice.quote.total, 23600);
+    assert.equal(invoice.status, 'Partially paid');
+    assert.equal(invoice.balance, 18600);
+    assert.equal(invoice.sameState, true);
+    const inter = await calc({ op: 'invoice', lines: [{ quantity: 1, price: 10000, gstRate: 18 }], businessState: 'Karnataka', customerState: 'Kerala' });
+    assert.equal(inter.quote.igst, 1800);
+    const doc = await calc({ op: 'document', kind: 'quotation', gst: true, businessState: 'Karnataka', partyState: 'Kerala', lines: [{ productUid: 'p-1', name: 'Rice', quantity: 3, price: 5000, gstRate: 5, discountPercent: 10 }] });
+    assert.equal(doc.totals.taxable, 13500);
+    assert.equal(doc.totals.igst, 675);
+    assert.equal(doc.totals.total, 14175);
+    assert.equal(doc.items[0].discount, 1500);
+    const purchase = await calc({ op: 'purchase', lines: [{ quantity: 2, price: 5000, gstRate: 12 }], amountPaid: 10000 });
+    assert.deepEqual(purchase.totals, { subtotal: 10000, tax: 1200, total: 11200 });
+    assert.equal(purchase.balance, 1200);
+    const split = await calc({ op: 'allocate', amount: 1500, bills: [{ id: 'a', outstanding: 1000 }, { id: 'b', outstanding: 1000 }] });
+    assert.deepEqual(split, { allocations: [{ id: 'a', amount: 1000 }, { id: 'b', amount: 500 }], advance: 0 });
+    assert.equal((await app.inject({ method: 'POST', url: '/api/v1/calc', headers, payload: { op: 'invoice', lines: [] } })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/v1/calc', headers, payload: { op: 'invoice', lines: [{ quantity: -1, price: 100 }] } })).statusCode, 400);
+  });
+
+  await t.test('documents, purchases, payments, balances and party statements come from the server', async () => {
+    await push('txn_quotation', 'upsert', { uid: 'q-1', number: 'EST-0007', customer_uid: 'c-1', customer_name: 'Ravi Stores', date: '2026-11-20', total: 11800, items: [{ product_uid: 'p-1', name: 'Rice', quantity: 2, price: 5000, gst_rate: 18, discount: 0, taxable: 10000, tax: 1800 }] });
+    const docs = await get('/api/v1/lists/documents?kind=quotation');
+    assert.deepEqual(docs.numbers, ['EST-0007']);
+    assert.equal(docs.nextNumber, 'EST-0008');
+    assert.equal(docs.counts.quotation, 1);
+    assert.equal(docs.counts.sales_order, 0);
+    assert.equal(docs.docs[0].draftLines[0].quantity, 2);
+    assert.deepEqual(docs.docs[0].lineAmounts, [11800]);
+    assert.equal(docs.docs[0].taxableValue, 10000);
+    assert.equal((await get('/api/v1/lists/documents?kind=sales_order')).nextNumber, 'SO-0001');
+    assert.equal((await app.inject({ method: 'GET', url: '/api/v1/lists/documents?kind=nope', headers })).statusCode, 400);
+
+    const purchases = await get('/api/v1/lists/purchases');
+    assert.ok(Array.isArray(purchases.bills));
+    assert.match(purchases.nextNumber, /^PUR-\d{4}$/);
+    assert.ok(Array.isArray((await get('/api/v1/lists/payments')).payments));
+
+    const { balances } = await get('/api/v1/lists/invoice-balances');
+    const inv5 = Object.values(balances as Record<string, any>).find((row: any) => row.outstanding === 5000);
+    assert.ok(inv5, 'unpaid INV-0005 owes ₹50');
+
+    const parties = await get('/api/v1/lists/parties?type=customer');
+    const [[customerId, owed]] = Object.entries(parties.balances as Record<string, number>);
+    assert.ok(owed > 0);
+    const statement = await get(`/api/v1/lists/party-statement?type=customer&partyId=${encodeURIComponent(customerId)}`);
+    assert.equal(statement.closing, owed);
+    assert.equal(statement.lines.filter((line: any) => line.particulars === 'Sale').length, 60);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/v1/lists/party-statement?type=customer&partyId=nope', headers })).statusCode, 404);
+  });
+
   await t.test('another account cannot read this business', async () => {
     const other = await app.inject({
       method: 'POST', url: '/api/v1/auth/register', headers: { 'x-real-ip': '10.42.0.8' },
       payload: { name: 'Other', email: `other-${Date.now()}@example.com`, password: 'owner-password-1', businessName: 'Other' },
     });
     const otherHeaders = { ...auth(other.json().token), 'x-business-id': biz.id };
-    for (const url of ['/api/v1/lists/invoices', '/api/v1/reports/dashboard', '/api/v1/reports/pl?from=2026-11-01&to=2026-11-30', '/api/v1/lists/settings-log']) {
+    for (const url of ['/api/v1/lists/invoices', '/api/v1/reports/dashboard', '/api/v1/reports/pl?from=2026-11-01&to=2026-11-30', '/api/v1/lists/settings-log', '/api/v1/lists/purchases', '/api/v1/lists/payments', '/api/v1/lists/documents?kind=quotation', '/api/v1/lists/invoice-balances', '/api/v1/lists/parties?type=customer']) {
       const res = await app.inject({ method: 'GET', url, headers: otherHeaders });
       assert.ok(res.statusCode === 403 || res.statusCode === 404, `${url} gave ${res.statusCode}`);
     }

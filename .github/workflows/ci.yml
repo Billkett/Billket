@@ -104,7 +104,7 @@ jobs:
           test/cloud-move-quota.test.ts test/live-updates.test.ts test/portal-replies.test.ts
           test/server-stock-and-paid.test.ts test/sync-business-routing.test.ts test/staff-plan-limit.test.ts
           test/invoice-series.test.ts test/plan-cloud-rules.test.ts test/report-and-list-routes.test.ts test/invoice-numbers.test.ts
-          test/docs-plans.test.ts
+          test/docs-plans.test.ts test/reportlib/*.test.ts
       - name: Tests that need live Razorpay keys / Postgres backups (informational)
         continue-on-error: true
         run: node --import tsx --test --test-concurrency=1 test/admin.test.ts test/subscription.test.ts
