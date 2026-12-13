@@ -87,6 +87,8 @@ import { sandboxService } from './services/sandboxService.js';
 import { buildEInvoiceInput, fillEWayBillInput, missingMessage } from './services/complianceRecords.js';
 import { TwoFactorService } from './services/twoFactorService.js';
 import { seedPlayStoreTestAccount } from './services/playstore_seed.js';
+import { hiddenPartyUids } from './services/reportData.js';
+import { refUid } from './reportlib/ids.js';
 
 export const app = Fastify({
   // Structured JSON logs with secrets hidden (see lib/logger.ts).
@@ -2185,9 +2187,9 @@ registerInvoiceNumberRoutes(app, (request, reply) => getAuthorizedBusinessId(req
 app.get('/api/v1/customers', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply);
   if (!businessId) return;
-  return await prisma.customer.findMany({
-    where: { businessId },
-  });
+  // Parties deleted on a phone stay on record for old bills, but are left out here, as on the phones.
+  const [rows, hidden] = await Promise.all([prisma.customer.findMany({ where: { businessId } }), hiddenPartyUids(businessId)]);
+  return rows.filter((row) => !hidden.has(refUid(businessId, row)));
 });
 
 app.post('/api/v1/customers', async (request, reply) => {
@@ -2216,9 +2218,9 @@ app.post('/api/v1/customers', async (request, reply) => {
 app.get('/api/v1/suppliers', async (request, reply) => {
   const businessId = await getAuthorizedBusinessId(request, reply);
   if (!businessId) return;
-  return await prisma.supplier.findMany({
-    where: { businessId },
-  });
+  // Parties deleted on a phone stay on record for old bills, but are left out here, as on the phones.
+  const [rows, hidden] = await Promise.all([prisma.supplier.findMany({ where: { businessId } }), hiddenPartyUids(businessId)]);
+  return rows.filter((row) => !hidden.has(refUid(businessId, row)));
 });
 
 app.post('/api/v1/suppliers', async (request, reply) => {

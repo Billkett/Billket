@@ -6,6 +6,7 @@ import { docsOf, type Doc } from '../reportlib/documents.js';
 import { purchaseLinesFromLog, purchasePaidFromLog, purchasesOf, type PurchaseBill } from '../reportlib/purchases.js';
 import { withPaymentsAtBilling } from '../reportlib/reports.js';
 import type { Expense, Invoice, Party, Payment, Product } from '../reportlib/model.js';
+import { refUid } from '../reportlib/ids.js';
 
 /**
  * Everything the reports read for one business, assembled exactly as the web app used to do in the
@@ -59,19 +60,42 @@ export async function logRecordsFor(businessId: string, entities: string[]): Pro
   return [...applyLogChanges(new Map<string, LogRecord>(), await logChangesFor(businessId, entities)).values()];
 }
 
+const flagOn = (value: unknown) => value === 1 || value === true || value === '1' || value === 'true';
+
+/**
+ * Customers and suppliers a phone deleted or marked inactive. Phones record that in the change log; the
+ * table row stays (old bills still point at it), so lists and totals must leave these parties out, as the
+ * app does.
+ */
+export async function hiddenPartyUids(businessId: string): Promise<Set<string>> {
+  const deleted = new Map<string, LogRecord>();
+  const records = applyLogChanges(new Map<string, LogRecord>(), await logChangesFor(businessId, ['customer', 'customers', 'supplier', 'suppliers']), deleted);
+  const hidden = new Set<string>();
+  for (const record of records.values()) if (flagOn(record.data.inactive) || record.data.is_active === 0 || record.data.is_active === false) hidden.add(record.uid);
+  for (const record of deleted.values()) hidden.add(record.uid);
+  return hidden;
+}
+
+/** Marks parties hidden on phones as inactive. */
+export function markHidden<T extends { id: string; syncUid?: string | null; inactive?: boolean }>(businessId: string, rows: T[], hidden: Set<string>): T[] {
+  return rows.map((row) => (row.inactive || !hidden.has(refUid(businessId, row)) ? row : { ...row, inactive: true }));
+}
+
 async function loadTables(businessId: string): Promise<TableData> {
   const where = { businessId };
-  const [invoices, payments, expenses, products, customers, suppliers] = await Promise.all([
+  const [invoices, payments, expenses, products, customers, suppliers, hidden] = await Promise.all([
     prisma.invoice.findMany({ where }),
     prisma.payment.findMany({ where }),
     prisma.expense.findMany({ where }),
     prisma.product.findMany({ where }),
     prisma.customer.findMany({ where }),
     prisma.supplier.findMany({ where }),
+    hiddenPartyUids(businessId),
   ]);
   return {
     invoices: json<Invoice[]>(invoices), payments: json<Payment[]>(payments), expenses: json<Expense[]>(expenses),
-    products: json<Product[]>(products), customers: json<Party[]>(customers), suppliers: json<Party[]>(suppliers),
+    products: json<Product[]>(products),
+    customers: markHidden(businessId, json<Party[]>(customers), hidden), suppliers: markHidden(businessId, json<Party[]>(suppliers), hidden),
   };
 }
 

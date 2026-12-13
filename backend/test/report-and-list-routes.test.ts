@@ -92,6 +92,16 @@ test('Reports, Home, reminders and the sales list are built on the server', asyn
     assert.equal(typeof home.toPay.partyCount, 'number');
   });
 
+  await t.test('a customer deleted on a phone leaves the lists, as on the phones', async () => {
+    assert.equal((await push('customer', 'create', { uid: 'c-dup', name: 'Copy Stores', phone: '9000000001' })).statusCode, 202);
+    assert.ok((await get('/api/v1/customers')).some((row: any) => row.name === 'Copy Stores'));
+    assert.equal((await push('customer', 'delete', { uid: 'c-dup' })).statusCode, 202);
+    const names = (await get('/api/v1/customers')).map((row: any) => row.name);
+    assert.ok(!names.includes('Copy Stores'), 'deleted customer still listed');
+    assert.ok(names.includes('Ravi Stores'));
+    assert.equal((await get('/api/v1/reports/dashboard')).customers, 1);
+  });
+
   await t.test('every report answers, and dated reports need a period', async () => {
     const range = 'from=2026-11-01&to=2026-11-30';
     for (const id of ['pl', 'cashflow', 'sales', 'billprofit', 'daybook', 'party', 'gstr1', 'gstr3b', 'gstr2b', 'hsn', 'tally']) await get(`/api/v1/reports/${id}?${range}`);

@@ -282,7 +282,23 @@ class _LoginScreenState extends State<LoginScreen> {
     final isPlayStoreTest = cleanPhone == '9999999999' ||
         result.user.email == 'playstore.test@billapp.in';
 
-    if (isPlayStoreTest) {
+    // The reviewer account normally already has its business on the server: load it like any other
+    // account. Building and seeding a fresh local copy on every install uploaded another full set of
+    // sample customers, bills and expenses each time, so the web showed repeats and other totals.
+    var reviewerHasCloudBusiness = false;
+    if (isPlayStoreTest && result.token.isNotEmpty) {
+      try {
+        SyncEngine.instance.apiClient.setToken(result.token);
+        final cloud = await BusinessService(SyncEngine.instance.apiClient)
+            .fetchBusinesses()
+            .timeout(const Duration(seconds: 8));
+        reviewerHasCloudBusiness = cloud.isNotEmpty;
+      } catch (_) {
+        // Fall back to the local demo business below.
+      }
+    }
+
+    if (isPlayStoreTest && !reviewerHasCloudBusiness) {
       final bizList = await Repository.instance.allBusinesses();
       int? activeBusinessId;
       for (final b in bizList) {
@@ -356,7 +372,7 @@ class _LoginScreenState extends State<LoginScreen> {
             .timeout(const Duration(seconds: 4));
         if (businesses.isNotEmpty) {
           final existing = await Repository.instance.allBusinesses();
-          final isReviewer = cleanPhone.endsWith('9999999999');
+          final isReviewer = isPlayStoreTest || cleanPhone.endsWith('9999999999');
           for (final dto in businesses) {
             final parsedExp = dto.subscriptionExpiresAt != null ? DateTime.tryParse(dto.subscriptionExpiresAt!) : null;
             final isUnexpiredPaid = parsedExp != null && parsedExp.isAfter(DateTime.now());
