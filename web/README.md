@@ -1,3 +1,5 @@
+> **Moved.** The Billket website and web app now live in [Billkett/Billket_web](https://github.com/Billkett/Billket_web), which deploys to www.billket.com and app.billket.com on every push to `main`. Make web changes there. This folder is an older copy and is not deployed.
+
 # Billket Web
 
 React + TypeScript + Vite foundation for the customer-facing Billket web application. It connects to the existing Fastify API; it does not create another backend or database.

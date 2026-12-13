@@ -16,6 +16,15 @@
 # Rollback: Amplify console > billket-web > main > Deployments > pick an older one > Redeploy.
 set -euo pipefail
 
+# MOVED (13 Dec 2026): the website and web app now live in https://github.com/Billkett/Billket_web,
+# which deploys itself on every push to main. This copy of web/ is no longer deployed, so uploading
+# it would replace the live site with older code.
+if [ "${FORCE_OLD_WEB_DEPLOY:-}" != "yes" ]; then
+  echo "The web app moved to github.com/Billkett/Billket_web, which deploys on push to main." >&2
+  echo "Not deploying this old copy. (Set FORCE_OLD_WEB_DEPLOY=yes only in an emergency.)" >&2
+  exit 1
+fi
+
 APP_ID="${AMPLIFY_APP_ID:-d3h518n9awvyey}"
 BRANCH="${AMPLIFY_BRANCH:-main}"
 REGION="${AWS_REGION:-ap-south-1}"
