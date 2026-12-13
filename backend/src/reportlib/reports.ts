@@ -8,6 +8,7 @@ import type { Expense, Invoice, Party, Payment, Product } from './model.js'
 import type { Doc } from './documents.js'
 import type { PurchaseBill } from './purchases.js'
 import { invoiceBalances } from './ledger.js'
+import { refUid } from './ids.js'
 
 export type Range = { from: string; to: string }
 export type Preset = 'today' | 'week' | 'month' | 'last_month' | 'quarter' | 'fy' | 'year' | 'custom'
@@ -258,14 +259,46 @@ export function withPaymentsAtBilling(invoices: Invoice[], purchases: PurchaseBi
   const out = [...payments]
   const has = (reference: string, number: string) => payments.some(payment => payment.reference === reference && payment.invoiceNumber === number)
   for (const invoice of invoices) {
-    if (!live(invoice) || (invoice.amountPaid ?? 0) <= 0 || has('initial_sale', invoice.number)) continue
-    out.push({ id: `bill-${invoice.id}`, type: 'in', reference: 'initial_sale', amount: invoice.amountPaid!, mode: invoice.paymentMode || 'Cash', date: invoice.date, invoiceId: invoice.id, invoiceNumber: invoice.number, partyType: 'customer', partyId: invoice.customerId ?? null, partyName: invoice.customerName })
+    // Only the money taken with the bill: later receipts are already in the list as their own payments.
+    const atBilling = invoice.paidAtBilling ?? invoice.amountPaid ?? 0
+    if (!live(invoice) || atBilling <= 0 || has('initial_sale', invoice.number)) continue
+    out.push({ id: `bill-${invoice.id}`, type: 'in', reference: 'initial_sale', amount: atBilling, mode: invoice.paymentMode || 'Cash', date: invoice.date, invoiceId: invoice.id, invoiceNumber: invoice.number, partyType: 'customer', partyId: invoice.customerId ?? null, partyName: invoice.customerName })
   }
   for (const bill of purchases) {
     if (bill.paid <= 0 || has('initial_purchase', bill.number)) continue
     out.push({ id: `purchase-${bill.id}`, type: 'out', reference: 'initial_purchase', amount: bill.paid, mode: bill.mode === 'Credit' ? 'Cash' : bill.mode, date: bill.date, invoiceNumber: bill.number, partyType: 'supplier', partyName: bill.supplierName })
   }
   return out
+}
+
+/**
+ * How much of each bill's paid amount was taken when the bill was made. The server raises a bill's paid amount
+ * when a receipt settles it (as the app does), so the receipts it applied are taken back out here, split by the
+ * receipt's allocations (or, without them, the bill it names).
+ */
+export function withPaidAtBilling(businessId: string, invoices: Invoice[], payments: Payment[], paymentLog: { uid: string; data: Record<string, unknown> }[]): Invoice[] {
+  const byUid = new Map<string, Invoice>()
+  const byNumber = new Map<string, Invoice>()
+  for (const invoice of invoices) { byUid.set(refUid(businessId, invoice), invoice); byUid.set(invoice.id, invoice); byNumber.set(invoice.number.trim().toLowerCase(), invoice) }
+  const logByUid = new Map(paymentLog.map(record => [record.uid, record.data]))
+  const applied = new Map<string, number>()
+  const add = (invoice: Invoice | undefined, amount: number) => { if (invoice && amount > 0) applied.set(invoice.id, (applied.get(invoice.id) ?? 0) + amount) }
+  for (const payment of payments) {
+    if (!payment.invoicesApplied || (payment.type ?? 'in') !== 'in') continue
+    const data = logByUid.get(refUid(businessId, payment))
+    const allocations = Array.isArray(data?.allocations) ? data.allocations as Record<string, unknown>[] : []
+    if (allocations.length) {
+      for (const part of allocations) {
+        if (!part || typeof part !== 'object') continue
+        const uid = String(part.invoice_uid ?? part.invoiceUid ?? part.invoice_id ?? part.invoiceId ?? '')
+        const number = String(part.invoice_number ?? part.invoiceNumber ?? '').trim().toLowerCase()
+        add((uid && byUid.get(uid)) || (number ? byNumber.get(number) : undefined), Math.round(Number(part.amount) || 0))
+      }
+    } else if (payment.invoiceId) {
+      add(byUid.get(payment.invoiceId), payment.amount)
+    }
+  }
+  return invoices.map(invoice => applied.has(invoice.id) ? { ...invoice, paidAtBilling: Math.max(0, (invoice.amountPaid ?? 0) - applied.get(invoice.id)!) } : invoice)
 }
 
 /** Comma-separated values with a header row, quoted for spreadsheets. */

@@ -12,6 +12,8 @@ export function invoiceBalances(invoices: Invoice[], payments: Payment[]) {
   const received = new Map<string, number>()
   for (const payment of payments) {
     if ((payment.type ?? 'in') !== 'in' || payment.reference === 'initial_sale') continue
+    // Already counted in the bill's paid amount (the server adds a receipt to the bills it settles, as the app does).
+    if (payment.invoicesApplied) continue
     const key = payment.invoiceId ? `id:${payment.invoiceId}` : payment.invoiceNumber ? `no:${payment.invoiceNumber.trim().toLowerCase()}` : null
     if (key) received.set(key, (received.get(key) ?? 0) + payment.amount)
   }

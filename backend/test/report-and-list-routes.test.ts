@@ -185,6 +185,41 @@ test('Reports, Home, reminders and the sales list are built on the server', asyn
     assert.equal((await app.inject({ method: 'GET', url: '/api/v1/lists/party-statement?type=customer&partyId=nope', headers })).statusCode, 404);
   });
 
+  await t.test('a receipt settling bills later is counted once, not twice', async () => {
+    await push('customer', 'create', { uid: 'c-9', name: 'Kiran Traders', phone: '9876500009' });
+    // ₹100 bill with ₹20 taken at billing, and a ₹40 bill left unpaid.
+    await push('invoice', 'create', { uid: 'k-1', number: 'INV-0101', customer_uid: 'c-9', customer_name: 'Kiran Traders', date: '2026-11-15', total: 10000, taxable: 10000, amount_paid: 2000, status: 'Partially paid', items: [{ product_uid: 'p-1', name: 'Rice', quantity: 1, price: 10000 }] });
+    await push('invoice', 'create', { uid: 'k-2', number: 'INV-0102', customer_uid: 'c-9', customer_name: 'Kiran Traders', date: '2026-11-16', total: 4000, taxable: 4000, amount_paid: 0, status: 'Unpaid', items: [{ product_uid: 'p-1', name: 'Rice', quantity: 1, price: 4000 }] });
+    const receipt = (uid: string, amount: number, allocations: { uid: string; number: string; amount: number }[]) => push('payment', 'create', {
+      uid, party_type: 'customer', party_uid: 'c-9', party_name: 'Kiran Traders', amount, mode: 'Cash', date: '2026-11-20', type: 'in', reference: 'receipt',
+      invoice_uid: allocations.at(-1)!.uid, invoice_number: allocations.at(-1)!.number,
+      allocations: allocations.map((part) => ({ invoice_uid: part.uid, invoice_number: part.number, amount: part.amount })),
+    });
+    // ₹30 later on the first bill, then ₹60 split: ₹50 clears the first bill, ₹10 goes on the second.
+    assert.equal((await receipt('pay-k1', 3000, [{ uid: 'k-1', number: 'INV-0101', amount: 3000 }])).statusCode, 202);
+    let balances = (await get('/api/v1/lists/invoice-balances')).balances as Record<string, any>;
+    const k1 = Object.keys(balances).find((id) => id.endsWith('_k-1'))!;
+    assert.deepEqual(balances[k1], { paid: 5000, outstanding: 5000, status: 'Partially paid' });
+    assert.equal((await receipt('pay-k2', 6000, [{ uid: 'k-1', number: 'INV-0101', amount: 5000 }, { uid: 'k-2', number: 'INV-0102', amount: 1000 }])).statusCode, 202);
+    balances = (await get('/api/v1/lists/invoice-balances')).balances as Record<string, any>;
+    const k2 = Object.keys(balances).find((id) => id.endsWith('_k-2'))!;
+    assert.deepEqual(balances[k1], { paid: 10000, outstanding: 0, status: 'Paid' });
+    assert.deepEqual(balances[k2], { paid: 1000, outstanding: 3000, status: 'Partially paid' });
+
+    // Money in for this customer: ₹20 with the bill + ₹30 + ₹60, nothing counted twice.
+    const payments = (await get('/api/v1/lists/payments')).payments as any[];
+    const mine = payments.filter((pay) => pay.partyName === 'Kiran Traders');
+    assert.equal(mine.reduce((sum, pay) => sum + pay.amount, 0), 11000);
+    assert.equal(mine.find((pay) => pay.reference === 'initial_sale')?.amount, 2000);
+
+    // Party balance and statement agree with the bills: ₹30 still owed.
+    const parties = (await get('/api/v1/lists/parties?type=customer')).balances as Record<string, number>;
+    const kiran = Object.keys(parties).find((id) => id.endsWith('_c-9'))!;
+    assert.equal(parties[kiran], 3000);
+    const statement = await get(`/api/v1/lists/party-statement?type=customer&partyId=${encodeURIComponent(kiran)}`);
+    assert.equal(statement.closing, 3000);
+  });
+
   await t.test('another account cannot read this business', async () => {
     const other = await app.inject({
       method: 'POST', url: '/api/v1/auth/register', headers: { 'x-real-ip': '10.42.0.8' },

@@ -4,7 +4,7 @@ import { onBusinessChanged } from './liveEvents.js';
 import { applyLogChanges, type LogRecord } from '../reportlib/logRecords.js';
 import { docsOf, type Doc } from '../reportlib/documents.js';
 import { purchaseLinesFromLog, purchasePaidFromLog, purchasesOf, type PurchaseBill } from '../reportlib/purchases.js';
-import { withPaymentsAtBilling } from '../reportlib/reports.js';
+import { withPaidAtBilling, withPaymentsAtBilling } from '../reportlib/reports.js';
 import type { Expense, Invoice, Party, Payment, Product } from '../reportlib/model.js';
 import { refUid } from '../reportlib/ids.js';
 
@@ -112,7 +112,8 @@ export async function invoiceItems(businessId: string, ids?: string[]) {
 
 async function loadFull(tablesPromise: Promise<TableData>, businessId: string): Promise<ReportData> {
   const [tables, log, items] = await Promise.all([tablesPromise, replayLog(businessId), invoiceItems(businessId)]);
-  const inv = tables.invoices.map((invoice) => ({ ...invoice, items: items.get(invoice.id) ?? [] }));
+  const paymentLog = log.filter((record) => record.entity === 'payment' || record.entity === 'payments');
+  const inv = withPaidAtBilling(businessId, tables.invoices.map((invoice) => ({ ...invoice, items: items.get(invoice.id) ?? [] })), tables.payments, paymentLog);
   const { payments: pay, expenses: exp } = tables;
   const purchases = purchasesOf(exp, pay, purchasePaidFromLog(log), purchaseLinesFromLog(log));
   const notes = [...docsOf(log, 'credit_note'), ...docsOf(log, 'debit_note')];
