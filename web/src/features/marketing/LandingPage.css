@@ -240,6 +240,7 @@ a.lp-store:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -10px rg
 .lp-demo-editor, .lp-demo-invoice { border-radius: var(--radius-xl); background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow-md); }
 .lp-demo-editor { padding: 24px; }
 .lp-demo-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.lp-demo-toolbar + .lp-demo-toolbar { margin-top: -6px; }
 .lp-demo-label { color: var(--ink); font-size: 15px; font-weight: 600; }
 .lp-segment { display: inline-flex; padding: 3px; border-radius: 12px; background: var(--surface-3); }
 .lp-segment button { min-height: 36px; padding: 0 14px; border: 0; border-radius: 9px; background: transparent; color: var(--text); font-size: 14px; font-weight: 550; transition: all var(--dur) var(--ease); }

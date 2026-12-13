@@ -268,7 +268,11 @@ function GstDemo() {
     { id: '2', name: 'Mixer grinder', qty: '1', rate: '3299', gst: 18 },
   ])
   const [interState, setInterState] = useState(false)
+  // "Including GST": the rate already has GST in it, so the bill is just quantity × rate, with no GST shown.
+  const [inclusive, setInclusive] = useState(false)
   const totals = useMemo(() => computeDemoInvoice(lines, interState), [lines, interState])
+  const lineAmount = (line: DemoLine) => Math.round((Number(line.qty) || 0) * (Number(line.rate) || 0) * 100)
+  const inclusiveTotal = lines.reduce((sum, line) => sum + lineAmount(line), 0)
   const update = (id: string, patch: Partial<DemoLine>) => setLines(current => current.map(line => line.id === id ? { ...line, ...patch } : line))
 
   return <section id="demo" className="lp-section lp-demo">
@@ -277,32 +281,39 @@ function GstDemo() {
       <div className="lp-demo-grid" data-reveal>
         <div className="lp-demo-editor">
           <div className="lp-demo-toolbar">
+            <span className="lp-demo-label">Rates are</span>
+            <div className="lp-segment" role="radiogroup" aria-label="Rates are">
+              <button role="radio" aria-checked={!inclusive} className={!inclusive ? 'is-on' : ''} onClick={() => setInclusive(false)}>Excluding GST</button>
+              <button role="radio" aria-checked={inclusive} className={inclusive ? 'is-on' : ''} onClick={() => setInclusive(true)}>Including GST</button>
+            </div>
+          </div>
+          {!inclusive && <div className="lp-demo-toolbar">
             <span className="lp-demo-label">Supply type</span>
             <div className="lp-segment" role="radiogroup" aria-label="Supply type">
               <button role="radio" aria-checked={!interState} className={!interState ? 'is-on' : ''} onClick={() => setInterState(false)}>Within state</button>
               <button role="radio" aria-checked={interState} className={interState ? 'is-on' : ''} onClick={() => setInterState(true)}>Other state</button>
             </div>
-          </div>
+          </div>}
           {lines.map((line, index) => <fieldset key={line.id} className="lp-demo-line">
             <legend className="sr-only">Item {index + 1}</legend>
             <label className="lp-field lp-field-name"><span>Item</span><input value={line.name} onChange={event => update(line.id, { name: event.target.value })} placeholder="Item name"/></label>
             <label className="lp-field"><span>Qty</span><input inputMode="decimal" value={line.qty} onChange={event => update(line.id, { qty: event.target.value.replace(/[^\d.]/g, '') })}/></label>
             <label className="lp-field"><span>Rate ₹</span><input inputMode="decimal" value={line.rate} onChange={event => update(line.id, { rate: event.target.value.replace(/[^\d.]/g, '') })}/></label>
-            <div className="lp-field lp-field-gst"><span id={`gst-${line.id}`}>GST</span><div className="lp-chips" role="radiogroup" aria-labelledby={`gst-${line.id}`}>{GST_RATES.map(rate => <button key={rate} role="radio" aria-checked={line.gst === rate} className={line.gst === rate ? 'is-on' : ''} onClick={() => update(line.id, { gst: rate })}>{rate}%</button>)}</div></div>
+            {!inclusive && <div className="lp-field lp-field-gst"><span id={`gst-${line.id}`}>GST</span><div className="lp-chips" role="radiogroup" aria-labelledby={`gst-${line.id}`}>{GST_RATES.map(rate => <button key={rate} role="radio" aria-checked={line.gst === rate} className={line.gst === rate ? 'is-on' : ''} onClick={() => update(line.id, { gst: rate })}>{rate}%</button>)}</div></div>}
             {lines.length > 1 && <button className="lp-demo-remove" aria-label={`Remove ${line.name || 'item'}`} onClick={() => setLines(current => current.filter(item => item.id !== line.id))}><Minus size={15}/></button>}
           </fieldset>)}
           {lines.length < 4 && <button className="lp-demo-add" onClick={() => setLines(current => [...current, { id: String(demoId++), name: '', qty: '1', rate: '', gst: 18 }])}><Plus size={15}/> Add item</button>}
         </div>
         <div className="lp-demo-invoice" aria-live="polite">
-          <div className="lp-inv-head"><div><span className="lp-inv-brand">billket</span><small>Tax invoice · INV-0001</small></div><span className="lp-inv-badge">{interState ? 'Inter-state' : 'Intra-state'}</span></div>
+          <div className="lp-inv-head"><div><span className="lp-inv-brand">billket</span><small>Tax invoice · INV-0001</small></div><span className="lp-inv-badge">{inclusive ? 'GST included' : interState ? 'Inter-state' : 'Intra-state'}</span></div>
           <div className="lp-inv-lines">{lines.map(line => {
-            const one = computeDemoInvoice([line], interState)
-            return <div key={line.id}><span><b>{line.name || 'Untitled item'}</b><small>{Number(line.qty) || 0} × {money(Math.round((Number(line.rate) || 0) * 100))} · GST {line.gst}%</small></span><b>{money(one.total)}</b></div>
+            const amount = inclusive ? lineAmount(line) : computeDemoInvoice([line], interState).total
+            return <div key={line.id}><span><b>{line.name || 'Untitled item'}</b><small>{Number(line.qty) || 0} × {money(Math.round((Number(line.rate) || 0) * 100))}{inclusive ? '' : ` · GST ${line.gst}%`}</small></span><b>{money(amount)}</b></div>
           })}</div>
           <dl className="lp-inv-totals">
-            <div><dt>Taxable value</dt><dd>{money(totals.taxable)}</dd></div>
-            {interState ? <div className="lp-tax-row"><dt>IGST</dt><dd>{money(totals.igst)}</dd></div> : <><div className="lp-tax-row"><dt>CGST</dt><dd>{money(totals.cgst)}</dd></div><div className="lp-tax-row"><dt>SGST</dt><dd>{money(totals.sgst)}</dd></div></>}
-            <div className="lp-inv-grand"><dt>Total</dt><dd>{money(totals.total)}</dd></div>
+            {inclusive ? null : <><div><dt>Taxable value</dt><dd>{money(totals.taxable)}</dd></div>
+            {interState ? <div className="lp-tax-row"><dt>IGST</dt><dd>{money(totals.igst)}</dd></div> : <><div className="lp-tax-row"><dt>CGST</dt><dd>{money(totals.cgst)}</dd></div><div className="lp-tax-row"><dt>SGST</dt><dd>{money(totals.sgst)}</dd></div></>}</>}
+            <div className="lp-inv-grand"><dt>Total</dt><dd>{money(inclusive ? inclusiveTotal : totals.total)}</dd></div>
           </dl>
           <p className="lp-inv-note">Illustrative calculator. Real invoices follow your business’s GST settings, discounts and rounding in Billket.</p>
         </div>
