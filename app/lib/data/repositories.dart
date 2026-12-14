@@ -3744,9 +3744,8 @@ class Repository {
     final biz = await db.query('businesses', columns: ['business_phone', 'name'], where: 'id = ?', whereArgs: [businessId], limit: 1);
     final phone = (biz.isEmpty ? '' : (biz.first['business_phone'] ?? '')).toString().replaceAll(RegExp(r'\D'), '');
     // Never restricted: the owner's superuser account, the Google Play
-    // reviewer, and the built-in demo store (seeded with sample data).
+    // reviewer (recognised by its number only, never by the shop's name).
     if (phone == '999999999' || phone.endsWith('9999999999')) return;
-    if (biz.isNotEmpty && biz.first['name'] == 'Billket Superstore') return;
     final yearStart = '${DateTime.now().year}-01-01';
     Future<int> count(String sql, List<Object?> args) async =>
         ((await db.rawQuery(sql, args)).first['c'] as num?)?.toInt() ?? 0;

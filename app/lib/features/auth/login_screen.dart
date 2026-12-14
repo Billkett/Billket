@@ -302,7 +302,7 @@ class _LoginScreenState extends State<LoginScreen> {
       final bizList = await Repository.instance.allBusinesses();
       int? activeBusinessId;
       for (final b in bizList) {
-        if (b.name == 'Billket Superstore' || b.phone == '9999999999') {
+        if (b.phone == '9999999999') {
           activeBusinessId = b.id;
           break;
         }
@@ -1917,7 +1917,7 @@ Future<StaffMember?> resolveDemoCashier(String phone, StaffMember? found) async 
   if (!demoCashierPhones.contains(phone)) return found;
   final repo = Repository.instance;
   final bizList = await repo.allBusinesses();
-  bool isDemoStore(Business b) => b.phone == '9999999999' || b.name == 'Billket Superstore';
+  bool isDemoStore(Business b) => b.phone == '9999999999';
   final demo = bizList.where(isDemoStore).toList();
   if (found != null && demo.any((b) => b.id == found.businessId)) return found;
 

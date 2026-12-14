@@ -8,7 +8,6 @@ import '../../core/gst_service.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
 import '../../data/repositories.dart';
-import '../../data/seed_data.dart';
 import '../../sync/sync_engine.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
@@ -34,7 +33,6 @@ class _BusinessSetupScreenState extends State<BusinessSetupScreen> {
   final prefix = TextEditingController(text: 'INV');
   String? industry;
   bool taxRegistered = true;
-  bool loadSample = false;
 
   bool fetchingGst = false;
   String? gstStatusMessage;
@@ -188,16 +186,6 @@ class _BusinessSetupScreenState extends State<BusinessSetupScreen> {
 
       final businessId = await Repository.instance.createBusiness(business);
       if (createdCloudId != null) await Repository.instance.linkCloudBusiness(businessId, createdCloudId);
-
-      if (loadSample) {
-        try {
-          await seedDemoData(Repository.instance, businessId);
-        } catch (seedError) {
-          if (kDebugMode) {
-            debugPrint('Seed data error (non-blocking): $seedError');
-          }
-        }
-      }
 
       await session.completeOnboarding(businessId);
       await session.switchBusiness(businessId);
@@ -386,15 +374,6 @@ class _BusinessSetupScreenState extends State<BusinessSetupScreen> {
                 subtitle: const Text('Enables CGST/SGST/IGST on bills'),
                 value: taxRegistered,
                 onChanged: (v) => setState(() => taxRegistered = v),
-                activeThumbColor: StitchColors.primary,
-              ),
-              const SizedBox(height: 14),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Load sample data'),
-                subtitle: const Text('Pre-fill products, customers and invoices'),
-                value: loadSample,
-                onChanged: (v) => setState(() => loadSample = v),
                 activeThumbColor: StitchColors.primary,
               ),
               const SizedBox(height: 24),

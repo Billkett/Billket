@@ -16,7 +16,7 @@ const DESKTOP_SIGN_IN = new Set(['web', 'windows', 'macos', 'linux']);
  * May this account stay signed in on several phones at once? Silver and above:
  * yes. Free / Starter: one phone (a new sign-in signs the older phone out).
  * Never restricted: the superuser 999999999, the Play Store test / demo store
- * (9999999999, "Billket Superstore") and admins.
+ * (only by its number, 9999999999; a shop's name never counts) and admins.
  */
 /** Plans with continuous multi-phone cloud sync. */
 // Billket is online-only: every plan keeps its data in the cloud database
@@ -34,7 +34,6 @@ export function isExemptAccount(
   const userDigits = digits(String(user.email ?? '').split('@')[0]);
   if (userDigits === '999999999' || userDigits.endsWith('9999999999')) return true;
   if (digits(business.phone).endsWith('9999999999') || digits(business.phone) === '999999999') return true;
-  if ((business.name ?? '').trim().toLowerCase() === 'billket superstore') return true;
   return business.email === 'playstore.test@billapp.in' || user.email === 'playstore.test@billapp.in';
 }
 
@@ -79,7 +78,6 @@ export async function allowsManyPhones(
   const userDigits = digits(String(user.email ?? '').split('@')[0]);
   if (userDigits === '999999999' || userDigits.endsWith('9999999999')) return true;
   if (digits(business.phone).endsWith('9999999999') || digits(business.phone) === '999999999') return true;
-  if ((business.name ?? '').trim().toLowerCase() === 'billket superstore') return true;
   if (business.email === 'playstore.test@billapp.in' || user.email === 'playstore.test@billapp.in') return true;
   try {
     const status = await getBusinessSubscriptionStatus(business.id, prisma, { planOnly: true });

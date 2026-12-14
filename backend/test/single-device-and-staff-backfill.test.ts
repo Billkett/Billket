@@ -56,12 +56,20 @@ test('Free / Starter: one phone at a time; Silver: many phones', async (t) => {
     assert.equal((await app.inject({ method: 'GET', url: '/api/v1/businesses', headers: auth(phone2) })).statusCode, 200);
   });
 
-  await t.test('demo / test store (Billket Superstore) is never limited', async () => {
+  await t.test('the Play test store (phone 9999999999) is never limited', async () => {
     const { email, bizId } = await register('demo1');
-    await prisma.business.update({ where: { id: bizId }, data: { name: 'Billket Superstore' } });
+    await prisma.business.update({ where: { id: bizId }, data: { phone: '9999999999' } });
     const phone1 = await login(email);
     await login(email);
     assert.equal((await app.inject({ method: 'GET', url: '/api/v1/businesses', headers: auth(phone1) })).statusCode, 200);
+  });
+
+  await t.test('naming a shop "Billket Superstore" gives no test-store rights', async () => {
+    const { email, bizId } = await register('demo2');
+    await prisma.business.update({ where: { id: bizId }, data: { name: 'Billket Superstore' } });
+    const phone1 = await login(email);
+    await login(email);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/v1/businesses', headers: auth(phone1) })).statusCode, 401);
   });
 });
 
