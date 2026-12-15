@@ -114,7 +114,10 @@ test('Reports, Home, reminders and the sales list are built on the server', asyn
   await t.test('every report answers, and dated reports need a period', async () => {
     const range = 'from=2026-11-01&to=2026-11-30';
     for (const id of ['pl', 'cashflow', 'sales', 'billprofit', 'daybook', 'party', 'gstr1', 'gstr3b', 'gstr2b', 'hsn', 'tally']) await get(`/api/v1/reports/${id}?${range}`);
-    for (const id of ['balance', 'stock']) await get(`/api/v1/reports/${id}`);
+    for (const id of ['balance', 'stock', 'cashbank']) await get(`/api/v1/reports/${id}`);
+    const cashBank = await get('/api/v1/reports/cashbank');
+    assert.equal(cashBank.total, cashBank.cash + cashBank.bankTotal);
+    assert.ok(Array.isArray(cashBank.accounts));
     const pl = await get(`/api/v1/reports/pl?${range}`);
     assert.equal(pl.grossSales, (60 * 61 / 2) * 1000);
     const party = await get(`/api/v1/reports/party?${range}&partyType=customer`);

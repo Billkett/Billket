@@ -10,8 +10,9 @@ import {
   profitAndLoss, salesSummary, stockSummary, type Range,
 } from '../reportlib/reports.js';
 import { buildTallyXml } from '../reportlib/tally.js';
+import { cashBankBalances, transfersFromLog } from '../reportlib/banking.js';
 
-export const REPORT_IDS = ['pl', 'balance', 'cashflow', 'sales', 'billprofit', 'daybook', 'party', 'stock', 'gstr1', 'gstr3b', 'gstr2b', 'hsn', 'tally'] as const;
+export const REPORT_IDS = ['pl', 'balance', 'cashflow', 'sales', 'billprofit', 'daybook', 'party', 'stock', 'gstr1', 'gstr3b', 'gstr2b', 'hsn', 'tally', 'cashbank'] as const;
 export type ReportId = typeof REPORT_IDS[number];
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -107,7 +108,7 @@ export function registerReportRoutes(app: FastifyInstance, authorize: Authorize)
     const parsed = querySchema.safeParse(request.query ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid report options' });
     const q = parsed.data;
-    const dated = !['balance', 'stock'].includes(id);
+    const dated = !['balance', 'stock', 'cashbank'].includes(id);
     if (dated && (!q.from || !q.to || q.from > q.to)) return reply.code(400).send({ error: 'Choose a period (from and to dates)' });
     const range: Range = { from: q.from ?? '', to: q.to ?? '' };
 
@@ -120,6 +121,15 @@ export function registerReportRoutes(app: FastifyInstance, authorize: Authorize)
     switch (id) {
       case 'pl': return profitAndLoss({ invoices: data.invoices, expenses: data.expenses, payments: data.payments, products: data.products, creditNotes, range });
       case 'balance': return balanceSheet({ invoices: data.invoices, payments: data.payments, expenses: data.expenses, purchases: data.purchases, products: data.products, customers: data.customers, suppliers: data.suppliers, notes: data.notes });
+      case 'cashbank': {
+        // Cash in hand and every bank account, from the same records the app's ledger uses.
+        const [accounts, cheques, records] = await Promise.all([
+          prisma.bankAccount.findMany({ where: { businessId } }),
+          prisma.cheque.findMany({ where: { businessId } }),
+          logRecordsFor(businessId, ['txn_transfer']),
+        ]);
+        return cashBankBalances({ businessId, accounts, cheques, payments: data.payments, expenses: data.expenses, transfers: transfersFromLog(records) });
+      }
       case 'cashflow': return cashFlow({ payments: data.payments, expenses: data.expenses, range });
       case 'sales': return salesSummary(data.invoices, data.payments, range);
       case 'billprofit': return { rows: billWiseProfit(data.invoices, data.products, range) };
