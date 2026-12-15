@@ -49,7 +49,7 @@ void main() {
     int amountPaid = 0,
   }) async {
     final quote = BillingEngine.calculateQuote(
-      lines: [LineCalcInput(quantity: qty, price: price, gstRate: gstRate)],
+      lines: [LineCalcInput(quantity: qty, price: price, gstRate: gstRate.toDouble())],
       invoiceDiscount: const InvoiceDiscountInput.none(),
       businessState: 'Maharashtra',
       customerState: customerState ?? 'Maharashtra',
@@ -68,7 +68,7 @@ void main() {
           productId: productId,
           name: productName,
           hsn: hsn,
-          gstRate: gstRate,
+          gstRate: gstRate.toDouble(),
           quantity: qty,
           price: price,
           taxable: line.taxable.paise,

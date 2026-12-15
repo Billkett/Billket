@@ -13,6 +13,7 @@ import '../../utils/widgets.dart';
 import 'purchase_order_builder_screen.dart';
 import '../inventory/restock_price_update_sheet.dart';
 import '../../core/restock_notification_service.dart';
+import '../../core/staff_permissions.dart';
 
 class PurchaseOrderDetailScreen extends StatefulWidget {
   const PurchaseOrderDetailScreen({super.key, required this.orderId, this.autoPreview = false});
@@ -201,6 +202,10 @@ class _PurchaseOrderDetailScreenState extends State<PurchaseOrderDetailScreen> {
   }
 
   Future<void> _delete() async {
+    if (!context.read<Session>().has(StaffPermission.purchasesDelete)) {
+      await showNoPermission(context, StaffPermission.purchasesDelete);
+      return;
+    }
     final po = order;
     if (po == null || po.id == null) return;
 

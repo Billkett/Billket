@@ -86,4 +86,32 @@ test('Server keeps stock and paid amounts current (release 1.0.21)', async (t) =
     await push('invoice', 'update', { ...sale, uid: 'i-old', number: 'INV-0002', status: 'Cancelled', cancelled: true });
     assert.equal(await stock(), 10);
   });
+
+  await t.test('a cancelled bill or purchase stays cancelled: a late older upload cannot bring it back', async () => {
+    await prisma.product.updateMany({ where: { syncUid: 'p-1' }, data: { stock: 10 } });
+    const b = { ...sale, uid: 'i-stale', number: 'INV-0003' };
+    await push('invoice', 'create', b);
+    assert.equal(await stock(), 7);
+    await push('invoice', 'update', { ...b, status: 'Cancelled', cancelled: true });
+    assert.equal(await stock(), 10);
+    const late = await push('invoice', 'update', { ...b, status: 'Unpaid' }); // phone that was offline
+    assert.equal(late.json().records[0].status, 'skipped');
+    assert.equal(late.json().records[0].lastError, 'ALREADY_CANCELLED');
+    assert.equal((await bill('i-stale')).status, 'Cancelled');
+    assert.equal(await stock(), 10, 'stock unchanged');
+
+    const pur = { uid: 'pur-stale', category: 'Purchase', amount: 20000, date: '2026-12-07', vendor: 'Mill',
+      items: [{ product_uid: 'p-1', name: 'Rice', quantity: 4 }] };
+    await push('purchase', 'create', pur);
+    assert.equal(await stock(), 14);
+    await push('purchase', 'delete', { ...pur, cancelled: true });
+    assert.equal(await stock(), 10);
+    const latePur = await push('purchase', 'update', pur);
+    assert.equal(latePur.json().records[0].status, 'skipped');
+    assert.equal(await stock(), 10);
+
+    const fresh = await push('invoice', 'create', { ...sale, uid: 'i-restored-new', number: 'INV-0004' }); // restore = a new bill
+    assert.equal(fresh.json().records[0].status, 'synced');
+    assert.equal(await stock(), 7);
+  });
 });

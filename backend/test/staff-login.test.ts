@@ -153,6 +153,46 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
     assert.deepEqual(off.json().staff.permissions, ['sales_create']);
   });
 
+  await t.test('delete switches: staff without them cannot delete, cancel or hide anything, even with a changed app', async () => {
+    const withUid = (extra: Record<string, unknown>) =>
+      pushStaff({ uid: 'uid-ravi-2', name: 'Ravi', phone: staffPhone, role: 'cashier', pin: '2468', is_active: 1, ...extra });
+    const tries = async (token: string) => {
+      const push = async (entity: string, op: string, payload: Record<string, unknown>) => (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: auth(token),
+        payload: { items: [{ businessId: bizId, entity, entityId: String(payload.uid), op, payload: JSON.stringify(payload) }] },
+      })).json().records[0].status as string;
+      return {
+        cancelBill: await push('invoice', 'upsert', { uid: 'ds-inv', number: 'INV-9001', total: 100, status: 'Cancelled', cancelled: true }),
+        deleteBill: await push('invoice', 'delete', { uid: 'ds-inv-2', cancelled: true }),
+        hideCustomer: await push('customer', 'upsert', { uid: 'ds-cust', name: 'Hidden Co', inactive: 1 }),
+        hideItem: await push('product', 'upsert', { uid: 'ds-prod', name: 'Hidden Item', inactive: 1 }),
+        cancelPurchase: await push('purchase', 'delete', { uid: 'ds-pur', category: 'Purchase', amount: 500, cancelled: true }),
+        cancelPaymentOut: await push('payment', 'delete', { uid: 'ds-pay', type: 'out', amount: 500, cancelled: true }),
+        deleteQuotation: await push('txn_quotation', 'delete', { uid: 'ds-quo' }),
+        normalCustomer: await push('customer', 'upsert', { uid: 'ds-cust-ok', name: 'Normal Co' }),
+      };
+    };
+    const base = ['sales_create', 'estimates', 'parties_manage', 'items_manage', 'purchases', 'payments_in'];
+    await withUid({ permissions: JSON.stringify(base) });
+    resetLimits();
+    const without = await staffLogin('2468');
+    assert.equal(without.statusCode, 200, without.body);
+    const denied = await tries(without.json().token);
+    for (const [what, status] of Object.entries(denied)) {
+      if (what === 'normalCustomer') assert.notEqual(status, 'skipped', 'normal edits still work');
+      else assert.equal(status, 'skipped', `${what} must need the owner's delete switch`);
+    }
+
+    await withUid({ permissions: JSON.stringify([...base, 'sales_delete', 'parties_delete', 'items_delete', 'purchases_delete']) });
+    resetLimits();
+    const withSwitches = await staffLogin('2468');
+    assert.equal(withSwitches.statusCode, 200);
+    const allowed = await tries(withSwitches.json().token);
+    for (const [what, status] of Object.entries(allowed)) assert.notEqual(status, 'skipped', `${what} allowed once switched on`);
+
+    await withUid({ permissions: JSON.stringify(['sales_create']) });
+  });
+
   await t.test('a late delete of an old staff entry does not remove the same person added again', async () => {
     // Old entry (other uid) deleted late from a second phone, with a phone-local id.
     const late = await app.inject({

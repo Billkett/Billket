@@ -1,3 +1,4 @@
+import 'dart:convert';
 // Drives the real Repository against an in-memory copy of the real schema.
 // This is the check that catches SQL/schema drift: a column that does not exist,
 // an ambiguous column in a JOIN, or a ledger sign flipped the wrong way.
@@ -49,7 +50,7 @@ void main() {
         Product(
           name: name,
           sku: sku,
-          gstRate: gstRate,
+          gstRate: gstRate.toDouble(),
           salePrice: salePrice,
           purchasePrice: purchasePrice,
           costAverage: purchasePrice,
@@ -70,7 +71,7 @@ void main() {
     String? dueDate,
   }) async {
     final quote = BillingEngine.calculateQuote(
-      lines: [LineCalcInput(quantity: qty, price: price, gstRate: gstRate)],
+      lines: [LineCalcInput(quantity: qty, price: price, gstRate: gstRate.toDouble())],
       invoiceDiscount: const InvoiceDiscountInput.none(),
       businessState: 'Karnataka',
       customerState: 'Karnataka',
@@ -89,7 +90,7 @@ void main() {
         InvoiceLine(
           productId: productId,
           name: 'Widget',
-          gstRate: gstRate,
+          gstRate: gstRate.toDouble(),
           quantity: qty,
           price: price,
           taxable: line.taxable.paise,
@@ -155,39 +156,33 @@ void main() {
     expect(await repo.partyBalance(businessId, 'customer', customerId), 23600);
   });
 
-  test('stock cannot go negative unless the business allows it', () async {
+  test('selling more than the stock on hand is allowed: stock goes below zero (5 in stock, sell 8 = -3)', () async {
+    // Whatever the old per-business switch says.
     await db.update('businesses', {'allow_negative_stock': 0},
-        where: 'id = ?', whereArgs: [businessId]);
-    final productId = await addProduct(stock: 1);
-    final customerId = await repo.upsertCustomer(Customer(name: 'Acme'),
-        businessIdOverride: businessId);
-    await expectLater(
-      sell(productId: productId, customerId: customerId, qty: 5),
-      throwsA(isA<StateError>()),
-    );
-  });
-
-  test('a sale can never take more than the stock on hand (5 in stock: 7 is refused)', () async {
-    // Even with the old per-business switch set to "allow", which older app
-    // versions sync back, the limit holds.
-    await db.update('businesses', {'allow_negative_stock': 1},
         where: 'id = ?', whereArgs: [businessId]);
     final productId = await addProduct(stock: 5, salePrice: 15000);
     final customerId = await repo.upsertCustomer(Customer(name: 'Acme'),
         businessIdOverride: businessId);
-    await expectLater(
-      sell(productId: productId, customerId: customerId, qty: 7),
-      throwsA(isA<StateError>().having((e) => e.message, 'message', contains('only 5 in stock'))),
-    );
-    var product = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-    expect(product.stock, 5, reason: 'refused sale changes nothing');
-    expect(await db.query('invoices'), isEmpty);
-
-    final invoiceId = await sell(productId: productId, customerId: customerId, qty: 5);
+    final invoiceId = await sell(productId: productId, customerId: customerId, qty: 8);
     expect(invoiceId, isPositive);
+    var product = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
+    expect(product.stock, -3);
+    expect(product.outOfStock, isTrue, reason: 'shows as out of stock, in red, with -3');
+    // A purchase / restock brings it back up from -3.
+    await repo.adjustStock(product, 10, 'restock');
     product = (await repo.products(businessId)).firstWhere((p) => p.id == productId);
-    expect(product.stock, 0);
-    await expectLater(sell(productId: productId, customerId: customerId, qty: 1), throwsA(isA<StateError>()));
+    expect(product.stock, 7);
+  });
+
+  test('each bill line records its cost at the time of sale (sent to the web for the same profit)', () async {
+    final productId = await addProduct(stock: 10, purchasePrice: 7000, salePrice: 12000);
+    final customerId = await repo.upsertCustomer(Customer(name: 'Acme'), businessIdOverride: businessId);
+    final invoiceId = await sell(productId: productId, customerId: customerId, qty: 2);
+    final line = (await db.query('invoice_items', where: 'invoice_id = ?', whereArgs: [invoiceId])).single;
+    expect(line['cost'], 14000, reason: '2 x 70.00 cost at the time of sale');
+    final queued = await db.query('sync_queue', where: "entity = 'invoice' AND entity_id = ?", whereArgs: [invoiceId]);
+    final payload = jsonDecode(queued.last['payload'] as String) as Map;
+    expect((payload['items'] as List).single['cost'], 14000, reason: 'sent to the server with the bill');
   });
 
   test('adjustStock updates buying price, selling price, and expiry date', () async {

@@ -23,11 +23,15 @@ import '../compliance/einvoice_details_sheet.dart';
 import '../compliance/ewaybill_sheet.dart';
 import '../../core/subscription_service.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
+import '../../core/billing_engine.dart';
 
 class InvoiceDetailScreen extends StatefulWidget {
-  const InvoiceDetailScreen({super.key, required this.invoiceId, this.autoPreview = false});
+  const InvoiceDetailScreen({super.key, required this.invoiceId, this.autoPreview = false, this.autoCancel = false});
   final int invoiceId;
   final bool autoPreview;
+
+  /// Opened from press-and-hold Delete in the bill list: start the cancel step.
+  final bool autoCancel;
   @override
   State<InvoiceDetailScreen> createState() => _InvoiceDetailScreenState();
 }
@@ -39,6 +43,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
   List<DeliveryChallan> challans = [];
   bool busy = false;
   bool _hasAutoPreviewed = false;
+  bool _hasAutoCancelled = false;
 
   Future<void> _load() async {
     final session = context.read<Session>();
@@ -61,6 +66,12 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
       _hasAutoPreviewed = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _previewPdf();
+      });
+    }
+    if (widget.autoCancel && !_hasAutoCancelled && inv != null && biz != null) {
+      _hasAutoCancelled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _cancelInvoice();
       });
     }
   }
@@ -895,7 +906,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                     Text(l.name, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
                                     const SizedBox(height: 2),
-                                    Text('${_qty(l.quantity)} × ${formatPaise(l.price)}  ${l.gstRate > 0 ? '· GST ${l.gstRate}%' : ''}',
+                                    Text('${_qty(l.quantity)} × ${formatPaise(l.price)}  ${l.gstRate > 0 ? '· GST ${gstRateText(l.gstRate)}%' : ''}',
                                         style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
                                   ]),
                                 ),

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
+
 import 'package:excel/excel.dart' as xl;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -18,7 +20,6 @@ import '../core/subscription_service.dart';
 import '../data/repositories.dart';
 import '../features/subscription/upgrade_paywall_sheet.dart';
 import '../theme/stitch_theme.dart';
-import 'permission_service.dart';
 import 'error_reporter.dart';
 
 enum GstReturnType {
@@ -262,14 +263,30 @@ class GstReportsService {
     return issues;
   }
 
+  /// GSTR-2B / GSTR-3B: the business's own GSTIN is the one thing the portal needs.
+  List<GstAuditIssue> _businessGstinIssues(Business business) {
+    final gstin = business.gstin?.trim().toUpperCase() ?? '';
+    if (GstService.isValidGstinFormat(gstin)) return const [];
+    return const [
+      GstAuditIssue(
+        title: 'Business GSTIN missing or invalid',
+        description: 'Add your 15-character GSTIN in Business details. Without it the portal will not accept the JSON file.',
+        isError: true,
+      ),
+    ];
+  }
+
   /// Interactive Pre-Export Audit Guard dialog.
   Future<bool> runPreExportAuditGuard(
     BuildContext context, {
     required Business business,
     DateTime? from,
     DateTime? to,
+    GstReturnType returnType = GstReturnType.gstr1,
   }) async {
-    final issues = await auditGstr1Data(business: business, from: from, to: to);
+    final issues = returnType == GstReturnType.gstr1
+        ? await auditGstr1Data(business: business, from: from, to: to)
+        : _businessGstinIssues(business);
     if (issues.isEmpty) return true;
     if (!context.mounted) return false;
 
@@ -289,10 +306,10 @@ class GstReportsService {
               child: Icon(Icons.warning_amber_rounded, color: Colors.amber.shade900, size: 22),
             ),
             const SizedBox(width: 12),
-            const Expanded(
+            Expanded(
               child: Text(
-                'GSTR-1 Pre-Filing Audit',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                '${returnType.title} check before export',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
               ),
             ),
           ],
@@ -304,7 +321,8 @@ class GstReportsService {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Found ${issues.length} compliance warning${issues.length == 1 ? "" : "s"} that may cause rejection on the GST Portal:',
+                'Found ${issues.length} thing${issues.length == 1 ? "" : "s"} to check. The GST portal may reject the file until '
+                'these are fixed, but you can still create the report as it is.',
                 style: const TextStyle(fontSize: 13, color: StitchColors.textSecondary, height: 1.3),
               ),
               const SizedBox(height: 12),
@@ -363,17 +381,22 @@ class GstReportsService {
         ),
         actions: [
           TextButton(
+            key: const ValueKey('gst-audit-review'),
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Review & Fix', style: TextStyle(fontWeight: FontWeight.w600)),
           ),
-          // Red errors make the portal reject the file: fix them first.
-          if (!issues.any((i) => i.isError))
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              style: FilledButton.styleFrom(backgroundColor: StitchColors.primary),
-              child: const Text('Proceed Anyway'),
+          // Always allowed: the report is created exactly as the data is now.
+          FilledButton.icon(
+            key: const ValueKey('gst-audit-create-anyway'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: issues.any((i) => i.isError) ? Colors.orange.shade800 : StitchColors.primary,
             ),
+            icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+            label: const Text('Create anyway'),
+          ),
         ],
+        actionsAlignment: MainAxisAlignment.spaceBetween,
       ),
     );
 
@@ -390,9 +413,10 @@ class GstReportsService {
     required Business business,
     DateTime? from,
     DateTime? to,
+    bool ignoreIssues = false,
   }) async {
     final gstin = business.gstin?.trim().toUpperCase() ?? '';
-    if (!GstService.isValidGstinFormat(gstin)) {
+    if (!ignoreIssues && !GstService.isValidGstinFormat(gstin)) {
       throw Exception('Add your business GSTIN (15 characters) in Business details before exporting GSTR-1.');
     }
     final bizId = business.id ?? Repository.instance.session.businessId ?? 1;
@@ -1165,12 +1189,13 @@ class GstReportsService {
     required Business business,
     DateTime? from,
     DateTime? to,
+    bool ignoreIssues = false,
   }) async {
     final bizId = business.id!;
     final entries = await Repository.instance.getGstr2bData(bizId, from: from, to: to);
     final fp = formatFp(from ?? to ?? DateTime.now());
     final gstin = business.gstin?.trim().toUpperCase() ?? '';
-    if (!GstService.isValidGstinFormat(gstin)) {
+    if (!ignoreIssues && !GstService.isValidGstinFormat(gstin)) {
       throw Exception('Add your business GSTIN (15 characters) in Business details before exporting.');
     }
 
@@ -1498,9 +1523,10 @@ class GstReportsService {
     String period = 'Current Month',
     DateTime? from,
     DateTime? to,
+    bool ignoreIssues = false,
   }) async {
     final gstin = business.gstin?.trim().toUpperCase() ?? '';
-    if (!GstService.isValidGstinFormat(gstin)) {
+    if (!ignoreIssues && !GstService.isValidGstinFormat(gstin)) {
       throw Exception('Add your business GSTIN (15 characters) in Business details before exporting GSTR-3B.');
     }
     final bizId = business.id!;
@@ -1915,19 +1941,35 @@ class GstReportsService {
   }
 
   /// Saves bytes/content to device Downloads / Documents directory and returns the saved file path.
-  static Future<String> saveExportedFile({
+  /// Saves an exported report where the user can find it.
+  ///
+  /// On Android and iOS this opens the phone's own "Save to…" screen (opens
+  /// in Downloads): it works on every Android version without storage
+  /// permission. Writing straight into /storage/emulated/0/Download is refused
+  /// on Android 10+, which used to drop the file into the app's private folder
+  /// where nobody could find it. Returns where it was saved, or null when the
+  /// user closes the Save screen.
+  static Future<String?> saveExportedFile({
     required Uint8List bytes,
     required String filename,
   }) async {
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
-        final downloadDir = Directory('/storage/emulated/0/Download');
-        if (await downloadDir.exists()) {
-          final file = File('${downloadDir.path}/$filename');
-          await file.writeAsBytes(bytes, flush: true);
-          return file.path;
-        }
-      } catch (e) { ErrorReporter.report(e, where: 'GST report: save file'); }
+        final dot = filename.lastIndexOf('.');
+        final ext = dot > 0 ? filename.substring(dot + 1).toLowerCase() : null;
+        final saved = await FilePicker.platform.saveFile(
+          dialogTitle: 'Save $filename',
+          fileName: filename,
+          type: ext == null ? FileType.any : FileType.custom,
+          allowedExtensions: ext == null ? null : [ext],
+          bytes: bytes,
+        );
+        if (saved == null) return null; // closed without saving
+        return saved.startsWith('/') ? saved : 'Downloads / $filename';
+      } catch (e, st) {
+        ErrorReporter.report(e, stack: st, where: 'GST report: save file');
+        // Fall through: keep the file in the app's folder and let the caller share it.
+      }
     }
 
     try {
@@ -2120,15 +2162,14 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
   }
 
   Future<void> _handlePdfExport({required bool printDirectly}) async {
-    if (widget.returnType == GstReturnType.gstr1) {
-      final canProceed = await GstReportsService.instance.runPreExportAuditGuard(
-        context,
-        business: widget.business,
-        from: widget.fromDate,
-        to: widget.toDate,
-      );
-      if (!canProceed) return;
-    }
+    final canProceed = await GstReportsService.instance.runPreExportAuditGuard(
+      context,
+      business: widget.business,
+      from: widget.fromDate,
+      to: widget.toDate,
+      returnType: widget.returnType,
+    );
+    if (!canProceed) return;
 
     setState(() => activeExportingFormat = 'pdf');
     try {
@@ -2199,15 +2240,14 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
       return;
     }
 
-    if (widget.returnType == GstReturnType.gstr1) {
-      final canProceed = await GstReportsService.instance.runPreExportAuditGuard(
-        context,
-        business: widget.business,
-        from: widget.fromDate,
-        to: widget.toDate,
-      );
-      if (!canProceed) return;
-    }
+    final canProceed = await GstReportsService.instance.runPreExportAuditGuard(
+      context,
+      business: widget.business,
+      from: widget.fromDate,
+      to: widget.toDate,
+      returnType: widget.returnType,
+    );
+    if (!canProceed) return;
 
     setState(() => activeExportingFormat = 'excel');
     try {
@@ -2248,13 +2288,11 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
           subject: '${widget.returnType.title} - ${widget.business.name} ($_fp)',
         );
       } else {
-        if (Platform.isAndroid && mounted) {
-          await PermissionService.requestStoragePermission(context);
-        }
         final savedPath = await GstReportsService.saveExportedFile(
           bytes: bytes,
           filename: filename,
         );
+        if (savedPath == null) return; // closed the Save screen
         if (mounted) {
           await _showDownloadSuccessDialog(
             formatName: 'GST Portal Excel (.xlsx)',
@@ -2276,15 +2314,14 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
   }
 
   Future<void> _handleJsonAction({required bool isShare}) async {
-    if (widget.returnType == GstReturnType.gstr1) {
-      final canProceed = await GstReportsService.instance.runPreExportAuditGuard(
-        context,
-        business: widget.business,
-        from: widget.fromDate,
-        to: widget.toDate,
-      );
-      if (!canProceed) return;
-    }
+    final canProceed = await GstReportsService.instance.runPreExportAuditGuard(
+      context,
+      business: widget.business,
+      from: widget.fromDate,
+      to: widget.toDate,
+      returnType: widget.returnType,
+    );
+    if (!canProceed) return;
 
     setState(() => activeExportingFormat = 'json');
     try {
@@ -2297,6 +2334,7 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
             business: widget.business,
             from: widget.fromDate,
             to: widget.toDate,
+            ignoreIssues: true,
           );
           break;
         case GstReturnType.gstr2:
@@ -2304,6 +2342,7 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
             business: widget.business,
             from: widget.fromDate,
             to: widget.toDate,
+            ignoreIssues: true,
           );
           break;
         case GstReturnType.gstr3b:
@@ -2312,6 +2351,7 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
             period: widget.periodLabel,
             from: widget.fromDate,
             to: widget.toDate,
+            ignoreIssues: true,
           );
           break;
       }
@@ -2326,13 +2366,11 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
           subject: '${widget.returnType.title} - ${widget.business.name} ($_fp)',
         );
       } else {
-        if (Platform.isAndroid && mounted) {
-          await PermissionService.requestStoragePermission(context);
-        }
         final savedPath = await GstReportsService.saveExportedFile(
           bytes: bytes,
           filename: filename,
         );
+        if (savedPath == null) return; // closed the Save screen
         if (mounted) {
           await _showDownloadSuccessDialog(
             formatName: 'GST Portal JSON (.json)',
@@ -2354,15 +2392,14 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
   }
 
   Future<void> _handleCsvAction({required bool isShare}) async {
-    if (widget.returnType == GstReturnType.gstr1) {
-      final canProceed = await GstReportsService.instance.runPreExportAuditGuard(
-        context,
-        business: widget.business,
-        from: widget.fromDate,
-        to: widget.toDate,
-      );
-      if (!canProceed) return;
-    }
+    final canProceed = await GstReportsService.instance.runPreExportAuditGuard(
+      context,
+      business: widget.business,
+      from: widget.fromDate,
+      to: widget.toDate,
+      returnType: widget.returnType,
+    );
+    if (!canProceed) return;
 
     setState(() => activeExportingFormat = 'csv');
     try {
@@ -2393,13 +2430,11 @@ class _GstExportBottomSheetState extends State<_GstExportBottomSheet> {
           subject: '${widget.returnType.title} CSV - ${widget.business.name} ($_fp)',
         );
       } else {
-        if (Platform.isAndroid && mounted) {
-          await PermissionService.requestStoragePermission(context);
-        }
         final savedPath = await GstReportsService.saveExportedFile(
           bytes: bytes,
           filename: filename,
         );
+        if (savedPath == null) return; // closed the Save screen
         if (mounted) {
           await _showDownloadSuccessDialog(
             formatName: 'GST Portal CSV (.csv)',

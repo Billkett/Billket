@@ -14,6 +14,7 @@ import '../core/models.dart';
 import '../core/money.dart';
 import '../data/repositories.dart';
 import '../core/error_reporter.dart';
+import '../core/billing_engine.dart';
 
 enum InvoicePaperSize {
   a4('A4 Standard', 'Standard office / laser printing (210 × 297 mm)', Icons.description_outlined, PdfPageFormat.a4),
@@ -97,7 +98,7 @@ PdfColor _parseHexColor(String hexString, {PdfColor defaultColor = const PdfColo
 
 class _GstBreakupItem {
   final String hsn;
-  final int gstRate;
+  final double gstRate;
   int taxable = 0;
   int cgst = 0;
   int sgst = 0;
@@ -552,7 +553,7 @@ Future<Uint8List> buildDocumentPdf({
   final hsnMap = <String, _GstBreakupItem>{};
   for (final l in productLines) {
     final hsnCode = (l.hsn != null && l.hsn!.trim().isNotEmpty) ? l.hsn!.trim() : '-';
-    final key = '${hsnCode}_${l.gstRate}';
+    final key = '${hsnCode}_${gstRateText(l.gstRate)}';
     final item = hsnMap.putIfAbsent(key, () => _GstBreakupItem(hsn: hsnCode, gstRate: l.gstRate));
     item.taxable += l.taxable;
     if (isInterState) {
@@ -566,7 +567,7 @@ Future<Uint8List> buildDocumentPdf({
   for (final c in effectiveCharges) {
     if (c.gstRate > 0 && !c.isTcs) {
       final sacCode = (c.hsn != null && c.hsn!.trim().isNotEmpty) ? c.hsn!.trim() : 'SAC';
-      final key = '${sacCode}_${c.gstRate}';
+      final key = '${sacCode}_${gstRateText(c.gstRate)}';
       final item = hsnMap.putIfAbsent(key, () => _GstBreakupItem(hsn: sacCode, gstRate: c.gstRate));
       item.taxable += c.amount;
       final cTax = c.taxAmount;
@@ -1707,7 +1708,7 @@ Future<Uint8List> buildDocumentPdf({
                     money(sgstAmt),
                   ],
                   if (isInterState) ...[
-                    '${line.gstRate}%',
+                    '${gstRateText(line.gstRate)}%',
                     money(line.tax),
                   ],
                   money(line.taxable + line.tax),
@@ -1757,7 +1758,7 @@ Future<Uint8List> buildDocumentPdf({
                     line.discountPercent > 0
                         ? '${_qty(line.discountPercent)}%'
                         : (line.discount > 0 ? money(line.discount) : '-'),
-                  if (customSettings.showTaxColumn) '${money(line.tax)}\n(${line.gstRate}%)',
+                  if (customSettings.showTaxColumn) '${money(line.tax)}\n(${gstRateText(line.gstRate)}%)',
                   money(line.taxable + line.tax),
                 ];
               }),
@@ -1813,7 +1814,7 @@ Future<Uint8List> buildDocumentPdf({
                   line.discountPercent > 0
                       ? '${_qty(line.discountPercent)}%'
                       : (line.discount > 0 ? money(line.discount) : '-'),
-                if (customSettings.showTaxColumn) '${line.gstRate}%',
+                if (customSettings.showTaxColumn) '${gstRateText(line.gstRate)}%',
                 money(line.taxable + line.tax),
               ];
             }),
@@ -1855,7 +1856,7 @@ Future<Uint8List> buildDocumentPdf({
                   line.discountPercent > 0
                       ? '${_qty(line.discountPercent)}%'
                       : (line.discount > 0 ? money(line.discount) : '-'),
-                if (customSettings.showTaxColumn) '${line.gstRate}%',
+                if (customSettings.showTaxColumn) '${gstRateText(line.gstRate)}%',
                 money(line.taxable + line.tax),
               ];
             }),
@@ -1906,7 +1907,7 @@ Future<Uint8List> buildDocumentPdf({
                 if (!isInterState) money(h.cgst),
                 if (!isInterState) '${(h.gstRate / 2).toStringAsFixed(1)}%',
                 if (!isInterState) money(h.sgst),
-                if (isInterState) '${h.gstRate}%',
+                if (isInterState) '${gstRateText(h.gstRate)}%',
                 if (isInterState) money(h.igst),
                 money(h.totalTax),
               ]),
@@ -1984,7 +1985,7 @@ Future<Uint8List> buildDocumentPdf({
                 ],
                 for (final c in effectiveCharges)
                   _calcRow(
-                    c.name + (c.gstRate > 0 ? ' (incl. ${c.gstRate}% GST)' : ''),
+                    c.name + (c.gstRate > 0 ? ' (incl. ${gstRateText(c.gstRate)}% GST)' : ''),
                     money(c.totalAmount),
                     regular,
                     slateDark,
@@ -3898,7 +3899,7 @@ Future<Uint8List> _buildA5LandscapeDocumentPdf({
         line.discountPercent > 0
             ? '${_qty(line.discountPercent)}%'
             : (line.discount > 0 ? money(line.discount) : '-'),
-      if (customSettings.showTaxColumn) '${line.gstRate}%',
+      if (customSettings.showTaxColumn) '${gstRateText(line.gstRate)}%',
       money(line.taxable + line.tax),
     ]);
   }
@@ -3906,7 +3907,7 @@ Future<Uint8List> _buildA5LandscapeDocumentPdf({
   // Extra charges if any
   for (final c in effectiveCharges) {
     final List<String> chargeRow = List.generate(totalCols, (ci) => '');
-    chargeRow[1] = c.name + (c.gstRate > 0 ? ' (incl. ${c.gstRate}% GST)' : '');
+    chargeRow[1] = c.name + (c.gstRate > 0 ? ' (incl. ${gstRateText(c.gstRate)}% GST)' : '');
     chargeRow[totalCols - 1] = money(c.totalAmount);
     tableData.add(chargeRow);
   }

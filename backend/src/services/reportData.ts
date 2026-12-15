@@ -76,6 +76,21 @@ export async function hiddenPartyUids(businessId: string): Promise<Set<string>> 
   return hidden;
 }
 
+/**
+ * Purchase bills and expenses a phone cancelled (or an older phone deleted). The server keeps the row
+ * (it never erases data) but phones leave these out of every total, so the web must too: before this,
+ * a cancelled purchase still counted in the web's "This month" purchases.
+ */
+export async function removedExpenseUids(businessId: string): Promise<Set<string>> {
+  const removed = new Set<string>();
+  for (const change of await logChangesFor(businessId, ['expense', 'expenses', 'purchase', 'purchases'])) {
+    let uid = change.entityId;
+    try { const data = JSON.parse(change.payload || '{}'); if (data && data.uid) uid = String(data.uid); } catch { /* keep entityId */ }
+    if (change.op === 'delete') removed.add(uid); else removed.delete(uid);
+  }
+  return removed;
+}
+
 /** Marks parties hidden on phones as inactive. */
 export function markHidden<T extends { id: string; syncUid?: string | null; inactive?: boolean }>(businessId: string, rows: T[], hidden: Set<string>): T[] {
   return rows.map((row) => (row.inactive || !hidden.has(refUid(businessId, row)) ? row : { ...row, inactive: true }));
@@ -83,7 +98,7 @@ export function markHidden<T extends { id: string; syncUid?: string | null; inac
 
 async function loadTables(businessId: string): Promise<TableData> {
   const where = { businessId };
-  const [invoices, payments, expenses, products, customers, suppliers, hidden] = await Promise.all([
+  const [invoices, payments, expenses, products, customers, suppliers, hidden, removedExpenses] = await Promise.all([
     prisma.invoice.findMany({ where }),
     prisma.payment.findMany({ where }),
     prisma.expense.findMany({ where }),
@@ -91,9 +106,11 @@ async function loadTables(businessId: string): Promise<TableData> {
     prisma.customer.findMany({ where }),
     prisma.supplier.findMany({ where }),
     hiddenPartyUids(businessId),
+    removedExpenseUids(businessId),
   ]);
+  const liveExpenses = expenses.filter((row) => !removedExpenses.has(refUid(businessId, row)));
   return {
-    invoices: json<Invoice[]>(invoices), payments: json<Payment[]>(payments), expenses: json<Expense[]>(expenses),
+    invoices: json<Invoice[]>(invoices), payments: json<Payment[]>(payments), expenses: json<Expense[]>(liveExpenses),
     products: json<Product[]>(products),
     customers: markHidden(businessId, json<Party[]>(customers), hidden), suppliers: markHidden(businessId, json<Party[]>(suppliers), hidden),
   };

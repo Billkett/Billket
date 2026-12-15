@@ -12,6 +12,7 @@ import '../../core/money.dart';
 import '../../core/session.dart';
 import '../../data/repositories.dart';
 import '../../theme/stitch_theme.dart';
+import '../../core/billing_engine.dart';
 
 class HsnSummaryScreen extends StatefulWidget {
   const HsnSummaryScreen({
@@ -87,7 +88,9 @@ class _HsnSummaryScreenState extends State<HsnSummaryScreen> {
     final b2b = await Repository.instance.getHsnSummary(bizId, from: widget.fromDate, to: widget.toDate, recipient: 'b2b');
     final b2c = await Repository.instance.getHsnSummary(bizId, from: widget.fromDate, to: widget.toDate, recipient: 'b2c');
     final book = xl.Excel.createExcel();
-    final defaultSheet = book.getDefaultSheet();
+    // excel 2.1 cannot delete or rename sheets ("Cannot remove from an
+    // unmodifiable list"); deleting the blank default sheet made the HSN
+    // download fail every time. The file opens on HSN B2B instead.
     void sheet(String name, List<HsnTaxSummaryItem> rows) {
       final sh = book[name];
       sh.appendRow([
@@ -112,7 +115,7 @@ class _HsnSummaryScreenState extends State<HsnSummaryScreen> {
 
     sheet('HSN B2B', b2b);
     sheet('HSN B2C', b2c);
-    if (defaultSheet != null && defaultSheet != 'HSN B2B' && defaultSheet != 'HSN B2C') book.delete(defaultSheet);
+    book.setDefaultSheet('HSN B2B');
     return Uint8List.fromList(book.save()!);
   }
 
@@ -133,7 +136,8 @@ class _HsnSummaryScreenState extends State<HsnSummaryScreen> {
         );
       } else {
         final path = await GstReportsService.saveExportedFile(bytes: bytes, filename: filename);
-        if (mounted) showAppMessage(context, 'Saved: $path');
+        if (path == null) return; // closed the Save screen
+        if (mounted) showAppMessage(context, 'HSN summary saved: $path');
       }
     } catch (e, st) {
       ErrorReporter.report(e, stack: st, where: 'HSN summary export', message: 'Could not create the HSN file: $e', show: true);
@@ -149,7 +153,7 @@ class _HsnSummaryScreenState extends State<HsnSummaryScreen> {
           ListTile(
             leading: const Icon(Icons.download_rounded, color: StitchColors.primary),
             title: const Text('Download Excel file'),
-            subtitle: const Text('Saved to your phone\'s Download folder'),
+            subtitle: const Text('Choose where to save (opens in Downloads)'),
             onTap: () {
               Navigator.pop(ctx);
               _exportHsn(share: false);
@@ -359,7 +363,7 @@ class _HsnSummaryScreenState extends State<HsnSummaryScreen> {
                                           borderRadius: BorderRadius.circular(6),
                                         ),
                                         child: Text(
-                                          '${item.gstRate}% GST',
+                                          '${gstRateText(item.gstRate)}% GST',
                                           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 10, color: StitchColors.success),
                                         ),
                                       ),

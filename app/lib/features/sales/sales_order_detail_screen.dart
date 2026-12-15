@@ -12,6 +12,7 @@ import '../../utils/pdf_invoice.dart';
 import '../../utils/widgets.dart';
 import 'invoice_detail_screen.dart';
 import 'sales_order_builder_screen.dart';
+import '../../core/staff_permissions.dart';
 
 class SalesOrderDetailScreen extends StatefulWidget {
   const SalesOrderDetailScreen({super.key, required this.orderId, this.autoPreview = false});
@@ -177,6 +178,10 @@ class _SalesOrderDetailScreenState extends State<SalesOrderDetailScreen> {
   }
 
   Future<void> _delete() async {
+    if (!context.read<Session>().has(StaffPermission.salesDelete)) {
+      await showNoPermission(context, StaffPermission.salesDelete);
+      return;
+    }
     final o = order;
     if (o == null || o.id == null) return;
 

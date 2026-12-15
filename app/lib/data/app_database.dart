@@ -341,6 +341,8 @@ class AppDatabase {
     await _addColumnIfNotExists(db, 'invoices', 'custom_fields_json', "TEXT DEFAULT '{}'");
     await _addColumnIfNotExists(db, 'invoices', 'charges_json', "TEXT DEFAULT '[]'");
     await _addColumnIfNotExists(db, 'invoice_items', 'unit', 'TEXT');
+    // Cost of the line at the time of sale (paise), for the web's profit figure.
+    await _addColumnIfNotExists(db, 'invoice_items', 'cost', 'INTEGER');
 
     try {
       await db.execute('''
@@ -624,7 +626,8 @@ class AppDatabase {
         discount_percent REAL DEFAULT 0,
         taxable INTEGER DEFAULT 0,
         tax INTEGER DEFAULT 0,
-        unit TEXT
+        unit TEXT,
+        cost INTEGER
       )
     ''');
 

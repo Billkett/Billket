@@ -60,6 +60,7 @@ class RecycleBinEntry {
         'staff': 'Staff',
         'payment': 'Payment',
         'purchase': 'Purchase',
+        'product': 'Item',
       }[entity] ??
       entity;
 
@@ -578,7 +579,10 @@ class Repository {
     return rows.map(Business.fromMap).toList();
   }
 
-  Future<void> updateBusiness(Business business, {int? businessIdOverride}) async {
+  Future<void> updateBusiness(Business business, {int? businessIdOverride, bool fromSettingsScreen = false}) async {
+    // Saved by a person from a settings screen: needs Business settings.
+    // (Start-up and sync also refresh the business row; those are not edits.)
+    if (fromSettingsScreen) _requirePermission(StaffPermission.settings);
     final db = await _database;
     final id = businessIdOverride ?? business.id ?? session.businessId;
     if (id == null) return;
@@ -1589,6 +1593,31 @@ class Repository {
         after: {'stock': newQty, 'change': change, 'type': moveType, if (reason != null) 'reason': reason});
   }
 
+  /// Removes an item from the item list. It is hidden, never erased: old
+  /// bills and stock history still need it, and it can be restored from
+  /// Recently deleted for 12 hours. Other phones and the web hide it too.
+  Future<void> softDeleteProduct(int businessId, int id) async {
+    _requirePermission(StaffPermission.itemsDelete);
+    final db = await _database;
+    final before = (await db.query('products', where: 'business_id = ? AND id = ?', whereArgs: [businessId, id], limit: 1)).firstOrNull;
+    if (before == null) throw StateError('This item is no longer on this phone.');
+    if (before['inactive'] == 1) return;
+    await db.update('products', {'inactive': 1}, where: 'id = ?', whereArgs: [id]);
+    await _putInRecycleBin(businessId,
+        entity: 'product',
+        title: (before['name'] ?? 'Item').toString(),
+        subtitle: [before['sku'], before['barcode']]
+            .where((v) => v != null && v.toString().trim().isNotEmpty)
+            .join(' · '),
+        snapshot: {'id': id, 'uid': before['uid']});
+    await _audit(businessId, action: 'delete', entity: 'product', entityId: id);
+    final rows = await db.query('products', where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isNotEmpty) {
+      await _enqueueSync(businessId,
+          entity: 'product', entityId: id, op: 'upsert', payload: jsonEncode(rows.first));
+    }
+  }
+
   Future<void> updateProductPricesAndExpiry(
     int businessId,
     int productId, {
@@ -1782,8 +1811,9 @@ class Repository {
         }
       }
 
+      final itemRowIds = <int>[];
       for (final line in lines) {
-        await txn.insert('invoice_items', {
+        itemRowIds.add(await txn.insert('invoice_items', {
           'invoice_id': invoiceId,
           'product_id': line.productId,
           'name': line.name,
@@ -1796,14 +1826,14 @@ class Repository {
           'taxable': line.taxable,
           'tax': line.tax,
           'unit': line.unit,
-        });
+        }));
       }
 
-      // A sale can never take more than the stock on hand (5 in stock: 7 cannot
-      // be sold). Not a per-business switch: older app versions sync
-      // allow_negative_stock = 1 back and would silently turn the check off.
-      // A sale that another phone already made is always applied here.
-      final allowNegative = _isRemoteApply;
+      // Selling more than the stock on hand is allowed (owner's choice,
+      // 2026-12-14): the shop may have goods not yet entered. Stock goes below
+      // zero (e.g. -3) and the item shows as negative until a purchase or a
+      // stock count brings it back. The app warns when this happens.
+
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
         if (line.productId == null) continue;
@@ -1841,9 +1871,6 @@ class Repository {
 
         final current = (product.first['stock'] as num?)?.toDouble() ?? 0;
         final next = current - qtyToDeduct;
-        if (!allowNegative && next < 0) {
-          throw StateError('Not enough stock for ${line.name} — only ${_qty(current)} in stock');
-        }
         await txn.update('products', {'stock': next},
             where: 'id = ?', whereArgs: [line.productId]);
         await txn.insert('stock_moves', {
@@ -1861,6 +1888,11 @@ class Repository {
         final purchasePrice = (product.first['purchase_price'] as int? ?? 0);
         final cost = costAvg > 0 ? costAvg : (purchasePrice > 0 ? purchasePrice : 0);
         final cogs = Money(cost).multiply(qtyToDeduct).paise;
+        // Cost of this line at the time of sale, sent with the bill so the
+        // web's profit uses the same figure as this phone.
+        if (i < itemRowIds.length) {
+          await txn.update('invoice_items', {'cost': cogs}, where: 'id = ?', whereArgs: [itemRowIds[i]]);
+        }
         await txn.insert('ledger', {
           'business_id': businessId,
           'date': date,
@@ -1968,6 +2000,7 @@ class Repository {
           'note': 'Receipt $finalNumber',
         });
       }
+      final saleCosts = await _lineCosts(txn, invoiceId);
       final invoicePayload = {
         'id': invoiceId,
         'businessId': businessId.toString(),
@@ -1992,17 +2025,21 @@ class Repository {
         'paymentMode': paymentMode,
         'status': resolveInvoiceStatus(total: quote.total.paise, amountPaid: amountPaid),
         'notes': notes,
-        'items': lines.map((l) => {
-          'productId': l.productId?.toString(),
-          'name': l.name,
-          'hsn': l.hsn,
-          'quantity': l.quantity,
-          'price': l.price,
-          'discount': l.discount,
-          'gstRate': l.gstRate,
-          'taxable': l.taxable,
-          'tax': l.tax,
-        }).toList(),
+        'items': [
+          for (var k = 0; k < lines.length; k++)
+            {
+              'productId': lines[k].productId?.toString(),
+              'name': lines[k].name,
+              'hsn': lines[k].hsn,
+              'quantity': lines[k].quantity,
+              'price': lines[k].price,
+              'discount': lines[k].discount,
+              'gstRate': lines[k].gstRate,
+              'taxable': lines[k].taxable,
+              'tax': lines[k].tax,
+              'cost': k < saleCosts.length ? saleCosts[k] : null,
+            }
+        ],
         'updatedAt': DateTime.now().toIso8601String(),
       };
       await _writeSyncRecord(txn, businessId, entity: 'invoice', entityId: invoiceId, op: 'create', payload: jsonEncode(invoicePayload));
@@ -2131,8 +2168,9 @@ class Repository {
           where: 'invoice_id = ?', whereArgs: [invoiceId]);
 
       // 6. Insert updated invoice items
+      final itemRowIds = <int>[];
       for (final line in lines) {
-        await txn.insert('invoice_items', {
+        itemRowIds.add(await txn.insert('invoice_items', {
           'invoice_id': invoiceId,
           'product_id': line.productId,
           'name': line.name,
@@ -2145,12 +2183,12 @@ class Repository {
           'taxable': line.taxable,
           'tax': line.tax,
           'unit': line.unit,
-        });
+        }));
       }
 
       // 7. Apply new stock deductions, serials, batches and COGS
       // Same rule as finalizeSale: never more than the stock on hand.
-      final allowNegative = _isRemoteApply;
+      // Selling below zero is allowed (see finalizeSale).
 
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
@@ -2199,10 +2237,6 @@ class Repository {
 
         final current = (product.first['stock'] as num?)?.toDouble() ?? 0;
         final next = current - qtyToDeduct;
-        if (!allowNegative && next < 0) {
-          throw StateError(
-              'Not enough stock for ${line.name} — only ${_qty(current)} in stock');
-        }
         await txn.update('products', {'stock': next},
             where: 'id = ?', whereArgs: [line.productId]);
         await txn.insert('stock_moves', {
@@ -2220,6 +2254,11 @@ class Repository {
         final purchasePrice = (product.first['purchase_price'] as int? ?? 0);
         final cost = costAvg > 0 ? costAvg : (purchasePrice > 0 ? purchasePrice : 0);
         final cogs = Money(cost).multiply(qtyToDeduct).paise;
+        // Cost of this line at the time of sale, sent with the bill so the
+        // web's profit uses the same figure as this phone.
+        if (i < itemRowIds.length) {
+          await txn.update('invoice_items', {'cost': cogs}, where: 'id = ?', whereArgs: [itemRowIds[i]]);
+        }
         await txn.insert('ledger', {
           'business_id': businessId,
           'date': date,
@@ -2409,6 +2448,7 @@ class Repository {
         'items_count': lines.length,
       },
     );
+    final saleCosts = await _lineCosts(db, invoiceId);
     final invoicePayload = {
       'id': invoiceId,
       'businessId': businessId.toString(),
@@ -2433,17 +2473,21 @@ class Repository {
       'paymentMode': paymentMode,
       'status': resolveInvoiceStatus(total: quote.total.paise, amountPaid: amountPaid),
       'notes': notes,
-      'items': lines.map((l) => {
-        'productId': l.productId?.toString(),
-        'name': l.name,
-        'hsn': l.hsn,
-        'quantity': l.quantity,
-        'price': l.price,
-        'discount': l.discount,
-        'gstRate': l.gstRate,
-        'taxable': l.taxable,
-        'tax': l.tax,
-      }).toList(),
+      'items': [
+        for (var k = 0; k < lines.length; k++)
+          {
+            'productId': lines[k].productId?.toString(),
+            'name': lines[k].name,
+            'hsn': lines[k].hsn,
+            'quantity': lines[k].quantity,
+            'price': lines[k].price,
+            'discount': lines[k].discount,
+            'gstRate': lines[k].gstRate,
+            'taxable': lines[k].taxable,
+            'tax': lines[k].tax,
+            'cost': k < saleCosts.length ? saleCosts[k] : null,
+          }
+      ],
       'updatedAt': DateTime.now().toIso8601String(),
     };
     await _enqueueSync(businessId,
@@ -2713,7 +2757,7 @@ class Repository {
     required int? supplierId,
     required String supplierName,
     required String date,
-    required List<(int?, String, double, int, int)> items,
+    required List<(int?, String, double, int, double)> items,
     required int amountPaid,
     String? paymentMode,
     String? notes,
@@ -2993,8 +3037,8 @@ class Repository {
         final pid = m['product_id'] as int?;
         final price = (m['price'] as num?)?.toInt() ?? 0;
         final qty = (m['quantity'] as num?)?.toDouble() ?? 1.0;
-        final rawTax = (m['tax'] as num?)?.toInt() ?? 0;
-        var gst = (m['gst_rate'] as num?)?.toInt() ?? (rawTax <= 100 ? rawTax : 0);
+        final rawTax = (m['tax'] as num?)?.toDouble() ?? 0;
+        var gst = (m['gst_rate'] as num?)?.toDouble() ?? (rawTax <= 100 ? rawTax : 0.0);
         final disc = (m['discount'] as num?)?.toInt() ?? 0;
         int taxable = (m['taxable'] as num?)?.toInt() ?? 0;
         if (taxable == 0 && price > 0) {
@@ -3008,13 +3052,13 @@ class Repository {
             hsn ??= pRows.first['hsn'] as String?;
             unit ??= pRows.first['unit'] as String?;
             if (gst == 0 && (pRows.first['gst_rate'] as num?) != null) {
-              gst = (pRows.first['gst_rate'] as num).toInt();
+              gst = (pRows.first['gst_rate'] as num).toDouble();
             }
           }
         }
         final taxPaise = gst > 0
             ? (taxable * (gst / 100)).round()
-            : (rawTax > 100 ? rawTax : 0);
+            : (rawTax > 100 ? rawTax.round() : 0);
         lines.add(InvoiceLine(
           productId: pid,
           name: m['name'] as String? ?? 'Item',
@@ -3039,7 +3083,7 @@ class Repository {
         final qty = (m['change_qty'] as num?)?.toDouble() ?? 1.0;
         String name = 'Item';
         int price = 0;
-        int gstRate = 0;
+        double gstRate = 0;
         String? unit;
         String? hsn;
         if (pid != null) {
@@ -3048,7 +3092,7 @@ class Repository {
             final p = pRows.first;
             name = p['name'] as String? ?? 'Item';
             price = (p['purchase_price'] as num?)?.toInt() ?? (p['cost_average'] as num?)?.toInt() ?? 0;
-            gstRate = (p['gst_rate'] as num?)?.toInt() ?? 0;
+            gstRate = (p['gst_rate'] as num?)?.toDouble() ?? 0;
             unit = p['unit'] as String?;
             hsn = p['hsn'] as String?;
           }
@@ -3096,7 +3140,7 @@ class Repository {
     required int? supplierId,
     required String supplierName,
     required String date,
-    required List<(int?, String, double, int, int)> items,
+    required List<(int?, String, double, int, double)> items,
     required int amountPaid,
     String? paymentMode,
     String? notes,
@@ -3256,7 +3300,7 @@ class Repository {
   /// already paid to the supplier is not lost: it stays as an advance with
   /// that supplier.
   Future<void> cancelPurchase(int businessId, int purchaseId, {String? reason}) async {
-    _requirePermission(StaffPermission.purchases);
+    _requirePermission(StaffPermission.purchasesDelete);
     final db = await _database;
     await AppDatabase.ensureVoidColumns(db);
     await AppDatabase.ensureSyncSchema(db);
@@ -3321,7 +3365,11 @@ class Repository {
   /// and why it was cancelled); its effect is removed from cash / bank, the
   /// party's balance and the bill it paid.
   Future<void> cancelPayment(int businessId, int paymentId, {String? reason}) async {
-    _requirePermission(StaffPermission.salesDelete);
+    // Money received: the bills' delete switch. Money paid to suppliers: the purchases' one.
+    final payType = (await (await _database)
+            .query('payments', columns: ['type'], where: 'id = ?', whereArgs: [paymentId], limit: 1))
+        .firstOrNull?['type'];
+    _requirePermission(payType == 'out' ? StaffPermission.purchasesDelete : StaffPermission.salesDelete);
     final db = await _database;
     await AppDatabase.ensureVoidColumns(db);
     await AppDatabase.ensureSyncSchema(db);
@@ -3388,7 +3436,7 @@ class Repository {
   }
 
   Future<void> deletePurchase(int businessId, int purchaseId) async {
-    _requirePermission(StaffPermission.purchases);
+    _requirePermission(StaffPermission.purchasesDelete);
     final db = await _database;
     final syncInfo = await _deleteSyncInfo(db, 'expenses', purchaseId);
     final purRow = (await db.query('expenses', where: 'id = ? AND business_id = ?', whereArgs: [purchaseId, businessId], limit: 1)).firstOrNull;
@@ -3651,7 +3699,11 @@ class Repository {
   }
 
   Future<void> deletePayment(int businessId, int paymentId) async {
-    _requirePermission(StaffPermission.salesDelete);
+    // Money received: the bills' delete switch. Money paid to suppliers: the purchases' one.
+    final payType = (await (await _database)
+            .query('payments', columns: ['type'], where: 'id = ?', whereArgs: [paymentId], limit: 1))
+        .firstOrNull?['type'];
+    _requirePermission(payType == 'out' ? StaffPermission.purchasesDelete : StaffPermission.salesDelete);
     final db = await _database;
     final syncInfo = await _deleteSyncInfo(db, 'payments', paymentId);
     final payRow = (await db.query('payments', where: 'id = ? AND business_id = ?', whereArgs: [paymentId, businessId], limit: 1)).firstOrNull;
@@ -4031,7 +4083,7 @@ class Repository {
   }
 
   Future<void> deleteQuotation(int businessId, int quotationId) async {
-    _requirePermission(StaffPermission.estimates);
+    _requirePermission(StaffPermission.salesDelete);
     final db = await _database;
     String? syncedUid;
     try {
@@ -4887,7 +4939,7 @@ class Repository {
           l.hsn ??= pRows.first['hsn'] as String?;
           l.unit ??= pRows.first['unit'] as String?;
           if (l.gstRate == 0 && (pRows.first['gst_rate'] as num?) != null) {
-            l.gstRate = (pRows.first['gst_rate'] as num).toInt();
+            l.gstRate = (pRows.first['gst_rate'] as num).toDouble();
           }
         }
       }
@@ -4941,7 +4993,7 @@ class Repository {
   }
 
   Future<void> deleteSalesOrder(int businessId, int orderId) async {
-    _requirePermission(StaffPermission.estimates);
+    _requirePermission(StaffPermission.salesDelete);
     final db = await _database;
     String? syncedUid;
     try {
@@ -4976,7 +5028,7 @@ class Repository {
   }
 
   Future<void> deletePurchaseOrder(int businessId, int orderId) async {
-    _requirePermission(StaffPermission.purchases);
+    _requirePermission(StaffPermission.purchasesDelete);
     final db = await _database;
     String? syncedUid;
     try {
@@ -5083,7 +5135,7 @@ class Repository {
   }
 
   Future<void> deleteDeliveryChallan(int businessId, int id) async {
-    _requirePermission(StaffPermission.estimates);
+    _requirePermission(StaffPermission.salesDelete);
     final db = await _database;
     String? syncedUid;
     try {
@@ -5218,12 +5270,12 @@ class Repository {
     final invoiceLines = <InvoiceLine>[];
 
     for (final l in so.lines) {
-      int gstRate = 0;
+      double gstRate = 0;
       String? hsn = l.hsn;
       if (l.productId != null) {
         final pRows = await db.query('products', where: 'id = ?', whereArgs: [l.productId], limit: 1);
         if (pRows.isNotEmpty) {
-          gstRate = (pRows.first['gst_rate'] as num?)?.toInt() ?? 0;
+          gstRate = (pRows.first['gst_rate'] as num?)?.toDouble() ?? 0;
           hsn = pRows.first['hsn'] as String? ?? hsn;
         }
       }
@@ -5317,7 +5369,7 @@ class Repository {
 
     for (final l in dc.lines) {
       int price = l.price;
-      int gstRate = 0;
+      double gstRate = 0;
       String? hsn = l.hsn;
       if (l.productId != null) {
         final pRows = await db.query('products', where: 'id = ?', whereArgs: [l.productId], limit: 1);
@@ -5325,7 +5377,7 @@ class Repository {
           if (price <= 0) {
             price = (pRows.first['sale_price'] as num?)?.toInt() ?? 0;
           }
-          gstRate = (pRows.first['gst_rate'] as num?)?.toInt() ?? 0;
+          gstRate = (pRows.first['gst_rate'] as num?)?.toDouble() ?? 0;
           hsn = pRows.first['hsn'] as String? ?? hsn;
         }
       }
@@ -5414,13 +5466,13 @@ class Repository {
     await AppDatabase.ensureSyncSchema(db);
     final poUid = await _ensureRowUid(db, 'purchase_orders', orderId);
 
-    final items = <(int?, String, double, int, int)>[];
+    final items = <(int?, String, double, int, double)>[];
     for (final l in po.lines) {
-      int gstRate = 0;
+      double gstRate = 0;
       if (l.productId != null) {
         final pRows = await db.query('products', where: 'id = ?', whereArgs: [l.productId], limit: 1);
         if (pRows.isNotEmpty) {
-          gstRate = (pRows.first['gst_rate'] as num?)?.toInt() ?? 0;
+          gstRate = (pRows.first['gst_rate'] as num?)?.toDouble() ?? 0;
         }
       }
       items.add((l.productId, l.name, l.quantity, l.price, gstRate));
@@ -6370,7 +6422,7 @@ class Repository {
         productId: productId,
         name: name,
         hsn: it['hsn']?.toString(),
-        gstRate: _safeInt(it['gst_rate'] ?? it['gstRate']) ?? 0,
+        gstRate: _safeDouble(it['gst_rate'] ?? it['gstRate']) ?? 0,
         quantity: _safeDouble(it['quantity']) ?? 1.0,
         price: _safeInt(it['price']) ?? 0,
         discount: _safeInt(it['discount']) ?? 0,
@@ -6738,7 +6790,7 @@ class Repository {
       return;
     }
 
-    final items = <(int?, String, double, int, int)>[];
+    final items = <(int?, String, double, int, double)>[];
     final rawItems = data['items'];
     if (rawItems is List) {
       for (final raw in rawItems) {
@@ -6752,7 +6804,7 @@ class Repository {
           name,
           _safeDouble(it['quantity']) ?? 1.0,
           _safeInt(it['price']) ?? 0,
-          _safeInt(it['gstRate'] ?? it['gst_rate'] ?? it['tax']) ?? 0,
+          _safeDouble(it['gstRate'] ?? it['gst_rate'] ?? it['tax']) ?? 0,
         ));
       }
     }
@@ -7017,7 +7069,7 @@ class Repository {
         productId: productId,
         name: name,
         hsn: it['hsn']?.toString(),
-        gstRate: _safeInt(it['gst_rate'] ?? it['gstRate']) ?? 0,
+        gstRate: _safeDouble(it['gst_rate'] ?? it['gstRate']) ?? 0,
         quantity: _safeDouble(it['quantity']) ?? 0,
         price: _safeInt(it['price']) ?? 0,
         discount: _safeInt(it['discount']) ?? 0,
@@ -8448,7 +8500,7 @@ class Repository {
 
     final rows = await db.rawQuery(query, args);
     return rows.map((r) {
-      final gstRate = (r['gst_rate'] as num?)?.toInt() ?? 0;
+      final gstRate = (r['gst_rate'] as num?)?.toDouble() ?? 0;
       final taxable = (r['taxable'] as num?)?.toInt() ?? 0;
       final igst = (r['igst_tax'] as num?)?.toInt() ?? 0;
       final intra = (r['intra_tax'] as num?)?.toInt() ?? 0;
@@ -8527,10 +8579,10 @@ class Repository {
       int totalTax = 0;
       for (final item in pItems) {
         final taxVal = (item['taxable'] as num?)?.toInt() ?? 0;
-        final taxRate = (item['tax'] as num?)?.toInt() ?? 0;
+        final taxRate = (item['tax'] as num?)?.toDouble() ?? 0;
         taxableValue += taxVal;
         if (taxRate > 100) {
-          totalTax += taxRate;
+          totalTax += taxRate.round();
         } else if (taxRate > 0) {
           totalTax += (taxVal * taxRate / 100).round();
         }
@@ -9156,6 +9208,21 @@ class Repository {
       throw StateError('More than 12 hours have passed; this can no longer be restored.');
     }
     final snap = Map<String, dynamic>.from(jsonDecode((fresh['snapshot'] ?? '{}').toString()) as Map);
+    // Bringing something back needs the same switch as deleting it.
+    switch (entry.entity) {
+      case 'invoice':
+        _requirePermission(StaffPermission.salesDelete);
+      case 'customer' || 'supplier':
+        _requirePermission(StaffPermission.partiesDelete);
+      case 'product':
+        _requirePermission(StaffPermission.itemsDelete);
+      case 'purchase':
+        _requirePermission(StaffPermission.purchasesDelete);
+      case 'payment':
+        _requirePermission(snap['type'] == 'out' ? StaffPermission.purchasesDelete : StaffPermission.salesDelete);
+      case 'staff':
+        _requirePermission(StaffPermission.staffManage);
+    }
     String? s(String k) => snap[k]?.toString();
     String result;
     switch (entry.entity) {
@@ -9207,6 +9274,17 @@ class Repository {
           await upsertSupplier(Supplier.fromMap(row)..inactive = false, businessIdOverride: businessId);
         }
         result = 'Restored ${row['name']}';
+      case 'product':
+        final id = await _localIdForUid(db, 'products', businessId, snap['uid']) ?? _safeInt(snap['id']);
+        final row = id == null
+            ? null
+            : (await db.query('products', where: 'business_id = ? AND id = ?', whereArgs: [businessId, id], limit: 1)).firstOrNull;
+        if (row == null) throw StateError('This item is not on this phone yet. Sync and try again.');
+        await db.update('products', {'inactive': 0}, where: 'id = ?', whereArgs: [row['id']]);
+        final restored = await db.query('products', where: 'id = ?', whereArgs: [row['id']], limit: 1);
+        await _enqueueSync(businessId,
+            entity: 'product', entityId: row['id'] as int, op: 'upsert', payload: jsonEncode(restored.first));
+        result = 'Restored ${row['name']}';
       case 'staff':
         final id = await _localIdForUid(db, 'staff_members', businessId, snap['uid']) ?? _safeInt(snap['id']);
         final row = id == null
@@ -9244,7 +9322,7 @@ class Repository {
       case 'purchase':
         final supplierId =
             await _localParty(db, 'suppliers', businessId, snap['supplier_uid'], (snap['vendor'] ?? '').toString());
-        final items = <(int?, String, double, int, int)>[];
+        final items = <(int?, String, double, int, double)>[];
         for (final raw in (snap['items'] as List? ?? const [])) {
           final it = Map<String, dynamic>.from(raw as Map);
           final name = (it['name'] ?? 'Item').toString();
@@ -9252,7 +9330,7 @@ class Repository {
           final price = _safeInt(it['price']) ?? 0;
           final tax = _safeInt(it['tax']) ?? 0;
           final base = price * qty;
-          final rate = base > 0 ? (tax * 100 / base).round() : 0;
+          final rate = base > 0 ? (tax * 10000 / base).round() / 100 : 0.0;
           final productId = await _localIdForUid(db, 'products', businessId, it['product_uid']) ??
               await _localIdByName(db, 'products', businessId, name);
           items.add((productId, name, qty, price, rate));
@@ -9316,6 +9394,20 @@ class Repository {
       return StaffMember.fromMap(rows.first);
     }
     return null;
+  }
+
+  /// Each bill line's cost at the time of sale, in line order (null when unknown).
+  Future<List<int?>> _lineCosts(DatabaseExecutor ex, int invoiceId) async {
+    final rows = await ex.query('invoice_items', columns: ['cost'], where: 'invoice_id = ?', whereArgs: [invoiceId], orderBy: 'id ASC');
+    return [for (final r in rows) (r['cost'] as num?)?.toInt()];
+  }
+
+  /// Drops changes of [businessId] that have not been uploaded yet. Used only
+  /// for the Play reviewer's sample store when the server could not be asked
+  /// whether it already has one, so the sample set is never uploaded twice.
+  Future<void> discardPendingUploads(int businessId) async {
+    final db = await _database;
+    await db.delete('sync_queue', where: "business_id = ? AND status != 'synced'", whereArgs: [businessId]);
   }
 
   Future<void> seedDemoStaffIfEmpty(int businessId) async {

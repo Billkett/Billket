@@ -286,15 +286,25 @@ class _LoginScreenState extends State<LoginScreen> {
     // account. Building and seeding a fresh local copy on every install uploaded another full set of
     // sample customers, bills and expenses each time, so the web showed repeats and other totals.
     var reviewerHasCloudBusiness = false;
+    // True when the server could not be asked at all (offline, slow). Then a
+    // local demo is built for the reviewer but never uploaded: the server
+    // already has the one demo store, and every upload of a fresh sample set
+    // used to add another copy of all its items, customers and bills.
+    var reviewerCloudUnknown = false;
     if (isPlayStoreTest && result.token.isNotEmpty) {
-      try {
-        SyncEngine.instance.apiClient.setToken(result.token);
-        final cloud = await BusinessService(SyncEngine.instance.apiClient)
-            .fetchBusinesses()
-            .timeout(const Duration(seconds: 8));
-        reviewerHasCloudBusiness = cloud.isNotEmpty;
-      } catch (_) {
-        // Fall back to the local demo business below.
+      SyncEngine.instance.apiClient.setToken(result.token);
+      reviewerCloudUnknown = true;
+      for (var attempt = 0; attempt < 3 && reviewerCloudUnknown; attempt++) {
+        if (attempt > 0) await Future<void>.delayed(const Duration(milliseconds: 1500));
+        try {
+          final cloud = await BusinessService(SyncEngine.instance.apiClient)
+              .fetchBusinesses()
+              .timeout(const Duration(seconds: 8));
+          reviewerHasCloudBusiness = cloud.isNotEmpty;
+          reviewerCloudUnknown = false;
+        } catch (_) {
+          // Try again; after 3 tries fall back to a local-only demo below.
+        }
       }
     }
 
@@ -339,6 +349,10 @@ class _LoginScreenState extends State<LoginScreen> {
         ));
       }
 
+      if (reviewerCloudUnknown) {
+        // Sample data stays on this phone only (see above).
+        await Repository.instance.discardPendingUploads(activeBusinessId);
+      }
       await session.completeOnboarding(activeBusinessId);
       await SubscriptionService.instance.setSubscription(
         tier: SubscriptionTier.businessPro,

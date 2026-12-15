@@ -12,6 +12,58 @@ import '../customers/customer_form.dart';
 import '../suppliers/supplier_detail_screen.dart';
 import '../suppliers/supplier_form.dart';
 import '../../l10n/app_localizations.dart';
+import '../../core/staff_permissions.dart';
+import '../../utils/delete_action_sheet.dart';
+import 'party_excel_export.dart';
+import '../subscription/plan_gate.dart';
+
+/// Press and hold a customer or supplier: confirm, then hide it. Old bills
+/// keep the party; Recently deleted can bring it back for 12 hours.
+Future<bool> _deleteParty(BuildContext context,
+    {required bool customer, required int id, required String name, String? phone, required int balance}) async {
+  final session = context.read<Session>();
+  if (!session.has(StaffPermission.partiesDelete)) {
+    await showNoPermission(context, StaffPermission.partiesDelete);
+    return false;
+  }
+  final kind = customer ? 'customer' : 'supplier';
+  final String? warning = balance == 0
+      ? null
+      : customer
+          ? (balance > 0
+              ? '${formatPaise(balance)} is still to be received from $name. It stays in your reports.'
+              : '$name has an advance of ${formatPaise(-balance)}. It stays in your reports.')
+          : (balance > 0
+              ? 'You still owe $name ${formatPaise(balance)}. It stays in your reports.'
+              : '$name holds ${formatPaise(-balance)} of your advance. It stays in your reports.');
+  final ok = await showDeleteActionSheet(
+    context,
+    title: 'Delete $name?',
+    subtitle: (phone ?? '').isEmpty ? (customer ? 'Customer' : 'Supplier') : phone,
+    icon: customer ? Icons.person_remove_rounded : Icons.store_mall_directory_outlined,
+    deleteLabel: 'Delete $kind',
+    warning: warning,
+    notes: [
+      'Removed from your $kind list on all your phones.',
+      'Old bills and payments with $name are kept.',
+      'Restore within 12 hours from Cloud Backup › Recently deleted.',
+    ],
+  );
+  if (!ok || !context.mounted) return false;
+  try {
+    final biz = session.businessId!;
+    if (customer) {
+      await Repository.instance.softDeleteCustomer(biz, id);
+    } else {
+      await Repository.instance.softDeleteSupplier(biz, id);
+    }
+    if (context.mounted) showAppMessage(context, '$name deleted');
+    return true;
+  } catch (e) {
+    if (context.mounted) showAppMessage(context, 'Could not delete: $e', error: true);
+    return false;
+  }
+}
 
 class PartiesTab extends StatefulWidget {
   const PartiesTab({super.key});
@@ -142,6 +194,21 @@ class _CustomerListTabState extends State<CustomerListTab> {
           SizedBox(
             width: 48,
             height: 48,
+            child: OutlinedButton(
+              key: const ValueKey('customer-list-download'),
+              onPressed: items == null
+                  ? null
+                  : () => showPartyExportSheet(context,
+                      customers: true,
+                      rows: [for (final c in items ?? const <CustomerLite>[]) (customer: c.customer, supplier: null, balance: c.balance)]),
+              style: OutlinedButton.styleFrom(padding: EdgeInsets.zero),
+              child: const Icon(Icons.file_download_outlined, size: 20),
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 48,
+            height: 48,
             child: FilledButton(
               onPressed: _add,
               style: FilledButton.styleFrom(padding: EdgeInsets.zero),
@@ -167,7 +234,15 @@ class _CustomerListTabState extends State<CustomerListTab> {
                       final c = filtered[i];
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 8),
-                        child: _CustomerTile(customer: c, onTap: () async {
+                        child: _CustomerTile(
+                            customer: c,
+                            onLongPress: () async {
+                              if (await _deleteParty(context,
+                                  customer: true, id: c.id, name: c.name, phone: c.phone, balance: c.balance)) {
+                                _load();
+                              }
+                            },
+                            onTap: () async {
                           await Navigator.of(context).push(MaterialPageRoute(
                               builder: (_) => CustomerDetailScreen(customerId: c.id)));
                           _load();
@@ -191,14 +266,16 @@ class CustomerLite {
 }
 
 class _CustomerTile extends StatelessWidget {
-  const _CustomerTile({required this.customer, required this.onTap});
+  const _CustomerTile({required this.customer, required this.onTap, this.onLongPress});
   final CustomerLite customer;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   @override
   Widget build(BuildContext context) {
     final balance = customer.balance;
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       borderRadius: BorderRadius.circular(12),
       child: AppCard(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -298,6 +375,21 @@ class _SupplierListTabState extends State<SupplierListTab> {
           SizedBox(
             width: 48,
             height: 48,
+            child: OutlinedButton(
+              key: const ValueKey('supplier-list-download'),
+              onPressed: items == null
+                  ? null
+                  : () => showPartyExportSheet(context,
+                      customers: false,
+                      rows: [for (final s in items ?? const <SupplierLite>[]) (customer: null, supplier: s.supplier, balance: s.balance)]),
+              style: OutlinedButton.styleFrom(padding: EdgeInsets.zero),
+              child: const Icon(Icons.file_download_outlined, size: 20),
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 48,
+            height: 48,
             child: FilledButton(
               onPressed: _add,
               style: FilledButton.styleFrom(padding: EdgeInsets.zero),
@@ -326,6 +418,12 @@ class _SupplierListTabState extends State<SupplierListTab> {
                         child: InkWell(
                           onTap: () => Navigator.of(context).push(MaterialPageRoute(
                               builder: (_) => SupplierDetailScreen(supplierId: s.id))),
+                          onLongPress: () async {
+                            if (await _deleteParty(context,
+                                customer: false, id: s.id, name: s.name, phone: s.phone, balance: s.balance)) {
+                              _load();
+                            }
+                          },
                           borderRadius: BorderRadius.circular(12),
                           child: AppCard(
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),

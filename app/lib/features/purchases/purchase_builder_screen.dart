@@ -18,13 +18,14 @@ import '../inventory/restock_price_update_sheet.dart';
 import '../../core/restock_notification_service.dart';
 import '../suppliers/supplier_form.dart';
 import 'purchase_detail_screen.dart';
+import '../../core/billing_engine.dart';
 
 class _PurchaseLine {
   _PurchaseLine({required this.product, required this.qty, required this.price, required this.tax});
   final Product? product;
   double qty;
   int price;
-  int tax;
+  double tax; // GST rate in %
   String get label => product?.name ?? 'Item';
 }
 
@@ -57,7 +58,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
   int roundOffPaise = 0;
   int grandTotalPaise = 0;
   bool isInterState = false;
-  Map<int, int> taxByRate = {};
+  Map<double, int> taxByRate = {};
   bool saving = false;
 
   String? billNumber;
@@ -347,7 +348,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
     final line = lines[index];
     final qty = TextEditingController(text: _qty(line.qty));
     final price = TextEditingController(text: (line.price / 100).toStringAsFixed(2));
-    int selectedGst = line.tax;
+    double selectedGst = line.tax;
 
     showModalBottomSheet<void>(
       useSafeArea: true,
@@ -419,10 +420,10 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
-                      children: [0, 5, 12, 18, 28].map((rate) {
+                      children: kGstRateChoices.map((rate) {
                         final isSel = selectedGst == rate;
                         return ChoiceChip(
-                          label: Text('$rate%'),
+                          label: Text('${gstRateText(rate)}%'),
                           selected: isSel,
                           selectedColor: StitchColors.primary.withValues(alpha: 0.15),
                           labelStyle: TextStyle(
@@ -449,7 +450,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text('Taxable: ${formatPaise(subtotalP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
-                              Text('Tax ($selectedGst%): ${formatPaise(taxP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
+                              Text('Tax (${gstRateText(selectedGst)}%): ${formatPaise(taxP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
                             ],
                           ),
                           Text(
@@ -1402,7 +1403,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text(e.value.label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
                           const SizedBox(height: 3),
-                          Text('${_qty(e.value.qty)} × ${formatPaise(e.value.price)} ${e.value.tax > 0 ? "· GST ${e.value.tax}%" : ""}',
+                          Text('${_qty(e.value.qty)} × ${formatPaise(e.value.price)} ${e.value.tax > 0 ? "· GST ${gstRateText(e.value.tax)}%" : ""}',
                               style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
                         ]),
                       ),
@@ -1470,7 +1471,7 @@ class _PurchaseBuilderScreenState extends State<PurchaseBuilderScreen> {
                     spacing: 6,
                     children: taxByRate.entries.map((e) {
                       return Chip(
-                        label: Text('${e.key}% GST: ${formatPaise(e.value)}', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
+                        label: Text('${gstRateText(e.key)}% GST: ${formatPaise(e.value)}', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
                         padding: EdgeInsets.zero,
                         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         visualDensity: VisualDensity.compact,

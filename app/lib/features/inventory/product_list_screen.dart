@@ -8,6 +8,9 @@ import '../../data/repositories.dart';
 import '../../finance/stock_moves_screen.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
+import '../../core/staff_permissions.dart';
+import '../../utils/delete_action_sheet.dart';
+import '../subscription/plan_gate.dart';
 import 'product_form.dart';
 
 class ProductListTab extends StatefulWidget {
@@ -50,6 +53,41 @@ class _ProductListTabState extends State<ProductListTab> {
       builder: (_) => ProductFormSheet(
           onSaved: _load, onSavedProduct: (_) {}, businessId: businessId),
     );
+  }
+
+  /// Press and hold an item: confirm, then remove it from the list. It is
+  /// hidden, not erased, so old bills and stock history stay correct.
+  Future<void> _delete(Product p) async {
+    final session = context.read<Session>();
+    if (!session.has(StaffPermission.itemsDelete)) {
+      await showNoPermission(context, StaffPermission.itemsDelete);
+      return;
+    }
+    final stock = _ProductTile._qty(p.stock);
+    final ok = await showDeleteActionSheet(
+      context,
+      title: 'Delete ${p.name}?',
+      subtitle: [p.sku, p.barcode].where((v) => (v ?? '').trim().isNotEmpty).join(' · ').isEmpty
+          ? 'Stock $stock ${p.unit}'
+          : '${[p.sku, p.barcode].where((v) => (v ?? '').trim().isNotEmpty).join(' · ')}  ·  Stock $stock',
+      icon: Icons.inventory_2_outlined,
+      deleteLabel: 'Delete item',
+      warning: p.stock > 0 ? '$stock ${p.unit} still in stock. It will no longer show in stock or reports.' : null,
+      notes: const [
+        'Removed from items, billing search and stock on all your phones.',
+        'Old bills and stock history with this item are kept.',
+        'Restore within 12 hours from Cloud Backup › Recently deleted.',
+      ],
+    );
+    if (!ok || !mounted) return;
+    try {
+      await Repository.instance.softDeleteProduct(session.businessId!, p.id!);
+      if (!mounted) return;
+      showAppMessage(context, '${p.name} deleted');
+      _load();
+    } catch (e) {
+      if (mounted) showAppMessage(context, 'Could not delete: $e', error: true);
+    }
   }
 
   @override
@@ -139,6 +177,7 @@ class _ProductListTabState extends State<ProductListTab> {
                     itemCount: filtered.length,
                     itemBuilder: (context, i) => _ProductTile(
                       product: filtered[i],
+                      onLongPress: () => _delete(filtered[i]),
                       onTap: () => Navigator.of(context)
                           .push(MaterialPageRoute(
                               builder: (_) =>
@@ -152,15 +191,17 @@ class _ProductListTabState extends State<ProductListTab> {
 }
 
 class _ProductTile extends StatelessWidget {
-  const _ProductTile({required this.product, required this.onTap});
+  const _ProductTile({required this.product, required this.onTap, this.onLongPress});
   final Product product;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   @override
   Widget build(BuildContext context) {
     final out = product.outOfStock;
     final low = product.low;
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       borderRadius: BorderRadius.circular(12),
       child: AppCard(
         padding: const EdgeInsets.all(12),

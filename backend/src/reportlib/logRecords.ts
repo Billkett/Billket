@@ -21,4 +21,6 @@ export function applyLogChanges(records: Map<string, LogRecord>, changes: { enti
 
 export const str = (value: unknown) => (value === null || value === undefined ? '' : String(value))
 export const int = (value: unknown) => { const n = Number(value); return Number.isFinite(n) ? Math.round(n) : 0 }
+/** A GST rate such as 18 or 0.25 (kept to 2 decimals, never rounded to a whole number). */
+export const rate = (value: unknown) => { const n = Number(value); return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0 }
 export const num = (value: unknown) => { const n = Number(value); return Number.isFinite(n) ? n : 0 }

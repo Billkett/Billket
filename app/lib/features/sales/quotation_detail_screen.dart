@@ -12,6 +12,8 @@ import '../../utils/pdf_invoice.dart';
 import '../../utils/widgets.dart';
 import 'invoice_detail_screen.dart';
 import 'quotation_builder_screen.dart';
+import '../../core/staff_permissions.dart';
+import '../../core/billing_engine.dart';
 
 class QuotationDetailScreen extends StatefulWidget {
   const QuotationDetailScreen({super.key, required this.quotationId, this.autoPreview = false});
@@ -172,6 +174,10 @@ class _QuotationDetailScreenState extends State<QuotationDetailScreen> {
   }
 
   Future<void> _delete() async {
+    if (!context.read<Session>().has(StaffPermission.salesDelete)) {
+      await showNoPermission(context, StaffPermission.salesDelete);
+      return;
+    }
     final q = quotation;
     if (q == null || q.id == null) return;
 
@@ -384,7 +390,7 @@ class _QuotationDetailScreenState extends State<QuotationDetailScreen> {
                                           ),
                                           const SizedBox(height: 2),
                                           Text(
-                                            '${l.quantity == l.quantity.roundToDouble() ? l.quantity.round() : l.quantity} ${l.unit ?? 'pc'} × ${formatPaise(l.price)}${l.gstRate > 0 ? ' • GST ${l.gstRate}%' : ''}',
+                                            '${l.quantity == l.quantity.roundToDouble() ? l.quantity.round() : l.quantity} ${l.unit ?? 'pc'} × ${formatPaise(l.price)}${l.gstRate > 0 ? ' • GST ${gstRateText(l.gstRate)}%' : ''}',
                                             style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary),
                                           ),
                                         ],

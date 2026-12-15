@@ -317,7 +317,7 @@ class _InvoiceSettingsScreenState extends State<InvoiceSettingsScreen> {
         purchaseSequence: int.tryParse(_purchaseSequence.text.trim()) ?? _business!.purchaseSequence,
       );
 
-      await Repository.instance.updateBusiness(updated);
+      await Repository.instance.updateBusiness(updated, fromSettingsScreen: true);
       _business = updated;
 
       final updatedCust = (_customizationSettings ?? InvoiceCustomizationSettings(businessId: _bizId))

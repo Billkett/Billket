@@ -21,6 +21,7 @@ import '../../core/physical_barcode_scanner.dart';
 import 'sales_order_detail_screen.dart';
 import '../subscription/plan_gate.dart';
 import '../../core/error_reporter.dart';
+import '../../core/billing_engine.dart';
 
 class SalesOrderBuilderScreen extends StatefulWidget {
   const SalesOrderBuilderScreen({super.key, this.businessId, this.customerId, this.existingOrderId});
@@ -38,13 +39,13 @@ class _LineEdit {
     required this.product,
     required this.qty,
     required this.price,
-    int? gstRate,
+    double? gstRate,
   }) : gstRate = gstRate ?? product.gstRate;
 
   final Product product;
   double qty;
   int price;
-  int gstRate;
+  double gstRate;
 
   int get subtotalPaise => (price * qty).round();
   int get taxPaise => (subtotalPaise * (gstRate / 100)).round();
@@ -464,7 +465,7 @@ class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> with 
     final l = lines[index];
     final qtyCtrl = TextEditingController(text: l.qty == l.qty.roundToDouble() ? '${l.qty.round()}' : '${l.qty}');
     final priceCtrl = TextEditingController(text: (l.price / 100).toStringAsFixed(2));
-    int selectedGst = l.gstRate;
+    double selectedGst = l.gstRate;
 
     showModalBottomSheet<void>(
       useSafeArea: true,
@@ -535,10 +536,10 @@ class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> with 
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
-                      children: [0, 5, 12, 18, 28].map((rate) {
+                      children: kGstRateChoices.map((rate) {
                         final isSel = selectedGst == rate;
                         return ChoiceChip(
-                          label: Text('$rate%'),
+                          label: Text('${gstRateText(rate)}%'),
                           selected: isSel,
                           selectedColor: StitchColors.primary.withValues(alpha: 0.15),
                           labelStyle: TextStyle(
@@ -565,7 +566,7 @@ class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> with 
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text('Taxable: ${formatPaise(subtotalP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
-                              Text('Tax ($selectedGst%): ${formatPaise(taxP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
+                              Text('Tax (${gstRateText(selectedGst)}%): ${formatPaise(taxP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
                             ],
                           ),
                           Text(
@@ -1031,7 +1032,7 @@ class _SalesOrderBuilderScreenState extends State<SalesOrderBuilderScreen> with 
                                     ),
                                     const SizedBox(height: 3),
                                     Text(
-                                      '${formatPaise(l.price)} / ${l.product.unit}${l.gstRate > 0 ? ' • GST ${l.gstRate}%' : ''}',
+                                      '${formatPaise(l.price)} / ${l.product.unit}${l.gstRate > 0 ? ' • GST ${gstRateText(l.gstRate)}%' : ''}',
                                       style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary),
                                     ),
                                   ],

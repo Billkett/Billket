@@ -150,7 +150,7 @@ model Product {
   barcode             String?
   barcodeEnabled      Boolean               @default(false)
   unit                String                @default("pc")
-  gstRate             Int                   @default(0)
+  gstRate             Float                   @default(0)
   purchasePrice       Int                   @default(0)
   salePrice           Int                   @default(0)
   wholesalePrice      Int                   @default(0)
@@ -255,7 +255,7 @@ model InvoiceItem {
   product         Product? @relation(fields: [productId], references: [id])
   name            String
   hsn             String?
-  gstRate         Int      @default(0)
+  gstRate         Float      @default(0)
   quantity        Float    @default(1)
   price           Int      @default(0)
   discount        Int      @default(0)
@@ -263,6 +263,7 @@ model InvoiceItem {
   taxable         Int      @default(0)
   tax             Int      @default(0)
   unit            String?
+  cost            Int?     // cost of this line at the time of sale (paise), sent by the phone
 
   // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
   @@index([invoiceId])
@@ -304,7 +305,7 @@ model QuotationItem {
   product     Product?  @relation(fields: [productId], references: [id])
   name        String
   hsn         String?
-  gstRate     Int       @default(0)
+  gstRate     Float       @default(0)
   quantity    Float     @default(1)
   price       Int       @default(0)
   discount    Int       @default(0)
@@ -442,7 +443,7 @@ model ReturnItem {
   product   Product? @relation(fields: [productId], references: [id])
   name      String
   hsn       String?
-  gstRate   Int      @default(0)
+  gstRate   Float      @default(0)
   quantity  Float    @default(1)
   price     Int      @default(0)
   taxable   Int      @default(0)

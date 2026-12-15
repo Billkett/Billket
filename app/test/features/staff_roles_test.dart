@@ -104,6 +104,40 @@ void main() {
   });
 
   group('Custom roles and owner-changed permissions', () {
+    test('delete switches: without them staff cannot delete items, cancel purchases or bring things back', () async {
+      // Owner makes an item and a purchase bill first.
+      final itemId = await repo.upsertProduct(Product(name: 'Soap', salePrice: 4000, stock: 5), businessIdOverride: biz);
+      final purchaseId = await repo.createPurchase(
+          businessId: biz, supplierId: null, supplierName: 'Wholesaler', date: todayIso(),
+          items: [(itemId, 'Soap', 2.0, 3000, 0)], amountPaid: 0);
+      final base = {StaffPermission.itemsManage, StaffPermission.purchases, StaffPermission.salesCreate};
+
+      await signInAs(UserRole.custom, title: 'Store Keeper', perms: base);
+      await expectLater(repo.softDeleteProduct(biz, itemId),
+          throwsA(isA<StaffPermissionDenied>().having((e) => e.permission, 'permission', StaffPermission.itemsDelete)));
+      await expectLater(repo.cancelPurchase(biz, purchaseId),
+          throwsA(isA<StaffPermissionDenied>().having((e) => e.permission, 'permission', StaffPermission.purchasesDelete)));
+      expect((await repo.products(biz)).any((p) => p.id == itemId), isTrue, reason: 'item untouched');
+
+      await session.switchOwnerSession(name: 'Owner'); // only the owner changes staff access
+      await signInAs(UserRole.custom, title: 'Store Keeper',
+          perms: {...base, StaffPermission.itemsDelete, StaffPermission.purchasesDelete});
+      await repo.softDeleteProduct(biz, itemId);
+      await repo.cancelPurchase(biz, purchaseId);
+      expect((await repo.products(biz)).any((p) => p.id == itemId), isFalse);
+
+      // Bringing the item back needs the same switch.
+      final entry = (await repo.recycleBin(biz)).firstWhere((e) => e.entity == 'product');
+      await session.switchOwnerSession(name: 'Owner');
+      await signInAs(UserRole.custom, title: 'Store Keeper', perms: base);
+      await expectLater(repo.restoreFromRecycleBin(biz, entry), throwsA(isA<StaffPermissionDenied>()));
+    });
+
+    test('the staff form shows the new delete switches', () {
+      expect(StaffPermission.values.map((p) => p.key), containsAll(['items_delete', 'purchases_delete', 'sales_delete', 'parties_delete']));
+      expect(defaultPermissionsFor(UserRole.cashier).contains(StaffPermission.itemsDelete), isFalse, reason: 'off unless the owner turns it on');
+    });
+
     test('a custom role can do exactly what was switched on', () async {
       await signInAs(UserRole.custom, title: 'Billing Clerk', perms: {StaffPermission.expenses});
       expect(session.roleDisplayName, 'Billing Clerk');

@@ -55,7 +55,7 @@ class _LineEdit {
   double qty;
   int price;
   double discountPercent;
-  int gstRate;
+  double gstRate;
   bool taxIncluded;
   String? unit;
   String? batch;
@@ -570,7 +570,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
             id: pId,
             name: (item['productName'] as String?) ?? 'Item',
             salePrice: (item['price'] as num?)?.toInt() ?? 0,
-            gstRate: (item['gstRate'] as num?)?.toInt() ?? 0,
+            gstRate: (item['gstRate'] as num?)?.toDouble() ?? 0,
             taxIncluded: item['taxIncluded'] == true,
           );
 
@@ -579,7 +579,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
             qty: (item['qty'] as num?)?.toDouble() ?? 1.0,
             price: (item['price'] as num?)?.toInt() ?? 0,
             discountPercent: (item['discountPercent'] as num?)?.toDouble() ?? 0.0,
-            gstRate: (item['gstRate'] as num?)?.toInt() ?? 0,
+            gstRate: (item['gstRate'] as num?)?.toDouble() ?? 0,
             taxIncluded: item['taxIncluded'] == true,
             unit: item['unit'] as String?,
             batch: item['batch'] as String?,
@@ -1023,16 +1023,17 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
   /// Shows the usual "added" message, or an expiry warning instead when any
   /// of [added] is expired or about to expire.
   void _showAddedMessage(String message, Iterable<Product> added) {
-    // Over the stock on hand: the bill would be refused at save, so say it now.
+    // Over the stock on hand: allowed, but say so. Stock will go below zero.
     for (final p in added) {
       if (p.id == null) continue;
       final inCart = lines.where((l) => l.product.id == p.id).fold<double>(0, (a, l) => a + l.qty);
       if (inCart > p.stock) {
+        String q(num v) => v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(2);
         showAppMessage(
           context,
-          'Only ${p.stock} of ${p.name} in stock. Reduce the quantity to save this bill.',
-          title: 'Not enough stock',
-          error: true,
+          'Only ${q(p.stock)} of ${p.name} in stock. You can still sell; stock will show ${q(p.stock - inCart)}.',
+          title: 'Selling more than stock',
+          warning: true,
           icon: Icons.inventory_2_outlined,
         );
         return;
@@ -2823,7 +2824,7 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
                                     ),
                                     if (c.gstRate > 0 || c.hsn != null)
                                       Text(
-                                        '${c.hsn != null ? "SAC: ${c.hsn} • " : ""}GST: ${c.gstRate}%',
+                                        '${c.hsn != null ? "SAC: ${c.hsn} • " : ""}GST: ${gstRateText(c.gstRate)}%',
                                         style: const TextStyle(fontSize: 11, color: StitchColors.textSecondary),
                                       ),
                                   ],
@@ -3087,7 +3088,7 @@ class _LineTile extends StatelessWidget {
                     ? '${_qty(line.qty)} $unitStr'
                     : _qty(line.qty);
                 final gstStr = line.gstRate > 0
-                    ? (line.taxIncluded ? '· GST ${line.gstRate}% (Incl.)' : '· GST ${line.gstRate}%')
+                    ? (line.taxIncluded ? '· GST ${gstRateText(line.gstRate)}% (Incl.)' : '· GST ${gstRateText(line.gstRate)}%')
                     : '· GST 0%';
                 return Text('$qtyWithUnit × ${formatPaise(line.price)}  ${line.discountPercent > 0 ? '· ${_qty(line.discountPercent)}% off  ' : ''}$gstStr',
                     style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary));
@@ -3121,7 +3122,7 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
   late final TextEditingController discountController;
   late final TextEditingController batchController;
   late final TextEditingController serialController;
-  late int gstRate;
+  late double gstRate;
   late bool taxIncluded;
   String? unit;
   String? qtyError;
@@ -3318,17 +3319,14 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
               Expanded(child: TextField(controller: discountController, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: inputDecoration('Discount %'))),
               const SizedBox(width: 12),
               Expanded(
-                child: DropdownButtonFormField<int>(
+                child: DropdownButtonFormField<double>(
                   isExpanded: true,
-                  key: ValueKey('edit-line-gst-$gstRate'),
+                  key: ValueKey('edit-line-gst-${gstRateText(gstRate)}'),
                   initialValue: gstRate,
                   decoration: inputDecoration('GST %'),
-                  items: const [
-                    DropdownMenuItem(value: 0, child: Text('0%')),
-                    DropdownMenuItem(value: 5, child: Text('5%')),
-                    DropdownMenuItem(value: 12, child: Text('12%')),
-                    DropdownMenuItem(value: 18, child: Text('18%')),
-                    DropdownMenuItem(value: 28, child: Text('28%')),
+                  items: [
+                    for (final r in kGstRateChoices)
+                      DropdownMenuItem(value: r, child: Text('${gstRateText(r)}%')),
                   ],
                   onChanged: (v) => setState(() => gstRate = v ?? 0),
                 ),
@@ -3429,7 +3427,7 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
                             style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
                         if (gstRate > 0)
                           Text(
-                            'GST ($gstRate%): +${formatPaise(calc.tax.paise)} ${taxIncluded ? "(incl.)" : ""}',
+                            'GST (${gstRateText(gstRate)}%): +${formatPaise(calc.tax.paise)} ${taxIncluded ? "(incl.)" : ""}',
                             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: StitchColors.primary),
                           ),
                       ],
@@ -3488,7 +3486,7 @@ class _ChargeEditorSheetState extends State<_ChargeEditorSheet> {
 
   late bool isPercentMode;
   late String selectedPreset;
-  late int gstRate;
+  late double gstRate;
   String? amountError;
   bool _isRecalculating = false;
 
@@ -3619,7 +3617,7 @@ class _ChargeEditorSheetState extends State<_ChargeEditorSheet> {
       } else {
         nameController.text = p['name'] as String;
         hsnController.text = p['hsn'] as String;
-        gstRate = p['gst'] as int;
+        gstRate = (p['gst'] as num).toDouble();
         isPercentMode = p['isPercent'] == true;
         if (isPercentMode) {
           percentController.text = selectedPreset.contains('TCS') ? '0.1' : '1.0';
@@ -4054,17 +4052,14 @@ class _ChargeEditorSheetState extends State<_ChargeEditorSheet> {
                   children: [
                     Expanded(
                       flex: 3,
-                      child: DropdownButtonFormField<int>(
-                        key: ValueKey('charge-gst-$gstRate'),
+                      child: DropdownButtonFormField<double>(
+                        key: ValueKey('charge-gst-${gstRateText(gstRate)}'),
                         initialValue: gstRate,
                         isExpanded: true,
                         decoration: inputDecoration('GST Rate'),
-                        items: const [
-                          DropdownMenuItem(value: 0, child: Text('0% (Exempt / TCS)', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 5, child: Text('5% GST', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 12, child: Text('12% GST', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 18, child: Text('18% GST', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 28, child: Text('28% GST', style: TextStyle(fontSize: 13))),
+                        items: [
+                          for (final r in kGstRateChoices)
+                            DropdownMenuItem(value: r, child: Text(r == 0 ? '0% (Exempt / TCS)' : '${gstRateText(r)}% GST', style: const TextStyle(fontSize: 13))),
                         ],
                         onChanged: (v) => setState(() => gstRate = v ?? 0),
                       ),

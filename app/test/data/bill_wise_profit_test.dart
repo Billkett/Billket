@@ -46,7 +46,7 @@ void main() {
         Product(
           name: name,
           sku: sku,
-          gstRate: gstRate,
+          gstRate: gstRate.toDouble(),
           salePrice: salePrice,
           purchasePrice: purchasePrice,
           costAverage: purchasePrice,

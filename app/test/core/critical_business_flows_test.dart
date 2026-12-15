@@ -52,7 +52,7 @@ void main() {
           purchasePrice: purchasePrice,
           costAverage: purchasePrice,
           stock: stock,
-          gstRate: gstRate,
+          gstRate: gstRate.toDouble(),
         ),
         businessIdOverride: businessId,
       );
@@ -99,7 +99,7 @@ void main() {
     String? dueDate,
   }) async {
     final quote = BillingEngine.calculateQuote(
-      lines: [LineCalcInput(quantity: qty, price: price, gstRate: gstRate)],
+      lines: [LineCalcInput(quantity: qty, price: price, gstRate: gstRate.toDouble())],
       invoiceDiscount: const InvoiceDiscountInput.none(),
       businessState: 'Karnataka',
       customerState: 'Karnataka',
@@ -119,7 +119,7 @@ void main() {
         InvoiceLine(
           productId: productId,
           name: 'Item',
-          gstRate: gstRate,
+          gstRate: gstRate.toDouble(),
           quantity: qty,
           price: price,
           taxable: line.taxable.paise,

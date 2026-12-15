@@ -15,6 +15,7 @@ import '../../core/subscription_service.dart';
 import '../../core/physical_barcode_scanner.dart';
 import '../sales/barcode_scanner_screen.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
+import '../../core/billing_engine.dart';
 
 class ProductFormSheet extends StatefulWidget {
   const ProductFormSheet({
@@ -53,7 +54,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
   final _addStock = TextEditingController();
   final _lowStockThreshold = TextEditingController(text: '5');
   String? unit;
-  int gstRate = 0;
+  double gstRate = 0;
   bool taxIncluded = false;
   bool hasBatch = false;
   bool hasSerial = false;
@@ -451,16 +452,13 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
             Row(
               children: [
                 Expanded(
-                  child: DropdownButtonFormField<int>(
+                  child: DropdownButtonFormField<double>(
                     isExpanded: true,
                     initialValue: gstRate,
                     decoration: inputDecoration('GST %'),
-                    items: const [
-                      DropdownMenuItem(value: 0, child: Text('0%')),
-                      DropdownMenuItem(value: 5, child: Text('5%')),
-                      DropdownMenuItem(value: 12, child: Text('12%')),
-                      DropdownMenuItem(value: 18, child: Text('18%')),
-                      DropdownMenuItem(value: 28, child: Text('28%')),
+                    items: [
+                      for (final r in kGstRateChoices)
+                        DropdownMenuItem(value: r, child: Text('${gstRateText(r)}%')),
                     ],
                     onChanged: (v) => gstRate = v ?? 0,
                   ),

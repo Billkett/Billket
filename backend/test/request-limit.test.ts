@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { app } from '../src/server.js';
-import { RequestRateLimiter, ipRequestLimiter, userRequestLimiter, isAllowedOrigin } from '../src/lib/request_limiter.js';
+import { RequestRateLimiter, ipRequestLimiter, userRequestLimiter, accountRequestLimiter, isAllowedOrigin } from '../src/lib/request_limiter.js';
 import { signAccessToken } from '../src/lib/jwt.js';
 
 test('limiter: allows up to the limit, then asks to wait, then resets after the window', () => {
@@ -54,6 +54,31 @@ test('API: per-user limit applies across IPs', async () => {
   } finally {
     userRequestLimiter.limit = old;
     userRequestLimiter.reset();
+  }
+});
+
+test('API: each phone of one account has its own limit; the account has a wider ceiling', async () => {
+  const oldPhone = userRequestLimiter.limit;
+  const oldAccount = accountRequestLimiter.limit;
+  userRequestLimiter.reset(); accountRequestLimiter.reset();
+  userRequestLimiter.limit = 2;
+  accountRequestLimiter.limit = 5;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const phoneA = signAccessToken({ sub: 'shop-owner-limit', iat: now - 100 });
+    const phoneB = signAccessToken({ sub: 'shop-owner-limit', iat: now - 50 });
+    const phoneC = signAccessToken({ sub: 'shop-owner-limit', iat: now - 10 });
+    const call = (token: string, ip: string) =>
+      app.inject({ method: 'GET', url: '/api/v1/health', headers: { authorization: `Bearer ${token}`, 'x-real-ip': ip } });
+    assert.notEqual((await call(phoneA, '198.51.101.1')).statusCode, 429);
+    assert.notEqual((await call(phoneA, '198.51.101.1')).statusCode, 429);
+    assert.equal((await call(phoneA, '198.51.101.1')).statusCode, 429, 'phone A used its own share');
+    assert.notEqual((await call(phoneB, '198.51.101.2')).statusCode, 429, 'phone B is not slowed down by phone A');
+    assert.notEqual((await call(phoneB, '198.51.101.2')).statusCode, 429);
+    assert.equal((await call(phoneC, '198.51.101.3')).statusCode, 429, 'the whole account still has a ceiling');
+  } finally {
+    userRequestLimiter.limit = oldPhone; accountRequestLimiter.limit = oldAccount;
+    userRequestLimiter.reset(); accountRequestLimiter.reset();
   }
 });
 

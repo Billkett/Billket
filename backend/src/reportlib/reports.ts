@@ -42,6 +42,9 @@ export function costOfSales(invoices: Invoice[], products: Product[]) {
   const byName = new Map(products.map(product => [product.name.trim().toLowerCase(), product]))
   let cogs = 0
   for (const invoice of invoices) for (const item of invoice.items ?? []) {
+    // The phone sends each line's cost at the time of sale; use it, as the phone does. Older bills
+    // (sent before 1.0.24) have none: fall back to the item's current cost.
+    if (typeof item.cost === 'number' && Number.isFinite(item.cost)) { cogs += item.cost; continue }
     const product = (item.productId ? byId.get(item.productId) : undefined) ?? byName.get(item.name.trim().toLowerCase())
     cogs += Math.round(productCost(product) * item.quantity)
   }

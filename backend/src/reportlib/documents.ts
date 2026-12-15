@@ -4,7 +4,7 @@
  * Totals follow each builder screen in the app; all money is integer paise.
  */
 import { dartRound, extractSequence, formatInvoiceNumber, isSameState } from './billing.js'
-import { int, num, str, type LogRecord } from './logRecords.js'
+import { int, num, str, type LogRecord, rate } from './logRecords.js'
 
 export type DocKind = 'quotation' | 'sales_order' | 'challan' | 'purchase_order' | 'credit_note' | 'debit_note'
 export type DocLine = { productUid?: string | null; name: string; hsn?: string | null; unit?: string | null; quantity: number; price: number; gstRate: number; discount: number; discountPercent: number; taxable: number; tax: number }
@@ -41,7 +41,7 @@ function parseLines(raw: unknown): DocLine[] {
     unit: str(item.unit) || null,
     quantity: num(item.quantity),
     price: int(item.price),
-    gstRate: int(item.gst_rate ?? item.gstRate),
+    gstRate: rate(item.gst_rate ?? item.gstRate),
     discount: int(item.discount),
     discountPercent: num(item.discount_percent ?? item.discountPercent),
     taxable: int(item.taxable),

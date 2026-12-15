@@ -13,12 +13,18 @@ import 'purchase_builder_screen.dart';
 import '../returns/note_builder_screen.dart';
 import '../../core/subscription_service.dart';
 import '../subscription/upgrade_paywall_sheet.dart';
+import '../../core/staff_permissions.dart';
+import '../subscription/plan_gate.dart';
+import '../../core/billing_engine.dart';
 
 class PurchaseDetailScreen extends StatefulWidget {
-  const PurchaseDetailScreen({super.key, required this.purchaseId, this.autoPreview = false});
+  const PurchaseDetailScreen({super.key, required this.purchaseId, this.autoPreview = false, this.autoCancel = false});
 
   final int purchaseId;
   final bool autoPreview;
+
+  /// Opened from press-and-hold Delete in the bill list: start the cancel step.
+  final bool autoCancel;
 
   @override
   State<PurchaseDetailScreen> createState() => _PurchaseDetailScreenState();
@@ -29,6 +35,7 @@ class _PurchaseDetailScreenState extends State<PurchaseDetailScreen> {
   Business? business;
   bool _busy = false;
   bool _hasAutoPreviewed = false;
+  bool _hasAutoCancelled = false;
 
   @override
   void initState() {
@@ -52,6 +59,12 @@ class _PurchaseDetailScreenState extends State<PurchaseDetailScreen> {
       _hasAutoPreviewed = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _previewPdf();
+      });
+    }
+    if (widget.autoCancel && !_hasAutoCancelled && p != null && b != null) {
+      _hasAutoCancelled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _cancelBill();
       });
     }
   }
@@ -127,6 +140,10 @@ class _PurchaseDetailScreenState extends State<PurchaseDetailScreen> {
   /// (for GST and the audit trail) with the reason, and its stock, ledger and
   /// supplier balance effects are reversed.
   Future<void> _cancelBill() async {
+    if (!context.read<Session>().has(StaffPermission.purchasesDelete)) {
+      await showNoPermission(context, StaffPermission.purchasesDelete);
+      return;
+    }
     final p = purchase;
     if (p == null || p.id == null || p.isCancelled) return;
     final reasonCtrl = TextEditingController();
@@ -412,7 +429,7 @@ class _PurchaseDetailScreenState extends State<PurchaseDetailScreen> {
                                             Text(l.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                                             const SizedBox(height: 2),
                                             Text(
-                                              '${_qty(l.quantity)} ${l.unit ?? 'pc'} @ ${formatPaise(l.price)}${l.gstRate > 0 ? ' + ${l.gstRate}% GST' : ''}',
+                                              '${_qty(l.quantity)} ${l.unit ?? 'pc'} @ ${formatPaise(l.price)}${l.gstRate > 0 ? ' + ${gstRateText(l.gstRate)}% GST' : ''}',
                                               style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary),
                                             ),
                                           ],

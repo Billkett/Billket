@@ -10,6 +10,7 @@ import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 
 import '../features/inventory/product_form.dart';
+import '../core/billing_engine.dart';
 
 class StockMovesScreen extends StatefulWidget {
   const StockMovesScreen({super.key, required this.productId});
@@ -141,7 +142,7 @@ class _StockMovesScreenState extends State<StockMovesScreen> {
                   const SizedBox(height: 8),
                   Row(children: [
                     Expanded(child: _stat('MRP', formatPaise(p.mrp), StitchColors.textSecondary)),
-                    Expanded(child: _stat('GST', '${p.gstRate}%', StitchColors.textSecondary)),
+                    Expanded(child: _stat('GST', '${gstRateText(p.gstRate)}%', StitchColors.textSecondary)),
                     Expanded(child: _stat('Unit', p.unit, StitchColors.textSecondary)),
                   ]),
                   if (context.watch<Session>().canManageInventory) ...[

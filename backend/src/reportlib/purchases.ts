@@ -18,7 +18,7 @@ export function parsePurchase(expense: Expense, payments: Payment[], paidAtBilli
     if (Array.isArray(raw)) lines = raw.filter(item => item && typeof item === 'object').map((item: Record<string, unknown>) => ({
       productUid: (item.product_uid ?? item.productUid ?? null) as string | null,
       name: String(item.name ?? 'Item'), quantity: Number(item.quantity) || 0, price: Math.round(Number(item.price) || 0),
-      gstRate: Math.round(Number(item.gstRate ?? item.gst_rate ?? item.tax) || 0), unit: (item.unit as string) ?? 'pc',
+      gstRate: Math.round((Number(item.gstRate ?? item.gst_rate ?? item.tax) || 0) * 100) / 100, unit: (item.unit as string) ?? 'pc',
     }))
   } catch { /* items unavailable */ }
   const number = header?.[1] ?? ''
@@ -83,7 +83,7 @@ export function purchaseLinesFromLog(records: { entity: string; uid: string; dat
     if (!Array.isArray(raw) || !raw.length) continue
     const lines = raw.filter(item => item && typeof item === 'object').map((item: Record<string, unknown>) => ({
       productUid: (item.product_uid ?? item.productUid ?? null) as string | null, name: String(item.name ?? 'Item'), quantity: Number(item.quantity) || 0,
-      price: Math.round(Number(item.price) || 0), gstRate: Math.round(Number(item.gst_rate ?? item.gstRate ?? item.tax) || 0), unit: (item.unit as string) ?? 'pc',
+      price: Math.round(Number(item.price) || 0), gstRate: Math.round((Number(item.gst_rate ?? item.gstRate ?? item.tax) || 0) * 100) / 100, unit: (item.unit as string) ?? 'pc',
     }))
     map.set(record.uid, lines)
     const number = String(record.data.number ?? record.data.bill_number ?? '').trim().toLowerCase()

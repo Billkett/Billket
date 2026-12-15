@@ -338,12 +338,14 @@ class _MoreTabState extends State<MoreTab> {
       ),
       _SettingsItem(
         icon: Icons.support_agent_rounded,
+        group: 'help',
         title: t('Contact us (help & support)', 'संपर्क करें (सहायता)', 'যোগাযোগ করুন (সহায়তা)'),
         searchKeywords: const ['contact', 'help', 'support', 'call', 'phone', 'whatsapp', 'problem', 'issue', 'सहायता', 'संपर्क', 'যোগাযোগ'],
         onTap: () => _contactUs(context),
       ),
       _SettingsItem(
         icon: Icons.star_rate_rounded,
+        group: 'help',
         title: t('Rate Billket on Google Play', 'Google Play पर Billket को रेट करें', 'Google Play-তে Billket রেট করুন'),
         searchKeywords: const ['rate', 'review', 'play store', 'stars', 'feedback', 'रेट', 'রেট'],
         onTap: () => RatePrompt.openStore(),
@@ -554,6 +556,7 @@ class _MoreTabState extends State<MoreTab> {
       'data': t('Data & backup', 'डेटा व बैकअप', 'ডাটা ও ব্যাকআপ'),
       'app': t('App & security', 'ऐप व सुरक्षा', 'অ্যাপ ও সুরক্ষা'),
       'legal': t('Legal & privacy', 'कानूनी व गोपनीयता', 'আইনি ও গোপনীয়তা'),
+      'help': t('Help & feedback', 'सहायता व सुझाव', 'সহায়তা ও মতামত'),
       'danger': t('Danger zone', 'खतरनाक', 'বিপজ্জনক'),
     };
     return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, kFabListClearance), children: [

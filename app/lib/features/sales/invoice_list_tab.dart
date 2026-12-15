@@ -8,6 +8,8 @@ import '../../core/session.dart';
 import '../../data/repositories.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
+import '../../utils/delete_action_sheet.dart';
+import '../subscription/plan_gate.dart';
 import '../../l10n/app_localizations.dart';
 import 'delivery_challan_detail_screen.dart';
 import 'invoice_builder_screen.dart';
@@ -162,6 +164,110 @@ class _TransactionListTabState extends State<TransactionListTab> {
     }
   }
 
+  /// Press and hold a row. Tax documents (sale and purchase bills, payments)
+  /// are cancelled, never erased, so the number stays for GST; quotations,
+  /// orders and challans are deleted.
+  Future<void> _deleteFromList(TransactionRecord tx) async {
+    if (tx.status == 'Cancelled') {
+      showAppMessage(context, '${tx.number} is already cancelled');
+      return;
+    }
+    final label = switch (tx.type) {
+      TransactionType.sale => 'bill',
+      TransactionType.purchase => 'purchase bill',
+      TransactionType.paymentIn || TransactionType.paymentOut => 'payment',
+      TransactionType.quotation => 'quotation',
+      TransactionType.salesOrder => 'sales order',
+      TransactionType.purchaseOrder => 'purchase order',
+      TransactionType.deliveryChallan => 'delivery challan',
+      _ => null,
+    };
+    final isPayment = tx.type == TransactionType.paymentIn || tx.type == TransactionType.paymentOut;
+    // A payment row's refId is the bill it paid; the payment itself is tx.id.
+    final int? id = isPayment ? tx.id : tx.refId;
+    if (label == null || id == null) {
+      showAppMessage(context, 'This entry can\'t be deleted here. Tap it to see its options.');
+      return;
+    }
+    final needed = switch (tx.type) {
+      TransactionType.purchase || TransactionType.purchaseOrder || TransactionType.paymentOut =>
+        StaffPermission.purchasesDelete,
+      _ => StaffPermission.salesDelete,
+    };
+    if (!context.read<Session>().has(needed)) {
+      await showNoPermission(context, needed);
+      return;
+    }
+    final isTaxDoc = tx.type == TransactionType.sale ||
+        tx.type == TransactionType.purchase ||
+        tx.type == TransactionType.paymentIn ||
+        tx.type == TransactionType.paymentOut;
+    final who = (tx.partyName ?? '').trim();
+    final ok = await showDeleteActionSheet(
+      context,
+      title: 'Delete $label ${tx.number}?',
+      subtitle: [if (who.isNotEmpty) who, formatPaise(tx.amount), tx.date].join('  ·  '),
+      icon: switch (tx.type) {
+        TransactionType.paymentIn || TransactionType.paymentOut => Icons.payments_outlined,
+        TransactionType.purchase || TransactionType.purchaseOrder => Icons.shopping_bag_outlined,
+        _ => Icons.receipt_long_outlined,
+      },
+      deleteLabel: isTaxDoc && tx.type != TransactionType.paymentIn && tx.type != TransactionType.paymentOut
+          ? 'Continue to delete'
+          : 'Delete $label',
+      notes: isTaxDoc
+          ? [
+              'GST rule: the number is kept and marked Cancelled, never reused.',
+              if (tx.type == TransactionType.sale) 'Stock goes back; money already paid is kept as advance or refunded (you choose next).',
+              if (tx.type == TransactionType.purchase) 'Stock added by this bill is taken back off.',
+              if (tx.type == TransactionType.paymentIn || tx.type == TransactionType.paymentOut)
+                'Removed from cash/bank, the party\'s balance and the bill it paid.',
+              'Restore within 12 hours from Cloud Backup › Recently deleted.',
+            ]
+          : const ['Removed from your list on all your phones.', 'Bills already made from it are not changed.'],
+    );
+    if (!ok || !mounted) return;
+    final bizId = context.read<Session>().businessId!;
+    try {
+      switch (tx.type) {
+        case TransactionType.sale:
+          await Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => InvoiceDetailScreen(invoiceId: id, autoCancel: true)));
+          break;
+        case TransactionType.purchase:
+          await Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => PurchaseDetailScreen(purchaseId: id, autoCancel: true)));
+          break;
+        case TransactionType.paymentIn:
+        case TransactionType.paymentOut:
+          await Repository.instance.cancelPayment(bizId, id, reason: 'Deleted from list');
+          if (mounted) showAppMessage(context, 'Payment ${tx.number} cancelled (kept on record)');
+          break;
+        case TransactionType.quotation:
+          await Repository.instance.deleteQuotation(bizId, id);
+          if (mounted) showAppMessage(context, 'Quotation ${tx.number} deleted');
+          break;
+        case TransactionType.salesOrder:
+          await Repository.instance.deleteSalesOrder(bizId, id);
+          if (mounted) showAppMessage(context, 'Sales order ${tx.number} deleted');
+          break;
+        case TransactionType.purchaseOrder:
+          await Repository.instance.deletePurchaseOrder(bizId, id);
+          if (mounted) showAppMessage(context, 'Purchase order ${tx.number} deleted');
+          break;
+        case TransactionType.deliveryChallan:
+          await Repository.instance.deleteDeliveryChallan(bizId, id);
+          if (mounted) showAppMessage(context, 'Delivery challan ${tx.number} deleted');
+          break;
+        default:
+          break;
+      }
+    } catch (e) {
+      if (mounted) showAppMessage(context, 'Could not delete: $e', error: true);
+    }
+    if (mounted) _load();
+  }
+
   void _showDetails(TransactionRecord tx) {
     if (tx.type == TransactionType.sale && tx.refId != null) {
       Navigator.of(context)
@@ -310,7 +416,9 @@ class _TransactionListTabState extends State<TransactionListTab> {
               const SizedBox(height: 20),
               if ((tx.type == TransactionType.paymentIn || tx.type == TransactionType.paymentOut) &&
                   tx.status != 'Cancelled' &&
-                  context.read<Session>().has(StaffPermission.salesDelete)) ...[
+                  context.read<Session>().has(tx.type == TransactionType.paymentOut
+                      ? StaffPermission.purchasesDelete
+                      : StaffPermission.salesDelete)) ...[
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
@@ -997,6 +1105,7 @@ class _TransactionListTabState extends State<TransactionListTab> {
                             padding: const EdgeInsets.only(bottom: 8),
                             child: InkWell(
                               onTap: () => _showDetails(item),
+                              onLongPress: () => _deleteFromList(item),
                               borderRadius: BorderRadius.circular(14),
                               child: Container(
                                 padding: const EdgeInsets.all(12),

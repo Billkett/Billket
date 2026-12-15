@@ -20,6 +20,7 @@ import '../../core/physical_barcode_scanner.dart';
 import 'quotation_detail_screen.dart';
 import '../subscription/plan_gate.dart';
 import '../../core/error_reporter.dart';
+import '../../core/billing_engine.dart';
 
 class QuotationBuilderScreen extends StatefulWidget {
   const QuotationBuilderScreen({super.key, this.businessId, this.customerId, this.existingQuotation});
@@ -45,7 +46,7 @@ class _LineEdit {
   double qty;
   int price;
   double discountPercent;
-  int gstRate;
+  double gstRate;
 
   int get subtotalPaise => (price * qty).round();
   int get discountPaise => (subtotalPaise * (discountPercent / 100)).round();
@@ -211,7 +212,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
     Product product, {
     double quantity = 1,
     int? price,
-    int? gstRate,
+    double? gstRate,
     double? discountPercent,
   }) {
     final existingIndex = lines.indexWhere((l) =>
@@ -426,7 +427,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
     final qtyCtrl = TextEditingController(text: _formatQty(l.qty));
     final priceCtrl = TextEditingController(text: (l.price / 100).toStringAsFixed(2));
     final discCtrl = TextEditingController(text: l.discountPercent > 0 ? l.discountPercent.toString() : '');
-    int selectedGst = l.gstRate;
+    double selectedGst = l.gstRate;
 
     showModalBottomSheet<void>(
       useSafeArea: true,
@@ -507,10 +508,10 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
-                      children: [0, 5, 12, 18, 28].map((rate) {
+                      children: kGstRateChoices.map((rate) {
                         final isSel = selectedGst == rate;
                         return ChoiceChip(
-                          label: Text('$rate%'),
+                          label: Text('${gstRateText(rate)}%'),
                           selected: isSel,
                           selectedColor: StitchColors.primary.withValues(alpha: 0.15),
                           labelStyle: TextStyle(
@@ -537,7 +538,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text('Taxable: ${formatPaise(taxableP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
-                              Text('Tax ($selectedGst%): ${formatPaise(taxP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
+                              Text('Tax (${gstRateText(selectedGst)}%): ${formatPaise(taxP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
                             ],
                           ),
                           Text(
@@ -1075,7 +1076,7 @@ class _QuotationBuilderScreenState extends State<QuotationBuilderScreen> with Re
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          '${formatPaise(l.price)} / ${l.product.unit}${l.discountPercent > 0 ? " • ${l.discountPercent}% off" : ""}${l.gstRate > 0 ? ' • GST ${l.gstRate}%' : ''}',
+                                          '${formatPaise(l.price)} / ${l.product.unit}${l.discountPercent > 0 ? " • ${l.discountPercent}% off" : ""}${l.gstRate > 0 ? ' • GST ${gstRateText(l.gstRate)}%' : ''}',
                                           style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary),
                                         ),
                                       ],

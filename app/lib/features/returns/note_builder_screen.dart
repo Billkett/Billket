@@ -15,6 +15,7 @@ import '../subscription/upgrade_paywall_sheet.dart';
 import '../suppliers/supplier_form.dart';
 import 'note_detail_screen.dart';
 import '../subscription/plan_gate.dart';
+import '../../core/billing_engine.dart';
 
 class _NoteLine {
   _NoteLine({
@@ -34,7 +35,7 @@ class _NoteLine {
   final String? unit;
   double qty;
   int price; // in paise
-  int gstRate;
+  double gstRate;
   final double? maxQty;
 
   int get subtotalPaise => (price * qty).round();
@@ -561,7 +562,7 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
     final line = _lines[index];
     final qtyCtrl = TextEditingController(text: _qty(line.qty));
     final priceCtrl = TextEditingController(text: (line.price / 100).toStringAsFixed(2));
-    int selectedGst = line.gstRate;
+    double selectedGst = line.gstRate;
 
     showModalBottomSheet<void>(
       useSafeArea: true,
@@ -647,11 +648,11 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
-                      children: [0, 5, 12, 18, 28].map((rate) {
+                      children: kGstRateChoices.map((rate) {
                         final isSel = selectedGst == rate;
                         final activeColor = _isCredit ? const Color(0xFF00897B) : const Color(0xFF5E35B1);
                         return ChoiceChip(
-                          label: Text('$rate%'),
+                          label: Text('${gstRateText(rate)}%'),
                           selected: isSel,
                           selectedColor: activeColor.withValues(alpha: 0.15),
                           labelStyle: TextStyle(
@@ -678,7 +679,7 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text('Taxable: ${formatPaise(subtotalP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
-                              Text('Tax ($selectedGst%): ${formatPaise(taxP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
+                              Text('Tax (${gstRateText(selectedGst)}%): ${formatPaise(taxP)}', style: const TextStyle(fontSize: 11.5, color: StitchColors.textSecondary)),
                             ],
                           ),
                           Text(
@@ -859,7 +860,7 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
     final grandTotalPaise = taxablePaise + totalTaxPaise;
 
     // Slabs breakdown
-    final Map<int, int> taxByRate = {};
+    final Map<double, int> taxByRate = {};
     for (final l in activeLines) {
       if (l.gstRate > 0) {
         taxByRate[l.gstRate] = (taxByRate[l.gstRate] ?? 0) + l.taxPaise;
@@ -1179,7 +1180,7 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
                                               color: Colors.grey.shade100,
                                               borderRadius: BorderRadius.circular(4),
                                             ),
-                                            child: Text('${item.gstRate}% GST', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
+                                            child: Text('${gstRateText(item.gstRate)}% GST', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
                                           ),
                                       ],
                                     ),
@@ -1282,7 +1283,7 @@ class _NoteBuilderScreenState extends State<NoteBuilderScreen> with RebuildOnPla
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text('GST @ ${e.key}% slab', style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
+                                  Text('GST @ ${gstRateText(e.key)}% slab', style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary)),
                                   Text(formatPaise(e.value), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                                 ],
                               ),

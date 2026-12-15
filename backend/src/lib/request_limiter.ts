@@ -53,7 +53,10 @@ function envInt(name: string, fallback: number): number {
 const testing = process.env.NODE_ENV === 'test';
 export const ipRequestLimiter = new RequestRateLimiter(envInt('RATE_LIMIT_IP_PER_MIN', testing ? 1_000_000 : 600));
 /** Requests per minute from one signed-in user or staff member. */
+/** Requests per minute from one signed-in phone (one sign-in session of a user or staff member). */
 export const userRequestLimiter = new RequestRateLimiter(envInt('RATE_LIMIT_USER_PER_MIN', testing ? 1_000_000 : 240));
+/** Requests per minute from all phones of one account together (Gold/Platinum shops run several counters on one login). */
+export const accountRequestLimiter = new RequestRateLimiter(envInt('RATE_LIMIT_ACCOUNT_PER_MIN', testing ? 1_000_000 : 1200));
 
 /** Browser origins allowed to call the API. Mobile apps send no Origin. */
 export const allowedOrigins = new Set(

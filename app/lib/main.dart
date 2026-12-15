@@ -251,7 +251,7 @@ class _AppGateState extends State<AppGate> {
         final product = Product(
           name: dto.name,
           unit: 'pc',
-          gstRate: dto.gstRate.toInt(),
+          gstRate: dto.gstRate.toDouble(),
           purchasePrice: 0,
           salePrice: dto.salePrice.toInt(),
           stock: dto.stock.toInt(),

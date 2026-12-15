@@ -54,9 +54,10 @@ int csvPaise(String value) {
 }
 
 /// "18", "18%", "18.0", "18.00 %" → 18. Blank / not a number → 0.
-int csvGstRate(String value) {
+/// "18", "18%", "0.25" → 18 / 18 / 0.25 (kept to 2 decimals).
+double csvGstRate(String value) {
   final clean = value.replaceAll('%', '').trim();
-  return (double.tryParse(clean) ?? 0).round();
+  return ((double.tryParse(clean) ?? 0) * 100).round() / 100;
 }
 
 /// "10", "10.0", "1,000" → 10 / 10 / 1000.

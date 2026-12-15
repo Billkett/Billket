@@ -389,6 +389,32 @@ void main() {
     expect(await stockOf(phoneB, 'Rice 5kg'), 57.0, reason: '50 - 3 sold on B + 10 restocked on A');
   });
 
+  test('press-and-hold delete of an item hides it on both phones, keeps old bills, and restores', () async {
+    final s = await seedPhones();
+    await sell(phoneA, number: 'INV-0300', customerId: null, customerName: 'Walk-in Customer', productId: s.rice, qty: 2);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    phoneA.activate();
+    await repo.softDeleteProduct(phoneA.businessId, s.rice);
+    expect((await repo.products(phoneA.businessId)).any((p) => p.name == 'Rice 5kg'), isFalse);
+    // Kept, not erased: the bill still has its line.
+    expect((await phoneA.db.query('invoice_items', where: 'product_id = ?', whereArgs: [s.rice])), isNotEmpty);
+    expect((await phoneA.db.query('products', where: 'id = ?', whereArgs: [s.rice])), isNotEmpty);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    phoneB.activate();
+    expect((await repo.products(phoneB.businessId)).any((p) => p.name == 'Rice 5kg'), isFalse,
+        reason: 'hidden on the other phone too');
+    phoneA.activate();
+    final bin = await repo.recycleBin(phoneA.businessId);
+    final entry = bin.firstWhere((e) => e.entity == 'product');
+    expect(entry.kindLabel, 'Item');
+    await repo.restoreFromRecycleBin(phoneA.businessId, entry);
+    expect((await repo.products(phoneA.businessId)).any((p) => p.name == 'Rice 5kg'), isTrue);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    phoneB.activate();
+    expect((await repo.products(phoneB.businessId)).any((p) => p.name == 'Rice 5kg'), isTrue,
+        reason: 'restored on the other phone too');
+  });
+
   // ---------------------------------------------------------------------------
   // 2026-12-03: returns, purchase orders, cheques, bank accounts and transfers
   // used to stay on the phone that made them, so To Collect / To Pay, stock and

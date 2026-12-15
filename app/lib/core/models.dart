@@ -485,7 +485,7 @@ class Product {
   String? brand;
   String? hsn;
   String unit;
-  int gstRate;
+  double gstRate;
   int purchasePrice;
   int salePrice;
   int wholesalePrice;
@@ -546,7 +546,7 @@ class Product {
         brand: map['brand'] as String?,
         hsn: map['hsn'] as String?,
         unit: map['unit'] as String? ?? 'pc',
-        gstRate: (map['gst_rate'] as num?)?.toInt() ?? 0,
+        gstRate: (map['gst_rate'] as num?)?.toDouble() ?? 0,
         purchasePrice: (map['purchase_price'] as num?)?.toInt() ?? 0,
         salePrice: (map['sale_price'] as num?)?.toInt() ?? 0,
         wholesalePrice: (map['wholesale_price'] as num?)?.toInt() ?? 0,
@@ -579,7 +579,7 @@ class InvoiceCharge {
   final String id;
   String name;
   int amount; // in paise
-  int gstRate;
+  double gstRate;
   String? hsn;
   String chargeType; // 'charge' or 'tcs'
 
@@ -601,7 +601,7 @@ class InvoiceCharge {
         id: map['id']?.toString(),
         name: map['name'] as String? ?? 'Charge',
         amount: (map['amount'] as num?)?.toInt() ?? 0,
-        gstRate: (map['gst_rate'] as num?)?.toInt() ?? 0,
+        gstRate: (map['gst_rate'] as num?)?.toDouble() ?? 0,
         hsn: map['hsn'] as String?,
         chargeType: map['charge_type'] as String? ?? 'charge',
       );
@@ -626,7 +626,7 @@ class InvoiceLine {
   final int? productId;
   String name;
   String? hsn;
-  int gstRate;
+  double gstRate;
   double quantity;
   int price;
   int discount;
@@ -655,7 +655,7 @@ class InvoiceLine {
         productId: map['product_id'] as int?,
         name: map['name'] as String? ?? '',
         hsn: map['hsn'] as String?,
-        gstRate: (map['gst_rate'] as num?)?.toInt() ?? 0,
+        gstRate: (map['gst_rate'] as num?)?.toDouble() ?? 0,
         quantity: (map['quantity'] as num?)?.toDouble() ?? 0,
         price: (map['price'] as num?)?.toInt() ?? 0,
         discount: (map['discount'] as num?)?.toInt() ?? 0,
@@ -669,7 +669,7 @@ class InvoiceLine {
     int? productId,
     String? name,
     String? hsn,
-    int? gstRate,
+    double? gstRate,
     double? quantity,
     int? price,
     int? discount,
@@ -2271,7 +2271,7 @@ class HsnTaxSummaryItem {
   final String uqc;
   final double totalQuantity;
   final int taxableValue;
-  final int gstRate;
+  final double gstRate;
   final int cgst;
   final int sgst;
   final int igst;

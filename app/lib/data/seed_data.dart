@@ -20,7 +20,7 @@ Future<void> seedDemoData(Repository repo, int businessId) async {
       sku: p.$2,
       category: p.$3,
       hsn: p.$4,
-      gstRate: p.$5,
+      gstRate: p.$5.toDouble(),
       purchasePrice: p.$6 * 100,
       salePrice: p.$7 * 100,
       wholesalePrice: p.$8 * 100,
@@ -132,7 +132,7 @@ Future<void> _seedInvoice(
       .map((i) => LineCalcInput(
             quantity: i.$2.toDouble(),
             price: (i.$3 * 100).round(),
-            gstRate: i.$4,
+            gstRate: i.$4.toDouble(),
             discountPercent: i.$5,
           ))
       .toList();
@@ -150,7 +150,7 @@ Future<void> _seedInvoice(
       productId: productId,
       name: _productName(productId),
       hsn: ' ',
-      gstRate: items[i].$4,
+      gstRate: items[i].$4.toDouble(),
       quantity: items[i].$2.toDouble(),
       price: (items[i].$3 * 100).round(),
       discount: result.discount.paise,

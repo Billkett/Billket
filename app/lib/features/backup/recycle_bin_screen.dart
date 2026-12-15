@@ -48,6 +48,7 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
         'staff' => Icons.badge_rounded,
         'payment' => Icons.payments_rounded,
         'purchase' => Icons.shopping_bag_rounded,
+        'product' => Icons.inventory_2_rounded,
         _ => Icons.delete_outline_rounded,
       };
 

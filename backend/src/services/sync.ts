@@ -1008,7 +1008,7 @@ async function handleUpsert(
           ? Boolean(rawBarcodeEnabled === 1 || rawBarcodeEnabled === true || rawBarcodeEnabled === '1')
           : undefined,
         unit: strVal(data, 'unit'),
-        gstRate: intVal(data, 'gst_rate', 'gstRate'),
+        gstRate: floatVal(data, 'gst_rate', 'gstRate'),
         purchasePrice: intVal(data, 'purchase_price', 'purchasePrice'),
         salePrice: intVal(data, 'sale_price', 'salePrice'),
         mrp: intVal(data, 'mrp'),
@@ -1016,6 +1016,10 @@ async function handleUpsert(
         costAverage: intVal(data, 'cost_average', 'costAverage'),
         lowStockThreshold: intVal(data, 'low_stock_threshold', 'lowStockThreshold'),
         description: strVal(data, 'description'),
+        // Deleted (hidden) on a phone: hidden on the web too, never erased.
+        inactive: data.inactive === undefined || data.inactive === null
+          ? undefined
+          : (data.inactive === 1 || data.inactive === true || data.inactive === '1'),
       };
       const res = await upsertBySyncUid(
         db.product, businessId, entityId, uid,
@@ -1695,7 +1699,7 @@ async function upsertInvoice(
           productId,
           name: itemName,
           hsn: strVal(it, 'hsn') ?? null,
-          gstRate: intVal(it, 'gst_rate', 'gstRate') ?? 0,
+          gstRate: floatVal(it, 'gst_rate', 'gstRate') ?? 0,
           quantity: floatVal(it, 'quantity') ?? 1,
           price: intVal(it, 'price') ?? 0,
           discount: intVal(it, 'discount') ?? 0,
@@ -1703,6 +1707,7 @@ async function upsertInvoice(
           taxable: intVal(it, 'taxable') ?? 0,
           tax: intVal(it, 'tax') ?? 0,
           unit: strVal(it, 'unit') ?? null,
+          cost: intVal(it, 'cost') ?? null,
         },
       });
     }

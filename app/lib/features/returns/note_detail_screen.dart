@@ -9,6 +9,7 @@ import '../../data/repositories.dart';
 import '../../theme/stitch_theme.dart';
 import '../../utils/pdf_invoice.dart';
 import '../../utils/widgets.dart';
+import '../../core/billing_engine.dart';
 
 class NoteDetailScreen extends StatefulWidget {
   const NoteDetailScreen({
@@ -306,7 +307,7 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
                                             Text(l.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                                             const SizedBox(height: 2),
                                             Text(
-                                              '${_qty(l.quantity)} ${l.unit ?? "pc"} @ ${formatPaise(l.price)}${l.gstRate > 0 ? " • ${l.gstRate}% GST" : ""}',
+                                              '${_qty(l.quantity)} ${l.unit ?? "pc"} @ ${formatPaise(l.price)}${l.gstRate > 0 ? " • ${gstRateText(l.gstRate)}% GST" : ""}',
                                               style: const TextStyle(fontSize: 12, color: StitchColors.textSecondary),
                                             ),
                                           ],

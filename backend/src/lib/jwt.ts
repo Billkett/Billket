@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
@@ -18,7 +19,10 @@ function key(): crypto.KeyObject {
 export function signAccessToken(payload: Record<string, unknown>): string {
   // Mobile business apps require long-lived sessions (90 days).
   // tokenVersion is checked against the database on protected requests.
-  return jwt.sign(payload, key(), { expiresIn: '90d', algorithm: 'HS256' });
+  // sid: a fresh id for every sign-in, so each phone is told apart (request limits)
+  // even when two phones sign in within the same second.
+  const claims = 'sid' in payload ? payload : { ...payload, sid: randomUUID() };
+  return jwt.sign(claims, key(), { expiresIn: '90d', algorithm: 'HS256' });
 }
 
 export function verifyAccessToken(token: string): Record<string, unknown> {

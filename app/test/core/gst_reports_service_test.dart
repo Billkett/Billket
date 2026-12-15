@@ -349,7 +349,7 @@ void main() {
   group('GST filing correctness (2026-12-03 fixes)', () {
     Future<void> sell(String date, List<({int price, int rate, double qty})> items, {int? customerId, String name = 'Walk-in'}) async {
       final quote = BillingEngine.calculateQuote(
-        lines: [for (final i in items) LineCalcInput(quantity: i.qty, price: i.price, gstRate: i.rate)],
+        lines: [for (final i in items) LineCalcInput(quantity: i.qty, price: i.price, gstRate: i.rate.toDouble())],
         invoiceDiscount: const InvoiceDiscountInput.none(),
         businessState: 'Karnataka',
         customerState: 'Karnataka',
@@ -367,7 +367,7 @@ void main() {
             InvoiceLine(
               name: 'Item $k',
               hsn: '1006',
-              gstRate: items[k].rate,
+              gstRate: items[k].rate.toDouble(),
               quantity: items[k].qty,
               price: items[k].price,
               taxable: quote.lines[k].taxable.paise,

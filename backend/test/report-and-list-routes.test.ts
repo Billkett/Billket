@@ -102,6 +102,15 @@ test('Reports, Home, reminders and the sales list are built on the server', asyn
     assert.equal((await get('/api/v1/reports/dashboard')).customers, 1);
   });
 
+  await t.test('a purchase cancelled on a phone leaves the web\'s purchases, as on the phones', async () => {
+    const range = 'from=2026-11-01&to=2026-11-30';
+    const before = (await get(`/api/v1/reports/pl?${range}`)).purchases;
+    assert.equal((await push('purchase', 'create', { uid: 'pur-x', category: 'Purchase', amount: 77700, date: '2026-11-15', description: 'Purchase PUR-9' })).statusCode, 202);
+    assert.equal((await get(`/api/v1/reports/pl?${range}`)).purchases, before + 77700);
+    assert.equal((await push('purchase', 'delete', { uid: 'pur-x', cancelled: true, category: 'Purchase', amount: 77700 })).statusCode, 202);
+    assert.equal((await get(`/api/v1/reports/pl?${range}`)).purchases, before, 'cancelled purchase still counted');
+  });
+
   await t.test('every report answers, and dated reports need a period', async () => {
     const range = 'from=2026-11-01&to=2026-11-30';
     for (const id of ['pl', 'cashflow', 'sales', 'billprofit', 'daybook', 'party', 'gstr1', 'gstr3b', 'gstr2b', 'hsn', 'tally']) await get(`/api/v1/reports/${id}?${range}`);

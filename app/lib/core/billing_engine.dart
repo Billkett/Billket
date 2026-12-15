@@ -2,6 +2,19 @@ import 'gst_service.dart';
 import 'models.dart';
 import 'money.dart';
 
+
+/// GST rates offered when making items, bills, quotations, orders and notes.
+/// 0.25% (rough diamonds / precious stones), 3% (gold, silver, jewellery) and
+/// 40% (sin / luxury goods, GST 2.0) included.
+const List<double> kGstRateChoices = [0, 0.25, 3, 5, 12, 18, 28, 40];
+
+/// "5", "0.25", "12.5": a GST rate as people write it (no trailing ".0").
+String gstRateText(num rate) {
+  final r = rate.toDouble();
+  if (r == r.roundToDouble()) return r.toInt().toString();
+  return r.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+}
+
 class LineCalcInput {
   LineCalcInput({
     required this.quantity,
@@ -17,7 +30,7 @@ class LineCalcInput {
   final double discountPercent;
   /// Flat per-line discount in paise.
   final int discountFlat;
-  final int gstRate;
+  final double gstRate;
   final bool taxIncluded;
 }
 
@@ -38,7 +51,7 @@ class LineCalcResult {
   final Money discount;
   final Money taxable;
   final Money tax;
-  final int gstRate;
+  final double gstRate;
   final bool taxIncluded;
 }
 
@@ -101,12 +114,12 @@ class QuoteResult {
 
 int _round(num value) => value.round();
 
-Money _taxOn(Money taxable, int rate) => rate == 0
+Money _taxOn(Money taxable, num rate) => rate == 0
     ? Money.zero()
     : Money(_round(taxable.paise * rate / 100));
 
 class BillingEngine {
-  static Money lineTaxable(Money lineTotal, int gstRate, bool taxIncluded) {
+  static Money lineTaxable(Money lineTotal, num gstRate, bool taxIncluded) {
     if (!taxIncluded || gstRate == 0) return lineTotal;
     return Money(_round(lineTotal.paise * 100 / (100 + gstRate)));
   }

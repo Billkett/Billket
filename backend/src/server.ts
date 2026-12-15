@@ -50,7 +50,7 @@ import {
   registerLimiter,
   userLoginLimiter,
 } from './lib/rate_limiter.js';
-import { ipRequestLimiter, userRequestLimiter, isAllowedOrigin } from './lib/request_limiter.js';
+import { ipRequestLimiter, userRequestLimiter, isAllowedOrigin, accountRequestLimiter } from './lib/request_limiter.js';
 import { loggerOptions } from './lib/logger.js';
 import { encryptField, decryptField, isEncrypted, loadFieldKey, fieldKeyStatus, stripSecretFields, FieldKeyUnavailableError } from './lib/field_crypto.js';
 
@@ -162,11 +162,17 @@ app.addHook('onRequest', async (request, reply) => {
   }
 
   let userKey: string | null = null;
+  let sessionKey: string | null = null;
   const auth = request.headers.authorization;
   if (auth?.startsWith('Bearer ')) {
     try {
-      const sub = String(verifyAccessToken(auth.slice(7)).sub ?? '');
-      if (sub) userKey = sub;
+      const claims = verifyAccessToken(auth.slice(7));
+      const sub = String(claims.sub ?? '');
+      if (sub) {
+        userKey = sub;
+        // Each sign-in (each phone) has its own session id (older tokens: the time it was issued).
+        sessionKey = `${sub}:${String(claims.sid ?? claims.iat ?? '')}`;
+      }
     } catch {
       // Invalid or expired token: the auth check rejects it later; IP limit only.
     }
@@ -175,10 +181,12 @@ app.addHook('onRequest', async (request, reply) => {
   if (userKey && superuserIds.has(userKey)) return;
 
   const ipWait = ipRequestLimiter.hit(clientIp(request as any));
-  const userWait = userKey ? userRequestLimiter.hit(userKey) : 0;
-  const wait = Math.max(ipWait, userWait);
+  // Per phone, plus a wider ceiling for all phones of the account together.
+  const userWait = sessionKey ? userRequestLimiter.hit(sessionKey) : 0;
+  const accountWait = userKey ? accountRequestLimiter.hit(userKey) : 0;
+  const wait = Math.max(ipWait, userWait, accountWait);
   if (wait > 0) {
-    request.log.warn({ event: 'rate_limited', wait, byUser: userWait > 0 }, 'request rate limit');
+    request.log.warn({ event: 'rate_limited', wait, byPhone: userWait > 0, byAccount: accountWait > 0 }, 'request rate limit');
     reply.header('Retry-After', String(wait));
     return reply.code(429).send({
       error: `Too many requests. Please wait ${wait} seconds and try again.`,
@@ -1686,7 +1694,7 @@ const STAFF_ENTITY_PERMISSION: Record<string, string[]> = {
   bank_account: ['banking'], bank_accounts: ['banking'],
   cheque: ['banking'], cheques: ['banking'], txn_transfer: ['banking'],
   // 12-hour recycle bin entry: written by whoever was allowed to delete.
-  txn_recycle_bin: ['sales_delete', 'parties_delete', 'purchases', 'payments_in', 'staff_manage'],
+  txn_recycle_bin: ['sales_delete', 'parties_delete', 'items_delete', 'purchases_delete', 'staff_manage'],
 };
 
 /** Default permissions for each role (kept in step with the app). */
@@ -1712,7 +1720,33 @@ function staffPermissionList(role: string, permissions: string | null | undefine
 
 /** May this staff phone push [entity]? Owner-only data (business profile,
  *  staff list, settings, app lock) never comes from a staff phone. */
-function staffMaySync(user: any, entity: string, op: string): boolean {
+const flagSet = (v: unknown) => v === 1 || v === true || v === '1' || v === 'true';
+
+/** The owner's delete switch a removal needs (null: not a removal). A removal is a delete, a cancel, or
+ *  an edit that hides the record (customers, suppliers and items are hidden, not erased). */
+function deleteSwitchFor(entity: string, op: string, data: Record<string, any>): string | null {
+  const lower = entity.toLowerCase();
+  const cancelled = flagSet(data.cancelled) || String(data.status ?? '').toLowerCase() === 'cancelled';
+  const hidden = flagSet(data.inactive) || data.is_active === 0 || data.is_active === false;
+  const removing = op === 'delete' || cancelled;
+  if (/^invoices?$/.test(lower)) return removing ? 'sales_delete' : null;
+  if (/^(quotations?|txn_quotation|sales_orders?|txn_sales_order|delivery_challans?|txn_challan)$/.test(lower)) return removing ? 'sales_delete' : null;
+  if (/^(customers?|suppliers?)$/.test(lower)) return op === 'delete' || hidden ? 'parties_delete' : null;
+  if (/^products?$/.test(lower)) return op === 'delete' || hidden ? 'items_delete' : null;
+  if (/^(purchases?|purchase_orders?|txn_purchase_order|expenses?)$/.test(lower)) return removing ? 'purchases_delete' : null;
+  if (/^payments?$/.test(lower)) {
+    if (!removing) return null;
+    const out = String(data.type ?? '').toLowerCase() === 'out' || String(data.party_type ?? data.partyType ?? '').toLowerCase() === 'supplier';
+    return out ? 'purchases_delete' : 'sales_delete';
+  }
+  if (/^(returns?|txn_return)$/.test(lower)) {
+    if (!removing) return null;
+    return String(data.party_type ?? data.partyType ?? '').toLowerCase() === 'supplier' ? 'purchases_delete' : 'sales_delete';
+  }
+  return null;
+}
+
+function staffMaySync(user: any, entity: string, op: string, payload?: string | null): boolean {
   const perms: string[] = Array.isArray(user?.permissions) ? user.permissions : [];
   if (perms.includes('*')) {
     // Admin: everything except who has access to the business.
@@ -1720,11 +1754,11 @@ function staffMaySync(user: any, entity: string, op: string): boolean {
   }
   const needed = STAFF_ENTITY_PERMISSION[entity.toLowerCase()];
   if (!needed) return false;
-  if (op === 'delete') {
-    const lower = entity.toLowerCase();
-    if (/^invoices?$/.test(lower)) return perms.includes('sales_delete');
-    if (/^(customers?|suppliers?)$/.test(lower)) return perms.includes('parties_delete');
-  }
+  let data: Record<string, any> = {};
+  try { const parsed = payload ? JSON.parse(payload) : {}; if (parsed && typeof parsed === 'object') data = parsed; } catch { /* treat as empty */ }
+  // Deleting, cancelling or hiding needs the owner's delete switch for that area, not just "may create".
+  const deleteSwitch = deleteSwitchFor(entity, op, data);
+  if (deleteSwitch) return perms.includes(deleteSwitch);
   return needed.some((p) => perms.includes(p));
 }
 
@@ -2876,12 +2910,36 @@ async function resolveBusinessIdForSync(request: any, rawBusinessId?: string | n
 
 /** A staff phone pushed something its permissions do not cover: accepted (so
  *  the phone does not retry forever) but not applied. */
-function staffSkips(request: any, item: { entity: string; op?: string }): boolean {
+function staffSkips(request: any, item: { entity: string; op?: string; payload?: string | null }): boolean {
   const user = request.user;
-  return !!user?.isStaff && !staffMaySync(user, item.entity, item.op ?? 'upsert');
+  return !!user?.isStaff && !staffMaySync(user, item.entity, item.op ?? 'upsert', item.payload);
 }
-function skippedRecord(item: { entity: string; entityId: string }): any {
-  return { entity: item.entity, entityId: item.entityId, status: 'skipped', lastError: 'STAFF_NOT_ALLOWED' };
+function skippedRecord(item: { entity: string; entityId: string }, reason = 'STAFF_NOT_ALLOWED'): any {
+  return { entity: item.entity, entityId: item.entityId, status: 'skipped', lastError: reason };
+}
+
+/** A cancelled bill or purchase stays cancelled (GST). An older upload of it that arrives
+ *  later (a phone that was offline, or a retried upload) must not bring it back. Restoring
+ *  from Recently deleted makes a new bill on the phone, so it is never refused here. */
+async function revivesCancelled(businessId: string, item: { entity: string; entityId: string; op?: string; payload?: string | null }): Promise<boolean> {
+  const entity = item.entity.toLowerCase();
+  if (item.op === 'delete') return false;
+  let data: Record<string, any> = {};
+  try { const p = item.payload ? JSON.parse(item.payload) : {}; if (p && typeof p === 'object') data = p; } catch { return false; }
+  if (data.cancelled === true || data.cancelled === 1 || String(data.status ?? '').toLowerCase() === 'cancelled') return false;
+  const uid = typeof data.uid === 'string' && data.uid ? data.uid : item.entityId;
+  if (entity === 'invoice' || entity === 'invoices') {
+    const row = await prisma.invoice.findFirst({ where: { businessId, syncUid: uid }, select: { status: true } });
+    return String(row?.status ?? '').toLowerCase() === 'cancelled';
+  }
+  if (entity === 'purchase' || entity === 'purchases') {
+    const last = await prisma.syncQueueItem.findFirst({
+      where: { businessId, entity: { in: ['purchase', 'purchases'] }, entityId: item.entityId, status: 'synced' },
+      orderBy: { createdAt: 'desc' }, select: { op: true },
+    });
+    return last?.op === 'delete';
+  }
+  return false;
 }
 
 // Sync Push (Batch or Single)
@@ -2983,6 +3041,7 @@ async function handleSyncPush(request: any, reply: any) {
       const resolvedBizId = await resolveBusinessIdForSync(request, item.businessId);
       if (await planRefused(resolvedBizId)) return refuseIfPlanLacks(reply, resolvedBizId, 'sync').then(() => reply);
       if (staffSkips(request, item)) { records.push(skippedRecord(item)); continue; }
+      if (await revivesCancelled(resolvedBizId, item)) { records.push(skippedRecord(item, 'ALREADY_CANCELLED')); continue; }
       const rec = await enqueueSync({ ...item, businessId: resolvedBizId, source });
       if (rec.status === 'failed') {
         hasFailure = true;
@@ -3006,6 +3065,7 @@ async function handleSyncPush(request: any, reply: any) {
       const resolvedBizId = await resolveBusinessIdForSync(request, item.businessId);
       if (await planRefused(resolvedBizId)) return refuseIfPlanLacks(reply, resolvedBizId, 'sync').then(() => reply);
       if (staffSkips(request, item)) { records.push(skippedRecord(item)); continue; }
+      if (await revivesCancelled(resolvedBizId, item)) { records.push(skippedRecord(item, 'ALREADY_CANCELLED')); continue; }
       const rec = await enqueueSync({ ...item, businessId: resolvedBizId, source });
       if (rec.status === 'failed') {
         hasFailure = true;
@@ -3029,6 +3089,10 @@ async function handleSyncPush(request: any, reply: any) {
   if (await refuseIfPlanLacks(reply, resolvedBizId, 'sync')) return reply;
   if (staffSkips(request, parsed.data)) {
     const skipped = skippedRecord(parsed.data);
+    return reply.code(202).send({ accepted: true, record: skipped, records: [skipped] });
+  }
+  if (await revivesCancelled(resolvedBizId, parsed.data)) {
+    const skipped = skippedRecord(parsed.data, 'ALREADY_CANCELLED');
     return reply.code(202).send({ accepted: true, record: skipped, records: [skipped] });
   }
   const record = await enqueueSync({
