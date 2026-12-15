@@ -4,7 +4,7 @@ import { prisma } from './db.js';
 import { logRecordsFor, reportData, tableData } from './reportData.js';
 import { invalidateEverywhere } from './liveEvents.js';
 import { buildDueAlerts } from '../reportlib/dueAlerts.js';
-import { homePeriods, homeSnapshot, monthlyInvoiceTotals, payablesSummary, receivablesSummary, snapshotTotals, summarizeDashboard, TIMEFRAMES } from '../reportlib/dashboard.js';
+import { homeCustom, homePeriods, homeSnapshot, monthlyInvoiceTotals, payablesSummary, receivablesSummary, snapshotTotals, summarizeDashboard, TIMEFRAMES } from '../reportlib/dashboard.js';
 import {
   balanceSheet, billWiseProfit, cashFlow, dayBook, gstr1, gstr2b, gstSummary, hsnSummary, partyStatement,
   profitAndLoss, salesSummary, stockSummary, type Range,
@@ -75,6 +75,13 @@ export function registerReportRoutes(app: FastifyInstance, authorize: Authorize)
 
   // Home dashboard: a few numbers and the latest rows instead of every record.
   app.get('/api/v1/reports/dashboard', async (request, reply) => {
+    // Optional custom range for the snapshot (the app's "Custom Range"): up to 10 years, not ending before it starts.
+    const range = z.object({ from: day, to: day }).safeParse(request.query ?? {});
+    const hasRange = !!(request.query && ((request.query as Record<string, unknown>).from || (request.query as Record<string, unknown>).to));
+    if (hasRange && (!range.success || range.data.from > range.data.to || (Date.parse(range.data.to) - Date.parse(range.data.from)) / 86_400_000 > 3660)) {
+      return reply.code(400).send({ error: 'Choose a valid date range' });
+    }
+    const customRange = hasRange && range.success ? range.data : null;
     const businessId = await authorize(request, reply);
     if (!businessId) return;
     // The full data (purchases, credit/debit notes, bill lines) so the figures match the phone app's Home.
@@ -86,6 +93,7 @@ export function registerReportRoutes(app: FastifyInstance, authorize: Authorize)
     reply.header('Cache-Control', 'private, no-store');
     return {
       home: Object.fromEntries(TIMEFRAMES.map(({ value }) => [value, homeSnapshot(home, value, now)])),
+      ...(customRange ? { custom: homeCustom(home, customRange.from, customRange.to) } : {}),
       toCollect: receivablesSummary(home, today),
       toPay: payablesSummary(home),
       snapshots: Object.fromEntries(TIMEFRAMES.map(({ value }) => [value, snapshotTotals(data.invoices, data.payments, data.expenses, value, now)])),

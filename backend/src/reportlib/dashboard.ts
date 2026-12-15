@@ -223,6 +223,37 @@ export function homeSnapshot(input: HomeInput, timeframe: Timeframe, now: Date):
   }
 }
 
+const dayNumber = (day: string) => { const [y, m, d] = day.split('-').map(Number); return Date.UTC(y, m - 1, d) / 86_400_000 }
+const dayFromNumber = (n: number) => new Date(n * 86_400_000).toISOString().slice(0, 10)
+
+/**
+ * A custom date range for the Home snapshot, as the app's "Custom Range": compared with the equal-length
+ * period just before it ("vs prev N d"). The small charts are daily up to 31 days, monthly after that.
+ */
+export function homeCustom(input: HomeInput, from: string, to: string): HomeSnapshot {
+  const cur = { from, to }
+  const days = dayNumber(to) - dayNumber(from) + 1
+  const prev = { from: dayFromNumber(dayNumber(from) - days), to: dayFromNumber(dayNumber(from) - 1) }
+  const a = periodFigures(input, cur), b = periodFigures(input, prev)
+  const buckets: DayRange[] = []
+  if (days <= 31) for (let i = 0; i < days; i++) { const day = dayFromNumber(dayNumber(from) + i); buckets.push({ from: day, to: day }) }
+  else {
+    let start = from
+    while (start <= to) {
+      const [y, m] = start.split('-').map(Number)
+      const monthEnd = isoDay(y, m, 0)
+      buckets.push({ from: start, to: monthEnd < to ? monthEnd : to })
+      start = isoDay(y, m, 1)
+    }
+  }
+  const figures = buckets.map(bucket => periodFigures(input, bucket))
+  return {
+    ...a,
+    trends: { sales: trend(a.sales, b.sales), purchases: trend(a.purchases, b.purchases), expenses: trend(a.expenses, b.expenses), revenue: trend(a.revenue, b.revenue), profit: trend(a.profit, b.profit) },
+    comparisonLabel: `vs prev ${days} d`, salesHistory: figures.map(f => f.sales), profitHistory: figures.map(f => f.profit),
+  }
+}
+
 const norm = (value?: string | null) => (value ?? '').trim().toLowerCase()
 
 /**

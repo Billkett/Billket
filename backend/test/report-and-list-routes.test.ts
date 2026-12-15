@@ -118,6 +118,10 @@ test('Reports, Home, reminders and the sales list are built on the server', asyn
     const cashBank = await get('/api/v1/reports/cashbank');
     assert.equal(cashBank.total, cashBank.cash + cashBank.bankTotal);
     assert.ok(Array.isArray(cashBank.accounts));
+    const custom = await get('/api/v1/reports/dashboard?from=2026-11-01&to=2026-11-30');
+    assert.equal(custom.custom.comparisonLabel, 'vs prev 30 d');
+    assert.equal((await get('/api/v1/reports/dashboard')).custom, undefined);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/v1/reports/dashboard?from=2026-12-05&to=2026-12-01', headers })).statusCode, 400);
     const pl = await get(`/api/v1/reports/pl?${range}`);
     assert.equal(pl.grossSales, (60 * 61 / 2) * 1000);
     const party = await get(`/api/v1/reports/party?${range}&partyType=customer`);

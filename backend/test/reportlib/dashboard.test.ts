@@ -1,6 +1,6 @@
 import { describe, expect, it } from './expect.js'
 import type { Expense, Invoice, Payment, Product } from '../../src/reportlib/model.js'
-import { homePeriods, homeSnapshot, monthlyInvoiceTotals, payablesSummary, receivablesSummary, snapshotTotals, summarizeDashboard, timeframeStart, trend } from '../../src/reportlib/dashboard.js'
+import { homeCustom, homePeriods, homeSnapshot, monthlyInvoiceTotals, payablesSummary, receivablesSummary, snapshotTotals, summarizeDashboard, timeframeStart, trend } from '../../src/reportlib/dashboard.js'
 
 const invoice = (id: string, date: string, total: number): Invoice => ({ id, number: `INV-${id}`, customerName: 'Customer', date, subtotal: total, discount: 0, total, status: 'Finalized', items: [] })
 const product = (id: string, stock: number, lowStockThreshold: number, inactive = false): Product => ({ id, name: `Product ${id}`, gstRate: 0, salePrice: 0, stock, lowStockThreshold, inactive })
@@ -118,5 +118,23 @@ describe('home figures, as the phone app shows them', () => {
     }
     expect(receivablesSummary(input, '2026-12-13')).toEqual({ total: 8_500, partyCount: 3, overdueCount: 1, overdueAmount: 5_000 })
     expect(payablesSummary(input)).toEqual({ total: 4_600, partyCount: 2 })
+  })
+})
+
+describe('Home custom range (the app\'s Custom Range)', () => {
+  const bill = (id: string, date: string, total: number) => invoice(id, date, total)
+  const input = { invoices: [bill('a', '2026-12-02', 1000), bill('b', '2026-12-10', 3000), bill('c', '2026-11-25', 500)], payments: [], expenses: [], products: [], customers: [], suppliers: [], purchases: [], notes: [], partyUid: () => '' } as unknown as Parameters<typeof homeCustom>[0]
+  it('adds up the chosen days and compares with the equal period before it', () => {
+    const snap = homeCustom(input, '2026-12-01', '2026-12-10')
+    expect(snap.sales).toBe(4000)
+    expect(snap.comparisonLabel).toBe('vs prev 10 d')
+    expect(snap.salesHistory).toHaveLength(10)
+    expect(snap.salesHistory[1]).toBe(1000)
+    expect(snap.trends.sales.flat).toBe(false)
+  })
+  it('uses one bar per month for long ranges', () => {
+    const snap = homeCustom(input, '2026-10-15', '2026-12-31')
+    expect(snap.salesHistory).toHaveLength(3)
+    expect(snap.sales).toBe(4500)
   })
 })
