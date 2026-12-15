@@ -1224,6 +1224,20 @@ class Repository {
     final businessId = businessIdOverride ?? session.businessId;
     if (businessId == null) throw StateError('no active business');
     final map = customer.toMap()..['business_id'] = businessId;
+    if (customer.id == null && !_isRemoteApply) {
+      // Same name AND same phone is the same party: refuse a second copy.
+      // (Two different parties may share a number, so phone alone is not enough.)
+      final name = customer.name.trim();
+      final phone = (customer.phone ?? '').trim();
+      if (name.isNotEmpty && phone.isNotEmpty) {
+        final same = await db.query('customers',
+            columns: ['id'],
+            where: "business_id = ? AND COALESCE(inactive, 0) = 0 AND LOWER(TRIM(name)) = ? AND TRIM(COALESCE(phone, '')) = ?",
+            whereArgs: [businessId, name.toLowerCase(), phone],
+            limit: 1);
+        if (same.isNotEmpty) throw StateError('"$name" with phone $phone is already in your customers.');
+      }
+    }
     if (customer.id == null) {
       await _assertQuota(db, businessId, 'customer');
       final id = await db.insert('customers', map);
@@ -1299,6 +1313,20 @@ class Repository {
     final businessId = businessIdOverride ?? session.businessId;
     if (businessId == null) throw StateError('no active business');
     final map = supplier.toMap()..['business_id'] = businessId;
+    if (supplier.id == null && !_isRemoteApply) {
+      // Same name AND same phone is the same party: refuse a second copy.
+      // (Two different parties may share a number, so phone alone is not enough.)
+      final name = supplier.name.trim();
+      final phone = (supplier.phone ?? '').trim();
+      if (name.isNotEmpty && phone.isNotEmpty) {
+        final same = await db.query('suppliers',
+            columns: ['id'],
+            where: "business_id = ? AND COALESCE(inactive, 0) = 0 AND LOWER(TRIM(name)) = ? AND TRIM(COALESCE(phone, '')) = ?",
+            whereArgs: [businessId, name.toLowerCase(), phone],
+            limit: 1);
+        if (same.isNotEmpty) throw StateError('"$name" with phone $phone is already in your suppliers.');
+      }
+    }
     if (supplier.id == null) {
       await _assertQuota(db, businessId, 'supplier');
       final id = await db.insert('suppliers', map);
@@ -1393,6 +1421,19 @@ class Repository {
     final businessId = businessIdOverride ?? session.businessId;
     if (businessId == null) throw StateError('no active business');
     final map = product.toMap()..['business_id'] = businessId;
+    if (product.id == null && !_isRemoteApply) {
+      // One item per name: a second "Rice 5kg" splits stock and sales between
+      // two rows and shows twice on every phone and the web.
+      final name = product.name.trim();
+      if (name.isNotEmpty) {
+        final same = await db.query('products',
+            columns: ['id'],
+            where: 'business_id = ? AND inactive = 0 AND LOWER(TRIM(name)) = ?',
+            whereArgs: [businessId, name.toLowerCase()],
+            limit: 1);
+        if (same.isNotEmpty) throw StateError('An item named "$name" already exists.');
+      }
+    }
     if (product.id == null) {
       // only compare the identifiers that were actually filled in; passing a
       // null whereArg is unsupported by sqflite and matches nothing anyway

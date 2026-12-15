@@ -167,6 +167,55 @@ void main() {
     expect(receivable.single['d'], 50000);
   });
 
+  test('selling below zero: both phones show the same negative stock (-2), in either order', () async {
+    final s = await seedPhones(); // Rice 50 on both phones
+    phoneA.activate();
+    await sell(phoneA, number: 'INV-0101', customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 50);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    expect(await stockOf(phoneA, 'Rice 5kg'), 0.0);
+    expect(await stockOf(phoneB, 'Rice 5kg'), 0.0);
+
+    // Out of stock, but the shop sells 2 more on phone A.
+    phoneA.activate();
+    await sell(phoneA, number: 'INV-0102', customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 2);
+    expect(await stockOf(phoneA, 'Rice 5kg'), -2.0);
+    await deliver(phoneB, await phoneA.takeOutgoing());
+    expect(await stockOf(phoneB, 'Rice 5kg'), -2.0, reason: 'phone B must not stop at 0');
+
+    // And phone B sells 1 more while out of stock: both show -3.
+    phoneB.activate();
+    final riceB = (await phoneB.db.query('products', where: 'name = ?', whereArgs: ['Rice 5kg'])).single['id'] as int;
+    final betaB = (await phoneB.db.query('customers', where: 'name = ?', whereArgs: ['Beta Stores'])).single['id'] as int;
+    await sell(phoneB, number: 'INV-B-0001', customerId: betaB, customerName: 'Beta Stores', productId: riceB, qty: 1);
+    await deliver(phoneA, await phoneB.takeOutgoing());
+    expect(await stockOf(phoneB, 'Rice 5kg'), -3.0);
+    expect(await stockOf(phoneA, 'Rice 5kg'), -3.0);
+  });
+
+  test('a phone that joins later and downloads the history shows the same negative stock', () async {
+    final s = await seedPhones();
+    final history = <Map<String, dynamic>>[];
+    phoneA.activate();
+    // seedPhones already delivered the product; replay its creation for the new phone.
+    final riceRow = (await phoneA.db.query('products', where: 'id = ?', whereArgs: [s.rice])).single;
+    await sell(phoneA, number: 'INV-0201', customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 50);
+    history.addAll(await phoneA.takeOutgoing());
+    await sell(phoneA, number: 'INV-0202', customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 2);
+    history.addAll(await phoneA.takeOutgoing());
+    expect(await stockOf(phoneA, 'Rice 5kg'), -2.0);
+    expect(riceRow['stock'], isNotNull);
+
+    final phoneC = await openPhone('C');
+    phoneA.activate();
+    await repo.upsertProduct(
+      Product.fromMap((await phoneA.db.query('products', where: 'id = ?', whereArgs: [s.rice])).single),
+      businessIdOverride: phoneA.businessId,
+    ); // the item's latest record (as the server keeps it), carrying stock -2
+    final latest = await phoneA.takeOutgoing();
+    await deliver(phoneC, [...history, ...latest]);
+    expect(await stockOf(phoneC, 'Rice 5kg'), -2.0, reason: 'new phone must match, not 0 or -4');
+  });
+
   test('an edit on phone A updates the bill, items and stock on phone B', () async {
     final s = await seedPhones();
     final invId = await sell(phoneA, number: 'INV-0001', customerId: s.beta, customerName: 'Beta Stores', productId: s.rice, qty: 5);

@@ -657,7 +657,7 @@ async function upsertBySyncUid(
   createData: Record<string, any>,
   updateData: Record<string, any>,
   naturalWhere?: Record<string, any> | null,
-): Promise<{ row: any; aliasOf?: string }> {
+): Promise<{ row: any; aliasOf?: string; created?: boolean }> {
   const target = await findSyncTarget(delegate, businessId, entityId, uid, looksSame, naturalWhere);
   if (target) {
     const row = await delegate.update({
@@ -669,13 +669,13 @@ async function upsertBySyncUid(
         ...(uid && !target.row.syncUid ? { syncUid: uid } : {}),
       }),
     });
-    return { row, aliasOf: target.aliasOf };
+    return { row, aliasOf: target.aliasOf, created: false };
   }
   const id = await newRowId(delegate, businessId, entityId, uid);
   const row = await delegate.create({
     data: { ...defined(createData), id, businessId, syncUid: uid },
   });
-  return { row };
+  return { row, created: true };
 }
 
 /** Resolves a reference (customer, supplier, product, invoice, bank account) to its server id. */
@@ -1021,6 +1021,14 @@ async function handleUpsert(
           ? undefined
           : (data.inactive === 1 || data.inactive === true || data.inactive === '1'),
       };
+      // Stock on an existing item: a phone's own number is out of date the moment another
+      // phone sells, so it is never copied over the server's stock. The server applies the
+      // change (_stockDelta) or an exact count typed in (_stockSet); bills and purchases move
+      // stock on their own. Older app versions (no originDevice) keep their old behaviour.
+      const stockSet = floatVal(data, '_stockSet');
+      const stockDelta = floatVal(data, '_stockDelta');
+      const sendsChanges = stockDelta !== undefined || stockSet !== undefined || val(data, 'originDevice') != null;
+      const updateFields = { ...fields, stock: stockSet ?? (sendsChanges ? undefined : fields.stock) };
       const res = await upsertBySyncUid(
         db.product, businessId, entityId, uid,
         (row) => (name !== undefined && norm(row.name) === norm(name)) ||
@@ -1039,9 +1047,12 @@ async function handleUpsert(
           costAverage: fields.costAverage ?? 0,
           lowStockThreshold: fields.lowStockThreshold ?? 5,
         },
-        fields,
+        updateFields,
         naturalKey({ sku: sku || undefined, barcode: barcode || undefined, name }),
       );
+      if (!res.created && stockSet === undefined && stockDelta !== undefined && Math.abs(stockDelta) > 1e-9) {
+        await db.product.update({ where: { id: res.row.id }, data: { stock: { increment: stockDelta } } });
+      }
       if (res.aliasOf) return { adjustedPayload: aliasPayload(data, res.row.syncUid, res.aliasOf) };
       break;
     }

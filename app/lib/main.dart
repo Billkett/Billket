@@ -13,7 +13,6 @@ import 'core/app_navigator.dart';
 import 'core/error_reporter.dart';
 import 'core/reminder_notifications.dart';
 import 'core/business_service.dart';
-import 'core/inventory_service.dart';
 import 'core/models.dart';
 import 'core/session.dart';
 import 'data/repositories.dart';
@@ -246,23 +245,9 @@ class _AppGateState extends State<AppGate> {
     }
 
     try {
-      final products = await InventoryService(client).fetchProducts();
-      for (final dto in products) {
-        final product = Product(
-          name: dto.name,
-          unit: 'pc',
-          gstRate: dto.gstRate.toDouble(),
-          purchasePrice: 0,
-          salePrice: dto.salePrice.toInt(),
-          stock: dto.stock.toInt(),
-        );
-        await Repository.instance.upsertProduct(
-          product,
-          businessIdOverride: session.businessId!,
-        );
-      }
-    } catch (_) {
-      // Keep local data flow if the backend is unavailable.
+      // Items are not copied here. They arrive through the normal sync download
+      // with their own ids; copying them here made each one a new item with a new
+      // id, which was uploaded again and doubled every item on every fresh install.
     } finally {
       _isHydrating = false;
     }

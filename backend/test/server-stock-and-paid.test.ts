@@ -114,4 +114,18 @@ test('Server keeps stock and paid amounts current (release 1.0.21)', async (t) =
     assert.equal(fresh.json().records[0].status, 'synced');
     assert.equal(await stock(), 7);
   });
+  await t.test('a phone that edits an item with an old stock figure does not overwrite server stock', async () => {
+    await prisma.product.updateMany({ where: { syncUid: 'p-1' }, data: { stock: 0 } });
+    await push('invoice', 'create', { ...sale, uid: 'i-neg', number: 'INV-0101', items: [{ product_uid: 'p-1', name: 'Rice', quantity: 2, price: 5000 }] });
+    assert.equal(await stock(), -2, 'phone A sold 2 below zero');
+    // Phone B has not received that sale (still shows 0) and changes the price.
+    await push('product', 'update', { uid: 'p-1', name: 'Rice', stock: 0, sale_price: 5500, _stockDelta: 0, originDevice: 'phone-b' });
+    assert.equal(await stock(), -2, 'B\'s stale 0 must not replace -2');
+    // A stock adjustment sends the change.
+    await push('product', 'update', { uid: 'p-1', name: 'Rice', stock: 5, _stockDelta: 5, originDevice: 'phone-b' });
+    assert.equal(await stock(), 3);
+    // A physical count sends the exact figure.
+    await push('product', 'update', { uid: 'p-1', name: 'Rice', stock: 12, _stockDelta: 2, _stockSet: 12, originDevice: 'phone-b' });
+    assert.equal(await stock(), 12);
+  });
 });
