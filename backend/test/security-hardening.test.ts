@@ -13,9 +13,9 @@ import {
   accountLoginLimiter,
 } from '../src/lib/rate_limiter.js';
 
-function resetLimiters() {
+async function resetLimiters() {
   for (const l of [otpSendLimiter, otpVerifyLimiter, registerLimiter, userLoginLimiter, adminLoginLimiter, accountLoginLimiter]) {
-    l.reset();
+    await l.reset();
   }
 }
 
@@ -23,7 +23,7 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
   const email = `sec-${Date.now()}@example.com`;
 
   await t.test('setup user', async () => {
-    resetLimiters();
+    await resetLimiters();
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/register',
@@ -34,7 +34,7 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
   });
 
   await t.test('password login locks an IP after 20 failures; a forged X-Forwarded-For does not bypass it', async () => {
-    resetLimiters();
+    await resetLimiters();
     // Different accounts each time, so the 3-try account lock does not
     // trigger first: this checks the per-IP limit.
     for (let i = 0; i < 19; i++) {
@@ -75,7 +75,7 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
   });
 
   await t.test('3 wrong passwords lock that account for 30 minutes, from any IP', async () => {
-    resetLimiters();
+    await resetLimiters();
     for (let i = 0; i < 2; i++) {
       const res = await app.inject({
         method: 'POST', url: '/api/v1/auth/login', headers: { 'x-real-ip': `10.1.0.${i}` },
@@ -94,11 +94,11 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
     });
     assert.equal(right.statusCode, 429);
     assert.match((right.json() as any).error, /30 minute/);
-    resetLimiters();
+    await resetLimiters();
   });
 
   await t.test('OTP sends are capped per IP (protects SMS credit)', async () => {
-    resetLimiters();
+    await resetLimiters();
     for (let i = 0; i < 20; i++) {
       const phone = `98${String(10000000 + i).padStart(8, '0')}`;
       const res = await app.inject({
@@ -119,7 +119,7 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
   });
 
   await t.test('wrong OTP entries are capped per IP', async () => {
-    resetLimiters();
+    await resetLimiters();
     let last = 0;
     for (let i = 0; i < 20; i++) {
       const res = await app.inject({
@@ -134,7 +134,7 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
   });
 
   await t.test('OTP cannot be guessed with a stale sessionId once the server session is gone', async () => {
-    resetLimiters();
+    await resetLimiters();
     const svc = TwoFactorService.getInstance();
     const oldKey = config.twoFactor.apiKey;
     const realFetch = globalThis.fetch;
@@ -169,7 +169,7 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
   });
 
   await t.test('registrations are capped per IP', async () => {
-    resetLimiters();
+    await resetLimiters();
     let last = 0;
     for (let i = 0; i < 21; i++) {
       const res = await app.inject({
@@ -184,7 +184,7 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
   });
 
   await t.test('Play Store review login (9999999999) still works', async () => {
-    resetLimiters();
+    await resetLimiters();
     const send = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/phone/otp',
@@ -201,7 +201,7 @@ test('Security hardening: rate limits and OTP brute-force protection', async (t)
     assert.equal(verify.statusCode, 200, verify.body);
   });
 
-  resetLimiters();
+  await resetLimiters();
   await app.close();
   await prisma.$disconnect();
 });

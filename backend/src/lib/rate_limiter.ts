@@ -1,69 +1,103 @@
-interface AttemptRecord {
-  count: number;
-  firstAttempt: number;
-  blockedUntil?: number;
-}
+import { prisma } from '../services/db.js';
 
+/**
+ * Login / OTP / registration limits, stored in the database (table
+ * RateLimitBucket) so that every API server sees the same counts and a
+ * restart or deploy never lifts a lockout.
+ *
+ * Each step is a single atomic SQL statement, so two servers counting the
+ * same key at the same moment never lose a count.
+ */
 export class LoginRateLimiter {
-  private attempts = new Map<string, AttemptRecord>();
+  private readonly name: string;
   private readonly maxAttempts: number;
   private readonly windowMs: number;
   private readonly lockoutMs: number;
 
-  constructor(options: { maxAttempts?: number; windowMs?: number; lockoutMs?: number } = {}) {
+  constructor(options: { name: string; maxAttempts?: number; windowMs?: number; lockoutMs?: number }) {
+    // Each test file runs in its own process; give it its own counters so one
+    // file's sign-ups don't count against the next (production uses the name as is).
+    this.name = process.env.NODE_ENV === 'test' && !options.name.includes('test') ? `${options.name}#${process.pid}` : options.name;
     this.maxAttempts = options.maxAttempts ?? 5; // Max 5 failed attempts
     this.windowMs = options.windowMs ?? 15 * 60 * 1000; // 15-minute window
     this.lockoutMs = options.lockoutMs ?? 15 * 60 * 1000; // 15-minute lockout
   }
 
-  isBlocked(key: string): { blocked: boolean; remainingSeconds?: number } {
-    const record = this.attempts.get(key);
-    if (!record) return { blocked: false };
+  private k(key: string): string {
+    return `${this.name}:${key}`;
+  }
 
+  async isBlocked(key: string): Promise<{ blocked: boolean; remainingSeconds?: number }> {
+    const row = await prisma.rateLimitBucket.findUnique({ where: { key: this.k(key) } });
     const now = Date.now();
-    if (record.blockedUntil && record.blockedUntil > now) {
-      const remainingSeconds = Math.ceil((record.blockedUntil - now) / 1000);
-      return { blocked: true, remainingSeconds };
-    }
-
-    if (now - record.firstAttempt > this.windowMs) {
-      this.attempts.delete(key);
-      return { blocked: false };
-    }
-
+    const until = row?.blockedUntil?.getTime();
+    if (until && until > now) return { blocked: true, remainingSeconds: Math.ceil((until - now) / 1000) };
     return { blocked: false };
   }
 
-  recordFailure(key: string): { blocked: boolean; remainingAttempts: number; remainingSeconds?: number } {
+  async recordFailure(key: string): Promise<{ blocked: boolean; remainingAttempts: number; remainingSeconds?: number }> {
+    const k = this.k(key);
     const now = Date.now();
-    let record = this.attempts.get(key);
-
-    if (!record || (now - record.firstAttempt > this.windowMs)) {
-      record = { count: 1, firstAttempt: now };
-      this.attempts.set(key, record);
-      return { blocked: false, remainingAttempts: this.maxAttempts - 1 };
+    const nowDate = new Date(now);
+    // 1. A finished window (and no running lockout) starts again from zero.
+    await prisma.rateLimitBucket.updateMany({
+      where: {
+        key: k,
+        firstAttempt: { lt: new Date(now - this.windowMs) },
+        OR: [{ blockedUntil: null }, { blockedUntil: { lte: nowDate } }],
+      },
+      data: { count: 0, firstAttempt: nowDate, blockedUntil: null },
+    });
+    // 2. Count this failure (atomic increment, safe across servers).
+    const row = await prisma.rateLimitBucket.upsert({
+      where: { key: k },
+      create: { key: k, count: 1, firstAttempt: nowDate },
+      update: { count: { increment: 1 } },
+    });
+    if (row.count < this.maxAttempts) {
+      return { blocked: false, remainingAttempts: this.maxAttempts - row.count };
     }
-
-    record.count += 1;
-    if (record.count >= this.maxAttempts) {
-      record.blockedUntil = now + this.lockoutMs;
-      const remainingSeconds = Math.ceil(this.lockoutMs / 1000);
-      return { blocked: true, remainingAttempts: 0, remainingSeconds };
-    }
-
-    return { blocked: false, remainingAttempts: this.maxAttempts - record.count };
+    // 3. Limit reached: lock, unless a lockout is already running.
+    const until = new Date(now + this.lockoutMs);
+    await prisma.rateLimitBucket.updateMany({
+      where: { key: k, OR: [{ blockedUntil: null }, { blockedUntil: { lte: nowDate } }] },
+      data: { blockedUntil: until },
+    });
+    const fresh = await prisma.rateLimitBucket.findUnique({ where: { key: k } });
+    const end = fresh?.blockedUntil?.getTime() ?? until.getTime();
+    return { blocked: true, remainingAttempts: 0, remainingSeconds: Math.max(1, Math.ceil((end - now) / 1000)) };
   }
 
-  recordSuccess(key: string): void {
-    this.attempts.delete(key);
+  async recordSuccess(key: string): Promise<void> {
+    await prisma.rateLimitBucket.deleteMany({ where: { key: this.k(key) } });
   }
 
-  reset(): void {
-    this.attempts.clear();
+  /** Clears this limiter's counts (tests and admin only). */
+  async reset(): Promise<void> {
+    await prisma.rateLimitBucket.deleteMany({ where: { key: { startsWith: `${this.name}:` } } });
   }
 }
 
-export const adminLoginLimiter = new LoginRateLimiter();
+/**
+ * Forgets finished counts so the table stays small. Only rows whose window
+ * ended over a day ago and that are not locked are removed; these are
+ * counters, never customer data.
+ */
+export async function pruneRateLimits(now = Date.now()): Promise<number> {
+  const res = await prisma.rateLimitBucket.deleteMany({
+    where: {
+      firstAttempt: { lt: new Date(now - 24 * 60 * 60 * 1000) },
+      OR: [{ blockedUntil: null }, { blockedUntil: { lt: new Date(now) } }],
+    },
+  });
+  return res.count;
+}
+
+if (process.env.NODE_ENV !== 'test') {
+  setInterval(() => { pruneRateLimits().catch(() => undefined); }, 10 * 60 * 1000).unref();
+}
+
+export const adminLoginLimiter = new LoginRateLimiter({ name: 'admin-login' });
 
 /**
  * Real client address for rate limiting.
@@ -82,17 +116,17 @@ export function clientIp(request: { headers: Record<string, unknown>; socket?: {
 // Limits are per client IP and generous on purpose: many Indian mobile users
 // share one carrier IP (CGNAT), so only clearly abusive volumes are blocked.
 /** Failed email/password logins: 20 per 15 min, then 15 min lockout. */
-export const userLoginLimiter = new LoginRateLimiter({ maxAttempts: 20 });
+export const userLoginLimiter = new LoginRateLimiter({ name: 'user-login', maxAttempts: 20 });
 /** OTP SMS sends (each one costs SMS credit): 20 per hour per IP. */
-export const otpSendLimiter = new LoginRateLimiter({
+export const otpSendLimiter = new LoginRateLimiter({ name: 'otp-send',
   maxAttempts: 20,
   windowMs: 60 * 60 * 1000,
   lockoutMs: 60 * 60 * 1000,
 });
 /** Wrong OTP entries: 20 per 15 min per IP, then 15 min lockout. */
-export const otpVerifyLimiter = new LoginRateLimiter({ maxAttempts: 20 });
+export const otpVerifyLimiter = new LoginRateLimiter({ name: 'otp-verify', maxAttempts: 20 });
 /** New account registrations: 20 per hour per IP. */
-export const registerLimiter = new LoginRateLimiter({
+export const registerLimiter = new LoginRateLimiter({ name: 'register',
   maxAttempts: 20,
   windowMs: 60 * 60 * 1000,
   lockoutMs: 60 * 60 * 1000,
@@ -103,7 +137,7 @@ export const registerLimiter = new LoginRateLimiter({
  * device or network: 3 wrong tries, then the account's login is locked for
  * 30 minutes. A correct login clears the count.
  */
-export const accountLoginLimiter = new LoginRateLimiter({
+export const accountLoginLimiter = new LoginRateLimiter({ name: 'account',
   maxAttempts: 3,
   windowMs: 30 * 60 * 1000,
   lockoutMs: 30 * 60 * 1000,

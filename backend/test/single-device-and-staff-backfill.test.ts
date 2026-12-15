@@ -19,8 +19,8 @@ async function register(tag: string) {
   return { email, bizId };
 }
 const login = async (email: string) => {
-  accountLoginLimiter.reset();
-  (userLoginLimiter as any).reset?.();
+  await accountLoginLimiter.reset();
+  await userLoginLimiter.reset();
   const res = await app.inject({
     method: 'POST', url: '/api/v1/auth/login', headers: { 'x-real-ip': `10.20.1.${Math.floor(Math.random() * 200)}` },
     payload: { email, password: 'owner-password-1' },

@@ -204,9 +204,11 @@ class _MultiProductPickerSheetState extends State<MultiProductPickerSheet> {
           color: StitchColors.error.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(6),
         ),
-        child: const Text(
-          'Out of stock',
-          style: TextStyle(
+        // Sold below zero shows the real number (e.g. "Stock -5"), not just
+        // "Out of stock", so the owner sees how much was sold without stock.
+        child: Text(
+          stock < 0 ? 'Stock ${_formatQty(stock)}' : 'Out of stock',
+          style: const TextStyle(
             color: StitchColors.error,
             fontSize: 10,
             fontWeight: FontWeight.w700,

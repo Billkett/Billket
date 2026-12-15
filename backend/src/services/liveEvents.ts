@@ -6,8 +6,9 @@
 // changes through the normal authenticated sync, so nothing here can leak a record.
 //
 // The hub is in memory, which is right for one API server. With several servers
-// behind a load balancer, set a `LiveRelay` (for example Redis publish/subscribe)
-// with `setLiveRelay` so a change on one server reaches devices connected to another.
+// behind a load balancer, server.ts starts the PostgreSQL relay (liveRelayPg.ts)
+// when API_INSTANCES > 1 or LIVE_RELAY=postgres, so a change on one server
+// reaches devices connected to another and clears every server's report cache.
 
 export type LiveEvent = {
   type: 'changes';
@@ -23,6 +24,9 @@ export interface LiveRelay {
   publish(businessId: string, event: LiveEvent): void;
   /** Called once; the relay delivers events published on other servers. */
   onRemote(deliver: (businessId: string, event: LiveEvent) => void): void;
+  /** Optional: tells the other servers to drop cached data for a business. */
+  publishInvalidate?(businessId: string): void;
+  onRemoteInvalidate?(cb: (businessId: string) => void): void;
 }
 
 /** Most connections one business may hold open (phones + web tabs). */
@@ -39,7 +43,24 @@ let relay: LiveRelay | null = null;
 
 export function setLiveRelay(r: LiveRelay | null): void {
   relay = r;
-  r?.onRemote((businessId, event) => deliverLocal(businessId, event));
+  // A change saved on another server: drop this server's cached figures too,
+  // then tell this server's devices.
+  r?.onRemote((businessId, event) => { runHooks(businessId); deliverLocal(businessId, event); });
+  r?.onRemoteInvalidate?.((businessId) => runHooks(businessId));
+}
+
+function runHooks(businessId: string): void {
+  for (const hook of changeHooks) { try { hook(businessId); } catch { /* never block a save */ } }
+}
+
+/**
+ * Drops cached data for a business on this server and every other server
+ * (used after writes that don't go through sync, e.g. web forms).
+ */
+export function invalidateEverywhere(businessId: string): void {
+  if (!businessId) return;
+  runHooks(businessId);
+  relay?.publishInvalidate?.(businessId);
 }
 
 export function liveConnectionCount(businessId?: string): number {
@@ -98,7 +119,7 @@ export function onBusinessChanged(hook: (businessId: string) => void): () => voi
 /** Signals that the business's data changed. Cheap: safe to call for every record. */
 export function publish(businessId: string, source: string | null = null): void {
   if (!businessId) return;
-  for (const hook of changeHooks) { try { hook(businessId); } catch { /* never block a save */ } }
+  runHooks(businessId);
   const p = pending.get(businessId);
   if (p) {
     p.sources.add(source);

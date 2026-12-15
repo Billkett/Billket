@@ -21,7 +21,7 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
     });
   const staffLogin = (pin: string, ip = '10.9.0.1') =>
     app.inject({ method: 'POST', url: '/api/v1/auth/staff/login', headers: { 'x-real-ip': ip }, payload: { phone: staffPhone, pin } });
-  const resetLimits = () => { accountLoginLimiter.reset(); otpVerifyLimiter.reset(); };
+  const resetLimits = async () => { await accountLoginLimiter.reset(); await otpVerifyLimiter.reset(); };
 
   await t.test('owner adds a cashier with a PIN; the server keeps only a hash', async () => {
     const reg = await app.inject({
@@ -43,7 +43,7 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
   });
 
   await t.test('3 wrong PINs lock the number for 30 minutes, even for the right PIN', async () => {
-    resetLimits();
+    await resetLimits();
     assert.equal((await staffLogin('1111')).statusCode, 401);
     assert.equal((await staffLogin('2222')).statusCode, 401);
     assert.equal((await staffLogin('3333')).statusCode, 429);
@@ -53,7 +53,7 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
   });
 
   await t.test('right PIN: staff token with the cashier defaults and the business', async () => {
-    resetLimits();
+    await resetLimits();
     const res = await staffLogin('2468');
     assert.equal(res.statusCode, 200, res.body);
     const body = res.json();
@@ -120,13 +120,13 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
     const refresh = await app.inject({ method: 'POST', url: '/api/v1/auth/refresh', headers: auth(staffToken) });
     assert.equal(refresh.statusCode, 401);
 
-    resetLimits();
+    await resetLimits();
     const again = await staffLogin('2468');
     assert.equal(again.statusCode, 200);
     assert.equal(again.json().staff.role, 'salesman');
 
     await pushStaff({ name: 'Ravi', phone: staffPhone }, 'delete');
-    resetLimits();
+    await resetLimits();
     assert.equal((await staffLogin('2468')).statusCode, 401);
   });
 
@@ -134,13 +134,13 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
     const withUid = (extra: Record<string, unknown>) =>
       pushStaff({ uid: 'uid-ravi-2', name: 'Ravi', phone: staffPhone, role: 'cashier', pin: '2468', is_active: 1, ...extra });
     assert.equal((await withUid({})).statusCode, 202, 'added back after removal');
-    resetLimits();
+    await resetLimits();
     const first = await staffLogin('2468');
     assert.equal(first.statusCode, 200, first.body);
     assert.ok(!first.json().staff.permissions.includes('expenses'));
 
     await withUid({ permissions: JSON.stringify(['sales_create', 'expenses']) });
-    resetLimits();
+    await resetLimits();
     const on = await staffLogin('2468');
     assert.equal(on.statusCode, 200);
     assert.deepEqual([...on.json().staff.permissions].sort(), ['expenses', 'sales_create']);
@@ -148,7 +148,7 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
     assert.equal(oldSession.statusCode, 401, 'changing access ends the older session');
 
     await withUid({ permissions: JSON.stringify(['sales_create']) });
-    resetLimits();
+    await resetLimits();
     const off = await staffLogin('2468');
     assert.deepEqual(off.json().staff.permissions, ['sales_create']);
   });
@@ -174,7 +174,7 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
     };
     const base = ['sales_create', 'estimates', 'parties_manage', 'items_manage', 'purchases', 'payments_in'];
     await withUid({ permissions: JSON.stringify(base) });
-    resetLimits();
+    await resetLimits();
     const without = await staffLogin('2468');
     assert.equal(without.statusCode, 200, without.body);
     const denied = await tries(without.json().token);
@@ -184,7 +184,7 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
     }
 
     await withUid({ permissions: JSON.stringify([...base, 'sales_delete', 'parties_delete', 'items_delete', 'purchases_delete']) });
-    resetLimits();
+    await resetLimits();
     const withSwitches = await staffLogin('2468');
     assert.equal(withSwitches.statusCode, 200);
     const allowed = await tries(withSwitches.json().token);
@@ -201,12 +201,12 @@ test('Staff sign-in on their own phone (release 1.0.18)', async (t) => {
         payload: JSON.stringify({ uid: 'uid-ravi-OLD', name: 'Ravi', phone: staffPhone, is_active: 0 }) }] },
     });
     assert.equal(late.statusCode, 202, late.body);
-    resetLimits();
+    await resetLimits();
     assert.equal((await staffLogin('2468')).statusCode, 200, 'still allowed to sign in');
 
     // The real delete (same uid) removes access.
     await pushStaff({ uid: 'uid-ravi-2', name: 'Ravi', phone: staffPhone }, 'delete');
-    resetLimits();
+    await resetLimits();
     assert.equal((await staffLogin('2468')).statusCode, 401);
   });
 });

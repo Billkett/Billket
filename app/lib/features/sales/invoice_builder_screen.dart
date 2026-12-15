@@ -62,6 +62,35 @@ class _LineEdit {
   String? serial;
 }
 
+/// A bill line priced below what the item cost to buy.
+class BelowCostLine {
+  const BelowCostLine(this.name, this.sellPerUnit, this.costPerUnit);
+  final String name;
+  /// Selling price for one unit after discount, without GST, in paise.
+  final int sellPerUnit;
+  /// Purchase cost of one unit (average cost, else purchase price), in paise.
+  final int costPerUnit;
+}
+
+/// Lines sold below their purchase cost. Items with no cost entered, lines in
+/// another unit than the item's (box vs piece) and free-typed lines are not
+/// checked, so the warning never fires on a guess.
+List<BelowCostLine> belowCostLines(Iterable<({Product product, int price, double discountPercent, double gstRate, bool taxIncluded, String? unit})> lines) {
+  final out = <BelowCostLine>[];
+  for (final l in lines) {
+    final p = l.product;
+    if (p.id == null) continue;
+    if (l.unit != null && l.unit!.isNotEmpty && l.unit != p.unit) continue;
+    final cost = p.costAverage > 0 ? p.costAverage : p.purchasePrice;
+    if (cost <= 0) continue;
+    var net = l.price * (1 - l.discountPercent / 100);
+    if (l.taxIncluded && l.gstRate > 0) net = net / (1 + l.gstRate / 100);
+    final sell = net.round();
+    if (sell < cost) out.add(BelowCostLine(p.name, sell, cost));
+  }
+  return out;
+}
+
 /// Returns a warning when [p] is expired or expires within 5 days, so the
 /// cashier notices before selling it. Never blocks the sale.
 String? productExpiryWarning(Product p, {DateTime? now}) {
@@ -1709,6 +1738,41 @@ class _InvoiceBuilderScreenState extends State<InvoiceBuilderScreen> {
           showAppMessage(context, 'Please enter a valid 12-digit E-Way Bill Number', error: true);
         }
         return;
+      }
+
+      // Selling below cost: allowed, but the owner confirms it first.
+      final below = belowCostLines(lines.map((l) => (product: l.product, price: l.price, discountPercent: l.discountPercent, gstRate: l.gstRate, taxIncluded: l.taxIncluded, unit: l.unit)));
+      if (below.isNotEmpty) {
+        final go = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            icon: const Icon(Icons.trending_down_rounded, color: StitchColors.error),
+            title: const Text('Selling below cost'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final b in below.take(5))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text('${b.name}: selling at ${formatPaise(b.sellPerUnit)}, cost ${formatPaise(b.costPerUnit)} each',
+                        style: const TextStyle(fontSize: 13.5)),
+                  ),
+                if (below.length > 5) Text('+${below.length - 5} more items'),
+                const SizedBox(height: 6),
+                const Text('This bill will show as a loss.', style: TextStyle(fontSize: 12.5, color: StitchColors.textSecondary)),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Change price')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save anyway')),
+            ],
+          ),
+        );
+        if (go != true) {
+          if (mounted) setState(() => saving = false);
+          return;
+        }
       }
 
       var number = (invoiceNumber != null && invoiceNumber!.trim().isNotEmpty)

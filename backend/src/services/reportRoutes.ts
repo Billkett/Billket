@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { prisma } from './db.js';
-import { forgetBusiness, logRecordsFor, reportData, tableData } from './reportData.js';
+import { logRecordsFor, reportData, tableData } from './reportData.js';
+import { invalidateEverywhere } from './liveEvents.js';
 import { buildDueAlerts } from '../reportlib/dueAlerts.js';
 import { homePeriods, homeSnapshot, monthlyInvoiceTotals, payablesSummary, receivablesSummary, snapshotTotals, summarizeDashboard, TIMEFRAMES } from '../reportlib/dashboard.js';
 import {
@@ -43,7 +44,7 @@ export function registerReportRoutes(app: FastifyInstance, authorize: Authorize)
     if (request.url.startsWith('/api/v1/calc')) return;
     const user = (request as unknown as { user?: { businessId?: string } }).user;
     const header = request.headers['x-business-id'];
-    for (const id of [user?.businessId, typeof header === 'string' ? header : undefined]) if (id) forgetBusiness(id);
+    for (const id of [user?.businessId, typeof header === 'string' ? header : undefined]) if (id) invalidateEverywhere(id);
   });
 
   // Reminders bell (every page): bills due or overdue, expiring stock, stock below zero.

@@ -501,7 +501,7 @@ class _StockSummaryReportScreenState extends State<StockSummaryReportScreen> {
 
     final badgeColor = isOut ? const Color(0xFFDC2626) : (isLow ? const Color(0xFFD97706) : const Color(0xFF16A34A));
     final badgeBg = isOut ? const Color(0xFFFEE2E2) : (isLow ? const Color(0xFFFEF3C7) : const Color(0xFFDCFCE7));
-    final badgeText = isOut ? 'Out of Stock' : (isLow ? 'Low Stock' : 'In Stock');
+    final badgeText = p.stock < 0 ? 'Below zero' : isOut ? 'Out of Stock' : (isLow ? 'Low Stock' : 'In Stock');
 
     final isCost = valuationMode == 'cost';
     final selectedRate = isCost ? p.purchasePrice : p.salePrice;

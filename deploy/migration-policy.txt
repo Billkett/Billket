@@ -1,0 +1,11 @@
+# Billket database migration policy (read by deploy/check-migrations.sh).
+#
+# Rule: migrations are additive (new tables, new nullable columns, new
+# indexes). Anything else must be listed here after review, as one of:
+#
+#   <migration_name>  reviewed  <why it is safe for the running and older servers>
+#   <migration_name>  barrier   <what an OLDER server would do wrong after it>
+#
+# "barrier": once applied, the API must never be rolled back to an image that
+# does not contain this migration. Deploy and rollback scripts refuse it.
+20261215010000_decimal_gst_rate  barrier  GST rate became a decimal; servers before 1.0.24 read 0.25% as 0% and could save 0% back

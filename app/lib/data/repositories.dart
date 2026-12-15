@@ -7391,7 +7391,7 @@ class Repository {
     final taxableToday = await sumOf('invoices', 'CASE WHEN taxable > 0 THEN taxable ELSE total END', "business_id = ? AND $dateFilter AND status != 'Cancelled'", [businessId, ...dateArgs]);
     final returnsToday = await sumOf('returns', 'taxable', "business_id = ? AND $dateFilter AND party_type = 'customer'", [businessId, ...dateArgs]);
     final purchasesToday = await sumOf('expenses', 'amount', "business_id = ? AND $dateFilter AND category = 'Purchase' AND (cancelled_at IS NULL OR cancelled_at = '')", [businessId, ...dateArgs]);
-    final expensesToday = await sumOf('expenses', 'amount', "business_id = ? AND $dateFilter AND category != 'Purchase'", [businessId, ...dateArgs]);
+    final expensesToday = await sumOf('expenses', 'amount', "business_id = ? AND $dateFilter AND category != 'Purchase' AND (cancelled_at IS NULL OR cancelled_at = '')", [businessId, ...dateArgs]);
     final cogsToday = await sumOf('ledger', 'debit - credit', "business_id = ? AND $dateFilter AND account = 'cogs'", [businessId, ...dateArgs]);
     final receivables = await db.rawQuery(
         "SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger WHERE business_id = ? AND account LIKE 'customer:%'",
@@ -7505,7 +7505,7 @@ class Repository {
     final prevTaxable = await sumOf('invoices', 'CASE WHEN taxable > 0 THEN taxable ELSE total END', "business_id = ? AND date >= ? AND date <= ? AND status != 'Cancelled'", [businessId, prevFrom, prevTo]);
     final prevReturns = await sumOf('returns', 'taxable', "business_id = ? AND date >= ? AND date <= ? AND party_type = 'customer'", [businessId, prevFrom, prevTo]);
     final prevPurchases = await sumOf('expenses', 'amount', "business_id = ? AND date >= ? AND date <= ? AND category = 'Purchase' AND (cancelled_at IS NULL OR cancelled_at = '')", [businessId, prevFrom, prevTo]);
-    final prevExpenses = await sumOf('expenses', 'amount', "business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase'", [businessId, prevFrom, prevTo]);
+    final prevExpenses = await sumOf('expenses', 'amount', "business_id = ? AND date >= ? AND date <= ? AND category != 'Purchase' AND (cancelled_at IS NULL OR cancelled_at = '')", [businessId, prevFrom, prevTo]);
     final prevCogs = await sumOf('ledger', 'debit - credit', "business_id = ? AND date >= ? AND date <= ? AND account = 'cogs'", [businessId, prevFrom, prevTo]);
 
     final curSales = baseTotals['salesToday'] ?? 0;
@@ -7514,6 +7514,8 @@ class Repository {
     final curExpenses = baseTotals['expensesToday'] ?? 0;
     final curCogs = baseTotals['cogsToday'] ?? 0;
 
+    // taxableToday already has customer returns taken off (same as the
+    // previous period and the graphs); cancelled expenses are not counted.
     final curRevenue = curTaxable;
     final curProfit = curRevenue - curCogs - curExpenses;
 

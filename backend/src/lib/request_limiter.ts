@@ -51,12 +51,21 @@ function envInt(name: string, fallback: number): number {
 // Test runs make many requests from one user, so they start unlimited; the
 // limiter's own tests lower the limit explicitly.
 const testing = process.env.NODE_ENV === 'test';
-export const ipRequestLimiter = new RequestRateLimiter(envInt('RATE_LIMIT_IP_PER_MIN', testing ? 1_000_000 : 600));
+/**
+ * These per-minute counters stay in each server's memory: they are checked on
+ * every request, and a database write per request would cost more than it
+ * protects. With API_INSTANCES=N servers behind a load balancer each server
+ * enforces 1/N of the limit, so the total across servers stays the same.
+ * (Logins, OTP and registration limits are in the database: rate_limiter.ts.)
+ */
+const instances = Math.max(1, envInt('API_INSTANCES', 1));
+const perInstance = (n: number) => Math.max(1, Math.floor(n / instances));
+export const ipRequestLimiter = new RequestRateLimiter(perInstance(envInt('RATE_LIMIT_IP_PER_MIN', testing ? 1_000_000 : 600)));
 /** Requests per minute from one signed-in user or staff member. */
 /** Requests per minute from one signed-in phone (one sign-in session of a user or staff member). */
-export const userRequestLimiter = new RequestRateLimiter(envInt('RATE_LIMIT_USER_PER_MIN', testing ? 1_000_000 : 240));
+export const userRequestLimiter = new RequestRateLimiter(perInstance(envInt('RATE_LIMIT_USER_PER_MIN', testing ? 1_000_000 : 240)));
 /** Requests per minute from all phones of one account together (Gold/Platinum shops run several counters on one login). */
-export const accountRequestLimiter = new RequestRateLimiter(envInt('RATE_LIMIT_ACCOUNT_PER_MIN', testing ? 1_000_000 : 1200));
+export const accountRequestLimiter = new RequestRateLimiter(perInstance(envInt('RATE_LIMIT_ACCOUNT_PER_MIN', testing ? 1_000_000 : 1200)));
 
 /** Browser origins allowed to call the API. Mobile apps send no Origin. */
 export const allowedOrigins = new Set(

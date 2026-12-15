@@ -5,8 +5,8 @@ import { config } from '../src/config.js';
 import { prisma } from '../src/services/db.js';
 import { otpSendLimiter, otpVerifyLimiter, accountLoginLimiter } from '../src/lib/rate_limiter.js';
 
-function reset() {
-  for (const l of [otpSendLimiter, otpVerifyLimiter, accountLoginLimiter]) l.reset();
+async function reset() {
+  for (const l of [otpSendLimiter, otpVerifyLimiter, accountLoginLimiter]) await l.reset();
 }
 
 test('3 wrong OTPs lock the number for 30 minutes', async (t) => {
@@ -26,7 +26,7 @@ test('3 wrong OTPs lock the number for 30 minutes', async (t) => {
     app.inject({ method: 'POST', url: '/api/v1/auth/phone/verify', headers: { 'x-real-ip': ip }, payload: { phone, otp: '5555', sessionId } });
   try {
     await t.test('wrong 1 and 2 say how many tries are left; wrong 3 locks', async () => {
-      reset();
+      await reset();
       const sent = await send('9876533333', '10.1.0.1');
       assert.equal(sent.statusCode, 200);
       sessionId = sent.json().sessionId;
@@ -55,7 +55,7 @@ test('3 wrong OTPs lock the number for 30 minutes', async (t) => {
   } finally {
     globalThis.fetch = realFetch;
     (config.twoFactor as any).apiKey = oldKey;
-    reset();
+    await reset();
     await app.close();
     await prisma.$disconnect();
   }

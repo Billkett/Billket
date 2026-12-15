@@ -1,0 +1,5 @@
+• Net Loss shown clearly on Home and P&L (never a minus profit)
+• Stock sold below zero shows the real number (e.g. -5) when billing
+• Deleted expenses no longer counted in profit
+• Faster, safer server: shared login limits, live updates ready for more servers
+• Safer updates on our side (no downtime surprises)

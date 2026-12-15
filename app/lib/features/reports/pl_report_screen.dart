@@ -138,7 +138,7 @@ class _PLReportScreenState extends State<PLReportScreen> {
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
                                   Text(
-                                    'NET PROFIT',
+                                    (data!['netProfit'] ?? 0) >= 0 ? 'NET PROFIT' : 'NET LOSS',
                                     style: TextStyle(
                                       fontSize: 18,
                                       fontWeight: FontWeight.w900,
@@ -146,7 +146,7 @@ class _PLReportScreenState extends State<PLReportScreen> {
                                     ),
                                   ),
                                   Text(
-                                    formatPaise(data!['netProfit'] ?? 0),
+                                    formatPaise(((data!['netProfit'] ?? 0) as num).abs().toInt()),
                                     style: TextStyle(
                                       fontSize: 18,
                                       fontWeight: FontWeight.w900,

@@ -6,7 +6,8 @@ import { registerInvoiceNumberRoutes } from './services/invoiceNumbers.js';
 import Fastify from 'fastify';
 import rawBodyPlugin from 'fastify-raw-body';
 import fastifyCors from '@fastify/cors';
-import { publish as publishLive, subscribe as subscribeLive } from './services/liveEvents.js';
+import { publish as publishLive, subscribe as subscribeLive, setLiveRelay } from './services/liveEvents.js';
+import { PgLiveRelay, pgUrl } from './services/liveRelayPg.js';
 import fastifyStatic from '@fastify/static';
 import fs from 'fs';
 import path from 'path';
@@ -149,7 +150,7 @@ app.addHook('onRequestAbort', async (request) => releaseSyncSlot(request));
 
 app.addHook('onRequest', async (request, reply) => {
   const url = request.url.split('?')[0];
-  if (request.method === 'OPTIONS' || url === '/health') return;
+  if (request.method === 'OPTIONS' || url === '/health' || url === '/health/ready') return;
   if (url.startsWith('/api/v1/sync/')) {
     if (syncInFlight >= MAX_SYNC_IN_FLIGHT) {
       const wait = 15 + Math.floor(Math.random() * 30); // spread the retries
@@ -559,9 +560,42 @@ function partyBusinessReference(
 
 app.get('/health', async () => ({ ok: true, service: 'pricepilot-bill-backend' }));
 
+// Readiness for deploys: the database answers and every migration this server
+// version ships with is applied. The deploy script waits for this, not just
+// for the process to be up. Details go to the log, not to the caller.
+const shippedMigrations: string[] = (() => {
+  try {
+    return fs.readdirSync(path.join(process.cwd(), 'prisma', 'migrations'), { withFileTypes: true })
+      .filter((d) => d.isDirectory()).map((d) => d.name).sort();
+  } catch { return []; }
+})();
+app.get('/health/ready', async (request, reply) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    if (process.env.NODE_ENV !== 'test' && shippedMigrations.length > 0) {
+      const rows = await prisma.$queryRaw<Array<{ migration_name: string }>>`
+        SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`;
+      const applied = new Set(rows.map((r) => r.migration_name));
+      const missing = shippedMigrations.filter((m) => !applied.has(m));
+      const unknown = [...applied].filter((m) => !shippedMigrations.includes(m)).sort();
+      if (missing.length > 0) {
+        request.log.error({ event: 'not_ready', missingMigrations: missing }, 'database is missing migrations this server needs');
+        return reply.code(503).send({ ready: false, reason: 'database not migrated' });
+      }
+      if (unknown.length > 0) {
+        request.log.warn({ event: 'newer_schema', unknownMigrations: unknown }, 'database has migrations newer than this server');
+      }
+    }
+    return { ready: true };
+  } catch (err) {
+    request.log.error({ event: 'not_ready', err: (err as Error).message }, 'database not reachable');
+    return reply.code(503).send({ ready: false, reason: 'database not reachable' });
+  }
+});
+
 app.post('/api/v1/auth/register', async (request, reply) => {
   const ip = clientIp(request as any);
-  const registerBlock = registerLimiter.isBlocked(ip);
+  const registerBlock = await registerLimiter.isBlocked(ip);
   if (registerBlock.blocked) return tooManyRequests(reply, registerBlock.remainingSeconds);
 
   const parsed = authRegisterSchema.safeParse(request.body);
@@ -571,7 +605,7 @@ app.post('/api/v1/auth/register', async (request, reply) => {
 
   try {
     const result = await registerUser(parsed.data);
-    registerLimiter.recordFailure(ip); // counts registrations per IP
+    await registerLimiter.recordFailure(ip); // counts registrations per IP
     return reply.code(201).send(result);
   } catch (error) {
     if (error instanceof Error && error.message === 'USER_EXISTS') {
@@ -583,7 +617,7 @@ app.post('/api/v1/auth/register', async (request, reply) => {
 
 app.post('/api/v1/auth/login', async (request, reply) => {
   const ip = clientIp(request as any);
-  const loginBlock = userLoginLimiter.isBlocked(ip);
+  const loginBlock = await userLoginLimiter.isBlocked(ip);
   if (loginBlock.blocked) return tooManyRequests(reply, loginBlock.remainingSeconds);
 
   const parsed = authLoginSchema.safeParse(request.body);
@@ -594,20 +628,20 @@ app.post('/api/v1/auth/login', async (request, reply) => {
   // 3 wrong passwords for one account → that account is locked for 30 minutes.
   const acctKey = accountKey(parsed.data.email);
   const acctExempt = isLockExempt(parsed.data.email);
-  const acctBlock = acctExempt ? { blocked: false } : accountLoginLimiter.isBlocked(acctKey);
+  const acctBlock = acctExempt ? { blocked: false } : await accountLoginLimiter.isBlocked(acctKey);
   if (acctBlock.blocked) return tooManyRequests(reply, (acctBlock as any).remainingSeconds);
 
   try {
     const result = await loginUser({ ...parsed.data, platform: String(request.headers['x-client-platform'] ?? '') });
-    userLoginLimiter.recordSuccess(ip);
-    accountLoginLimiter.recordSuccess(acctKey);
+    await userLoginLimiter.recordSuccess(ip);
+    await accountLoginLimiter.recordSuccess(acctKey);
     return result;
   } catch (error) {
     if (error instanceof Error && error.message === 'INVALID_CREDENTIALS') {
-      const failure = userLoginLimiter.recordFailure(ip);
+      const failure = await userLoginLimiter.recordFailure(ip);
       if (failure.blocked) return tooManyRequests(reply, failure.remainingSeconds);
       if (!acctExempt) {
-        const acct = accountLoginLimiter.recordFailure(acctKey);
+        const acct = await accountLoginLimiter.recordFailure(acctKey);
         if (acct.blocked) return tooManyRequests(reply, acct.remainingSeconds);
         return reply.code(401).send({
           error: `Invalid credentials (${acct.remainingAttempts} attempt${acct.remainingAttempts === 1 ? '' : 's'} left before a 30-minute lock)`,
@@ -671,16 +705,16 @@ app.post('/api/v1/auth/phone/otp', async (request, reply) => {
   }
 
   const ip = clientIp(request as any);
-  const sendBlock = otpSendLimiter.isBlocked(ip);
+  const sendBlock = await otpSendLimiter.isBlocked(ip);
   if (sendBlock.blocked) return tooManyRequests(reply, sendBlock.remainingSeconds);
   // A number locked after 3 wrong OTPs gets no new SMS until the 30 minutes pass.
   if (!isLockExempt(body.phone)) {
-    const locked = accountLoginLimiter.isBlocked(accountKey(body.phone));
+    const locked = await accountLoginLimiter.isBlocked(accountKey(body.phone));
     if (locked.blocked) return tooManyRequests(reply, (locked as any).remainingSeconds);
   }
 
   const result = await TwoFactorService.getInstance().sendOtp(body.phone);
-  if (result.success) otpSendLimiter.recordFailure(ip); // counts SMS sends per IP
+  if (result.success) await otpSendLimiter.recordFailure(ip); // counts SMS sends per IP
   if (!result.success) {
     return reply.code(400).send({ error: result.message || 'Failed to send OTP' });
   }
@@ -700,13 +734,13 @@ app.post('/api/v1/auth/phone/verify', async (request, reply) => {
   }
 
   const ip = clientIp(request as any);
-  const verifyBlock = otpVerifyLimiter.isBlocked(ip);
+  const verifyBlock = await otpVerifyLimiter.isBlocked(ip);
   if (verifyBlock.blocked) return tooManyRequests(reply, verifyBlock.remainingSeconds);
 
   // 3 wrong OTPs for one phone number → that number is locked for 30 minutes.
   const acctKey = accountKey(body.phone);
   const acctExempt = isLockExempt(body.phone);
-  const acctBlock = acctExempt ? { blocked: false } : accountLoginLimiter.isBlocked(acctKey);
+  const acctBlock = acctExempt ? { blocked: false } : await accountLoginLimiter.isBlocked(acctKey);
   if (acctBlock.blocked) return tooManyRequests(reply, (acctBlock as any).remainingSeconds);
 
   try {
@@ -718,21 +752,21 @@ app.post('/api/v1/auth/phone/verify', async (request, reply) => {
       platform: String(request.headers['x-client-platform'] ?? ''),
       existingOnly: body.existingOnly === true,
     });
-    accountLoginLimiter.recordSuccess(acctKey);
+    await accountLoginLimiter.recordSuccess(acctKey);
     return reply.code(200).send(result);
   } catch (error: any) {
     const msg = error?.message || 'Phone verification failed';
     if (msg === 'NO_ACCOUNT') {
       // Correct code, but nobody signed up with this number: nothing was created.
-      accountLoginLimiter.recordSuccess(acctKey);
+      await accountLoginLimiter.recordSuccess(acctKey);
       return reply.code(404).send({ code: 'NO_ACCOUNT', error: 'There is no Billket account for this mobile number, so there is nothing to delete.' });
     }
-    const failure = otpVerifyLimiter.recordFailure(ip);
+    const failure = await otpVerifyLimiter.recordFailure(ip);
     if (failure.blocked) return tooManyRequests(reply, failure.remainingSeconds);
     // Only a wrong code counts (not an SMS-gateway outage).
     const wrongCode = /invalid|mismatch|incorrect|INVALID_OTP/i.test(msg);
     if (wrongCode && !acctExempt) {
-      const acct = accountLoginLimiter.recordFailure(acctKey);
+      const acct = await accountLoginLimiter.recordFailure(acctKey);
       if (acct.blocked) return tooManyRequests(reply, acct.remainingSeconds);
       const left = acct.remainingAttempts;
       return reply.code(401).send({
@@ -831,7 +865,7 @@ app.post('/api/v1/auth/refresh', async (request, reply) => {
 // ── Account deletion ────────────────────────────────────────────────────────
 // Owners only (staff are refused by the staff hook below). Needs a fresh proof
 // of identity: a sign-in in the last 15 minutes, or OTP / Google / password.
-const deletionLimiter = new LoginRateLimiter({ maxAttempts: 5, windowMs: 60 * 60 * 1000, lockoutMs: 60 * 60 * 1000 });
+const deletionLimiter = new LoginRateLimiter({ name: 'account-delete', maxAttempts: 5, windowMs: 60 * 60 * 1000, lockoutMs: 60 * 60 * 1000 });
 
 app.get('/api/v1/auth/account/deletion-preview', async (request, reply) => {
   const user = (request as any).user;
@@ -860,7 +894,7 @@ app.delete('/api/v1/auth/account', async (request, reply) => {
     return reply.code(400).send({ error: 'Type DELETE to confirm.', code: 'CONFIRMATION_REQUIRED' });
   }
   const limitKey = `delete:${user.sub}`;
-  const block = deletionLimiter.isBlocked(limitKey);
+  const block = await deletionLimiter.isBlocked(limitKey);
   if (block.blocked) return tooManyRequests(reply, block.remainingSeconds);
 
   const account = await prisma.user.findUnique({ where: { id: user.sub } });
@@ -872,14 +906,14 @@ app.delete('/api/v1/auth/account', async (request, reply) => {
   } catch (error: any) {
     if (error instanceof DeletionError) {
       if (error.code !== 'REAUTH_REQUIRED') {
-        const fail = deletionLimiter.recordFailure(limitKey);
+        const fail = await deletionLimiter.recordFailure(limitKey);
         if (fail.blocked) return tooManyRequests(reply, fail.remainingSeconds);
       }
       return reply.code(error.status).send({ error: error.message, code: error.code, signInMethod: signInMethodOf(account) });
     }
     throw error;
   }
-  deletionLimiter.recordSuccess(limitKey);
+  await deletionLimiter.recordSuccess(limitKey);
   try {
     const channel = String(request.headers['x-client-platform'] ?? '').toLowerCase() === 'web' ? 'web' : 'app';
     const result = await deleteAccount(user.sub, { channel });
@@ -1802,25 +1836,25 @@ app.post('/api/v1/auth/staff/login', async (request, reply) => {
   }
 
   const ip = clientIp(request as any);
-  const ipBlock = otpVerifyLimiter.isBlocked(ip);
+  const ipBlock = await otpVerifyLimiter.isBlocked(ip);
   if (ipBlock.blocked) return tooManyRequests(reply, ipBlock.remainingSeconds);
   // 3 wrong PINs for one staff number → that number is locked for 30 minutes.
   const acctKey = `staff:${phone}`;
-  const acctBlock = accountLoginLimiter.isBlocked(acctKey);
+  const acctBlock = await accountLoginLimiter.isBlocked(acctKey);
   if (acctBlock.blocked) return tooManyRequests(reply, (acctBlock as any).remainingSeconds);
 
   const staff = await findStaffForLogin(phone, pin, body?.businessId || undefined);
   if (!staff) {
-    const ipFail = otpVerifyLimiter.recordFailure(ip);
+    const ipFail = await otpVerifyLimiter.recordFailure(ip);
     if (ipFail.blocked) return tooManyRequests(reply, ipFail.remainingSeconds);
-    const acct = accountLoginLimiter.recordFailure(acctKey);
+    const acct = await accountLoginLimiter.recordFailure(acctKey);
     if (acct.blocked) return tooManyRequests(reply, acct.remainingSeconds);
     return reply.code(401).send({
       error: 'Wrong PIN, or this number is not added as staff. Ask the owner to add you in Staff Management.',
       code: 'STAFF_LOGIN_FAILED',
     });
   }
-  accountLoginLimiter.recordSuccess(acctKey);
+  await accountLoginLimiter.recordSuccess(acctKey);
 
   const business = await prisma.business.findUnique({ where: { id: staff.businessId } });
   if (!business) {
@@ -1857,7 +1891,7 @@ app.addHook('preHandler', async (request, reply) => {
   const isPublicRoute =
     !isAccountDeleteRoute && !isLogoutRoute &&
     (
-      url === '/health' ||
+      url === '/health' || url === '/health/ready' ||
       url === '/api/v1/health' ||
       url.startsWith('/api/v1/auth/') ||
       url.startsWith('/api/v1/gst/') ||
@@ -2015,7 +2049,7 @@ app.addHook('preHandler', async (request, reply) => {
     url.startsWith('/api/v1/auth/staff/') ||
     url === '/api/v1/auth/refresh' ||
     url === '/api/v1/auth/logout' ||
-    url === '/health' || url === '/api/v1/health';
+    url === '/health' || url === '/health/ready' || url === '/api/v1/health';
   if (!allowed) {
     return reply.code(403).send({
       error: 'Only the business owner can do this.',
@@ -3439,7 +3473,7 @@ function requireAdminRole(request: any, reply: any): boolean {
 app.post('/api/v1/admin/login', async (request, reply) => {
   const adminIp = clientIp(request as any);
 
-  const blockCheck = adminLoginLimiter.isBlocked(adminIp);
+  const blockCheck = await adminLoginLimiter.isBlocked(adminIp);
   if (blockCheck.blocked) {
     return reply.code(429).send({
       error: `Too many failed login attempts. Temporarily locked out for ${blockCheck.remainingSeconds ?? 900} seconds.`,
@@ -3452,7 +3486,7 @@ app.post('/api/v1/admin/login', async (request, reply) => {
   }
 
   const adminAcctKey = accountKey(parsed.data.email);
-  const adminAcctBlock = accountLoginLimiter.isBlocked(adminAcctKey);
+  const adminAcctBlock = await accountLoginLimiter.isBlocked(adminAcctKey);
   if (adminAcctBlock.blocked) {
     return reply.code(429).send({
       error: `Too many failed login attempts. Account temporarily locked for ${adminAcctBlock.remainingSeconds} seconds.`,
@@ -3462,20 +3496,20 @@ app.post('/api/v1/admin/login', async (request, reply) => {
   try {
     const result = await loginUser({ ...parsed.data, platform: String(request.headers['x-client-platform'] ?? '') });
     if (result.user.role !== 'admin' && result.user.role !== 'superadmin') {
-      adminLoginLimiter.recordFailure(adminIp);
+      await adminLoginLimiter.recordFailure(adminIp);
       return reply.code(403).send({ error: 'Access denied: Requires administrator privileges' });
     }
-    adminLoginLimiter.recordSuccess(adminIp);
-    accountLoginLimiter.recordSuccess(adminAcctKey);
+    await adminLoginLimiter.recordSuccess(adminIp);
+    await accountLoginLimiter.recordSuccess(adminAcctKey);
     return reply.send(result);
   } catch (error) {
-    const acct = accountLoginLimiter.recordFailure(adminAcctKey);
+    const acct = await accountLoginLimiter.recordFailure(adminAcctKey);
     if (acct.blocked) {
       return reply.code(429).send({
         error: `Too many failed login attempts. Account temporarily locked for ${acct.remainingSeconds} seconds.`,
       });
     }
-    const res = adminLoginLimiter.recordFailure(adminIp);
+    const res = await adminLoginLimiter.recordFailure(adminIp);
     if (res.blocked) {
       return reply.code(429).send({
         error: `Too many failed login attempts. Account temporarily locked for ${res.remainingSeconds} seconds.`,
@@ -3983,6 +4017,18 @@ const start = async () => {
 
     await app.listen({ port: config.port, host: '0.0.0.0' });
     app.log.info(`Server listening at http://localhost:${config.port}`);
+
+    // Live updates and report-cache clearing between API servers (PostgreSQL
+    // LISTEN/NOTIFY). On by default with PostgreSQL so a second server works
+    // with no extra setup; LIVE_RELAY=off turns it off. Never blocks startup.
+    const dbUrl = process.env.DATABASE_URL ?? '';
+    if (process.env.LIVE_RELAY !== 'off' && /^postgres(ql)?:/.test(dbUrl)) {
+      const relay = new PgLiveRelay(pgUrl(dbUrl), (msg, err) => app.log.warn({ err: (err as Error | undefined)?.message }, msg));
+      setLiveRelay(relay);
+      relay.start()
+        .then(() => app.log.info({ server: relay.serverId }, 'live relay listening'))
+        .catch((err) => app.log.warn({ err: err?.message }, 'live relay not started; devices use regular refresh'));
+    }
 
     // Billket's own payment records kept after an account deletion are removed
     // once their legal retention period ends (checked daily).

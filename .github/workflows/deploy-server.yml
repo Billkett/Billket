@@ -2,8 +2,8 @@
 # (never automatically) and only after the CI tests pass. Every deploy runs
 # deploy/deploy-api.sh: 1) backs up the database, 2) keeps the running image as
 # a rollback tag, 3) builds, 4) runs Prisma migrations as a separate step and
-# STOPS if one fails, 5) restarts only the API, 6) checks /health and rolls
-# back by itself if the new server is not healthy.
+# STOPS if one fails, 5) restarts only the API, 6) waits for /health/ready and rolls
+# back by itself only when safe (never across a barrier migration).
 # Needs repository secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_PATH
 name: Deploy – API server
 

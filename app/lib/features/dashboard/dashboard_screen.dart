@@ -1755,8 +1755,13 @@ class _ReferenceDashboard extends StatelessWidget {
             const SizedBox(width: 16),
             Expanded(
                 child: _OverviewCard(
-                    label: l10n.text('net_profit'),
-                    value: context.watch<Session>().canViewPL ? formatPaise(profitToday) : '••••',
+                    // A loss is shown as "Net Loss ₹X" in red, never hidden as 0:
+                    // the owner must see when bills are sold below cost or
+                    // expenses are higher than the margin.
+                    label: context.watch<Session>().canViewPL && profitToday < 0
+                        ? l10n.text('net_loss')
+                        : l10n.text('net_profit'),
+                    value: context.watch<Session>().canViewPL ? formatPaise(profitToday.abs()) : '••••',
                     change: !context.watch<Session>().canViewPL
                         ? 'Restricted'
                         : (profitTrend.isFlat ? 'No change $comparisonLabel' : '${profitTrend.formatted} $comparisonLabel'),

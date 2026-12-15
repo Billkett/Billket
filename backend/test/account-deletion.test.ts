@@ -13,7 +13,7 @@ const auth = (token: string) => ({ authorization: `Bearer ${token}` });
 const db = prisma as any;
 
 async function register(label: string, ip: string) {
-  registerLimiter.reset();
+  await registerLimiter.reset();
   const email = `${label}-${Date.now()}-${Math.round(Math.random() * 1e6)}@example.com`;
   const reg = await app.inject({
     method: 'POST', url: '/api/v1/auth/register', headers: { 'x-real-ip': ip },
@@ -82,7 +82,7 @@ test('Account deletion (privacy)', async (t) => {
   await t.test('a staff member can never delete the owner account', async () => {
     const pinHash = (await import('../src/lib/crypto.js')).hashPassword;
     await db.staffAccount.update({ where: { businessId_phone: { businessId: owner.bizId, phone: staffPhone } }, data: { pinHash: await pinHash('2468') } });
-    accountLoginLimiter.reset(); otpVerifyLimiter.reset();
+    await accountLoginLimiter.reset(); await otpVerifyLimiter.reset();
     const login = await app.inject({ method: 'POST', url: '/api/v1/auth/staff/login', headers: { 'x-real-ip': '10.31.0.9' }, payload: { phone: staffPhone, pin: '2468' } });
     assert.equal(login.statusCode, 200, login.body);
     const res = await del(login.json().token, { confirm: 'DELETE' });
@@ -191,7 +191,7 @@ test('Payment records are kept until 8 years after the end of the financial year
 });
 
 test('Deletion-page sign-in never creates an account for an unknown number', async () => {
-  otpVerifyLimiter.reset?.(); accountLoginLimiter.reset?.();
+  await otpVerifyLimiter.reset(); await accountLoginLimiter.reset();
   const phone = `6${String(Date.now()).slice(-9)}`;
   const email = `${phone}@phone.billapp.in`;
   const res = await app.inject({

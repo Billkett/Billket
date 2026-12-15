@@ -778,3 +778,14 @@ model RetainedPaymentRecord {
 
   @@index([retainUntil])
 }
+
+/// Login / OTP / registration attempt counters, shared by every API server
+/// and kept across restarts. Counters only, never customer data.
+model RateLimitBucket {
+  key          String    @id
+  count        Int       @default(0)
+  firstAttempt DateTime
+  blockedUntil DateTime?
+
+  @@index([firstAttempt])
+}
