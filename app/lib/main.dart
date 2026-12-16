@@ -50,11 +50,11 @@ Future<void> _startCrashReporting() async {
     options.enableUserInteractionTracing = false;
     options.tracesSampleRate = 0.1;
     options.beforeSend = (event, hint) {
-      final exceptions = event.exceptions;
-      if (exceptions == null) return event;
-      return event.copyWith(
-        exceptions: [for (final e in exceptions) e.copyWith(value: e.value == null ? null : _maskPrivate(e.value!))],
-      );
+      for (final e in event.exceptions ?? const <SentryException>[]) {
+        final text = e.value;
+        if (text != null) e.value = _maskPrivate(text);
+      }
+      return event;
     };
   });
 }
