@@ -51,8 +51,11 @@ import {
   registerLimiter,
   userLoginLimiter,
 } from './lib/rate_limiter.js';
-import { ipRequestLimiter, userRequestLimiter, isAllowedOrigin, accountRequestLimiter } from './lib/request_limiter.js';
+import { RequestRateLimiter, ipRequestLimiter, userRequestLimiter, isAllowedOrigin, accountRequestLimiter } from './lib/request_limiter.js';
 import { loggerOptions } from './lib/logger.js';
+import { normalizeAdminPrefix, rewriteAdminUrl, parseAllowedIps } from './lib/adminPath.js';
+import { subscriberStats, listSubscribers, exportSubscribersXlsx } from './services/adminReports.js';
+import { emailInvoice, issueMissingInvoices } from './services/subscriptionInvoice.js';
 import { encryptField, decryptField, isEncrypted, loadFieldKey, fieldKeyStatus, stripSecretFields, FieldKeyUnavailableError } from './lib/field_crypto.js';
 
 function tooManyRequests(reply: any, seconds?: number) {
@@ -92,11 +95,19 @@ import { seedPlayStoreTestAccount } from './services/playstore_seed.js';
 import { hiddenPartyUids } from './services/reportData.js';
 import { refUid } from './reportlib/ids.js';
 
+const ADMIN_PREFIX = normalizeAdminPrefix(process.env.ADMIN_API_PREFIX);
+const ADMIN_ALLOWED_IPS = parseAllowedIps(process.env.ADMIN_ALLOWED_IPS);
 export const app = Fastify({
   // Structured JSON logs with secrets hidden (see lib/logger.ts).
   logger: loggerOptions(config.nodeEnv),
   trustProxy: true,
   disableRequestLogging: false,
+  // The hidden admin address (lib/adminPath.ts): the router only ever sees /api/v1/admin/...
+  rewriteUrl: (req) => {
+    const out = rewriteAdminUrl(req.url ?? '', ADMIN_PREFIX);
+    if (out.viaHidden) (req as any).viaHiddenAdmin = true;
+    return out.url;
+  },
 });
 registerMonitoring(app);
 
@@ -147,6 +158,21 @@ function releaseSyncSlot(request: any): void {
 }
 app.addHook('onResponse', async (request) => releaseSyncSlot(request));
 app.addHook('onRequestAbort', async (request) => releaseSyncSlot(request));
+
+// Admin address: optional IP allow-list and its own, tighter request limit (on top of the sign-in limits).
+const adminRequestLimiter = new RequestRateLimiter(process.env.NODE_ENV === 'test' ? 100000 : 120);
+app.addHook('onRequest', async (request, reply) => {
+  const url = request.url.split('?')[0];
+  if (!url.startsWith('/api/v1/admin')) return;
+  if (ADMIN_PREFIX && !(request.raw as any).viaHiddenAdmin) return reply.code(404).send({ error: 'Not found' });
+  const ip = clientIp(request as any);
+  if (ADMIN_ALLOWED_IPS.size && !ADMIN_ALLOWED_IPS.has(ip)) {
+    request.log.warn({ event: 'admin_ip_refused', ip }, 'admin request from an address not on the allow-list');
+    return reply.code(404).send({ error: 'Not found' });
+  }
+  const wait = adminRequestLimiter.hit(ip);
+  if (wait > 0) { reply.header('Retry-After', String(wait)); return reply.code(429).send({ error: `Too many requests. Please wait ${wait} seconds.`, retryAfter: wait }); }
+});
 
 app.addHook('onRequest', async (request, reply) => {
   const url = request.url.split('?')[0];
@@ -3617,6 +3643,61 @@ app.get('/api/v1/admin/businesses/:id', async (request, reply) => {
 });
 
 // Subscription & License Gate
+// ── Subscribers, payments and invoices (admin panel) ──────────────────────────
+const subscriberQuerySchema = z.object({
+  q: z.string().max(80).optional(),
+  tier: z.string().max(30).optional(),
+  pay: z.enum(['free', 'paid', 'expired']).optional(),
+  hasGst: z.enum(['1', 'true']).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+});
+
+app.get('/api/v1/admin/subscribers/stats', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  return reply.send(await subscriberStats());
+});
+
+app.get('/api/v1/admin/subscribers', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const parsed = subscriberQuerySchema.safeParse(request.query);
+  if (!parsed.success) return reply.code(400).send({ error: 'Invalid filter' });
+  const { hasGst, ...rest } = parsed.data;
+  return reply.send(await listSubscribers({ ...rest, hasGst: Boolean(hasGst) }));
+});
+
+app.get('/api/v1/admin/subscribers/export.xlsx', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const parsed = subscriberQuerySchema.omit({ limit: true, offset: true }).safeParse(request.query);
+  if (!parsed.success) return reply.code(400).send({ error: 'Invalid filter' });
+  const { hasGst, ...rest } = parsed.data;
+  const file = await exportSubscribersXlsx({ ...rest, hasGst: Boolean(hasGst) });
+  await prisma.auditLog.create({ data: { actorId: (request as any).user?.sub ?? null, action: 'ADMIN_EXPORT_SUBSCRIBERS', entity: 'Business', after: JSON.stringify(rest) } });
+  reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  reply.header('Content-Disposition', `attachment; filename="billket-subscribers-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+  reply.header('Cache-Control', 'no-store');
+  return reply.send(Buffer.from(file));
+});
+
+app.get('/api/v1/admin/subscription-invoices', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const rows = await prisma.subscriptionInvoice.findMany({ orderBy: { issuedAt: 'desc' }, take: 200 });
+  return reply.send({ rows });
+});
+
+app.post('/api/v1/admin/subscription-invoices/:id/resend', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const { id } = request.params as { id: string };
+  const outcome = await emailInvoice(id);
+  await prisma.auditLog.create({ data: { actorId: (request as any).user?.sub ?? null, action: 'ADMIN_RESEND_INVOICE', entity: 'SubscriptionInvoice', entityId: id, after: outcome } });
+  return reply.send({ outcome });
+});
+
+app.post('/api/v1/admin/subscription-invoices/issue-missing', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  return reply.send({ checked: await issueMissingInvoices() });
+});
+
 app.patch('/api/v1/admin/businesses/:id/subscription', async (request, reply) => {
   if (!requireAdminRole(request, reply)) return;
   const user = (request as any).user;
@@ -3822,6 +3903,8 @@ app.get('/api/v1/admin/audit-logs', async (request, reply) => {
 const createOrderSchema = z.object({
   businessId: z.string().min(1),
   tier: z.string().min(1),
+  customerGstin: z.string().max(20).optional().nullable(),
+  referredBy: z.string().max(120).optional().nullable(),
 });
 
 const verifyPaymentSchema = z.object({
@@ -3889,6 +3972,8 @@ app.post('/api/v1/subscription/create-order', async (request, reply) => {
       businessId,
       tier: parsed.data.tier,
       userId,
+      customerGstin: parsed.data.customerGstin,
+      referredBy: parsed.data.referredBy,
     });
     return reply.code(201).send(orderData);
   } catch (err: any) {

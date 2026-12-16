@@ -46,6 +46,7 @@ model Business {
   allowNegativeStock Boolean            @default(false)
   fyStart            String             @default("2026-04-01")
   currency           String             @default("INR")
+  referredBy         String?
   subscriptionTier   String             @default("free")
   subscriptionStatus String             @default("active")
   subscriptionExpiresAt DateTime?
@@ -663,11 +664,42 @@ model SubscriptionOrder {
   signature      String?
   receipt        String?
   notes          String?
+  // Asked on our own checkout screen before Razorpay opens.
+  customerGstin  String?
+  referredBy     String?
   createdAt      DateTime  @default(now())
   paidAt         DateTime?
+  invoice        SubscriptionInvoice?
 
   // Lookup speed (2026-12-07 load test): no full-table scans as shops grow.
   @@index([businessId, status])
+}
+
+/// One invoice per paid subscription order (purchase or renewal). Created in the same
+/// transaction that grants the plan, so a paid order always has exactly one invoice.
+model SubscriptionInvoice {
+  id             String    @id @default(cuid())
+  number         String    @unique
+  orderId        String    @unique
+  order          SubscriptionOrder @relation(fields: [orderId], references: [id])
+  businessId     String
+  paymentId      String?
+  tier           String
+  planName       String
+  baseInPaise    Int
+  gstInPaise     Int
+  totalInPaise   Int
+  gstRatePercent Float     @default(18)
+  customerName   String
+  customerEmail  String?
+  customerGstin  String?
+  issuedAt       DateTime  @default(now())
+  emailStatus    String    @default("pending") // pending | sent | failed | not_configured | no_email
+  emailedAt      DateTime?
+  emailError     String?
+
+  @@index([businessId])
+  @@index([issuedAt])
 }
 
 model RazorpayWebhookEvent {

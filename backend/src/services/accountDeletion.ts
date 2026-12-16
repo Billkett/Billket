@@ -46,7 +46,7 @@ export const BUSINESS_SCOPED_MODELS = [
   'Invoice', 'Quotation', 'SalesOrder', 'PurchaseOrder', 'DeliveryChallan', 'Return',
   'StockMove', 'SerialNumber', 'Batch',
   'Payment', 'Expense', 'Cheque', 'BankAccount', 'LedgerEntry',
-  'SyncQueueItem', 'SubscriptionOrder', 'UnitConversion',
+  'SyncQueueItem', 'SubscriptionInvoice', 'SubscriptionOrder', 'UnitConversion', // the invoice first: it points at its order
   'Customer', 'Supplier', 'Product',
   'StaffAccount', 'InvoiceSeries', 'DeviceSyncStatus',
   'AuditLog',

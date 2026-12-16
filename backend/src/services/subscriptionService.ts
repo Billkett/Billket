@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { invoiceAndEmail, normalizeGstin, isValidGstin, cleanReferrer } from './subscriptionInvoice.js';
 import Razorpay from 'razorpay';
 import { config } from '../config.js';
 import { prisma } from './db.js';
@@ -673,7 +674,7 @@ async function applyCapturedSubscriptionPayment(params: {
     now.getTime() + 365 * 24 * 60 * 60 * 1000
   );
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // Webhook receipt and subscription update commit or roll back together.
     if (webhookEvent) {
       await tx.razorpayWebhookEvent.create({
@@ -810,13 +811,24 @@ async function applyCapturedSubscriptionPayment(params: {
       planName: plan.name,
     };
   });
+  // The plan is already granted and committed. Invoice and email run on their own and can never undo it.
+  if (!result.alreadyProcessed) void invoiceAndEmail(result.orderId);
+  return result;
 }
 
 export async function createSubscriptionOrder(params: {
   businessId: string;
   tier: string;
   userId?: string;
+  /** Asked on Billket's own checkout screen: "Do you have a GST number?" and "Who recommended Billket?". */
+  customerGstin?: string | null;
+  referredBy?: string | null;
 }) {
+  const customerGstin = normalizeGstin(params.customerGstin);
+  if (customerGstin && !isValidGstin(customerGstin)) {
+    throw new Error('INVALID_GSTIN');
+  }
+  const referredBy = cleanReferrer(params.referredBy);
   const normalizedTier = params.tier.toLowerCase().trim().replace('-', '_');
   const plan = SUBSCRIPTION_PLANS[normalizedTier];
 
@@ -869,6 +881,9 @@ export async function createSubscriptionOrder(params: {
         gst: `${quote.gstRatePercent}% = ${quote.gstInInr}`,
         netPayable: String(quote.netPayableInInr),
         isUpgrade: String(quote.isUpgrade),
+        // Kept in Razorpay's records too, so a payment can be matched without opening Billket.
+        customerGstin: customerGstin ?? '',
+        referredBy: referredBy ?? '',
       },
     });
 
@@ -876,6 +891,10 @@ export async function createSubscriptionOrder(params: {
   } catch (err: any) {
     console.warn('[Razorpay] Order creation failed:', err?.message || err);
     throw new Error('RAZORPAY_API_ERROR');
+  }
+
+  if (referredBy && !business.referredBy) {
+    await prisma.business.update({ where: { id: business.id }, data: { referredBy } });
   }
 
   await prisma.subscriptionOrder.create({
@@ -887,6 +906,8 @@ export async function createSubscriptionOrder(params: {
       currency: plan.currency,
       status: 'created',
       receipt,
+      customerGstin,
+      referredBy,
       notes: JSON.stringify({
         planName: plan.name,
         tier: plan.tier,
