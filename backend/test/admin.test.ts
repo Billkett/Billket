@@ -122,16 +122,17 @@ test('Admin REST API Suite', async (t) => {
       url: `/api/v1/admin/businesses/${businessId}/subscription`,
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {
-        tier: 'enterprise',
+        tier: 'gold',
         status: 'grace_period',
         maxDevices: 10,
         expiresAt: '2027-12-31T23:59:59.000Z',
+        reason: 'Support approved a grace period',
       },
     });
 
     assert.equal(res.statusCode, 200);
     const body = JSON.parse(res.body);
-    assert.equal(body.subscriptionTier, 'enterprise');
+    assert.equal(body.subscriptionTier, 'gold');
     assert.equal(body.subscriptionStatus, 'grace_period');
     assert.equal(body.maxDevices, 10);
   });

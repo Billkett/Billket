@@ -56,6 +56,9 @@ import { loggerOptions } from './lib/logger.js';
 import { normalizeAdminPrefix, rewriteAdminUrl, parseAllowedIps } from './lib/adminPath.js';
 import { subscriberStats, listSubscribers, exportSubscribersXlsx } from './services/adminReports.js';
 import { emailInvoice, issueMissingInvoices } from './services/subscriptionInvoice.js';
+import { dashboardInsights, listPayments, listRenewals, referralReport, shopProfile, addNote } from './services/adminInsights.js';
+import { buildXlsx } from './lib/xlsx.js';
+import { clearPlanCache } from './lib/plan_cache.js';
 import { encryptField, decryptField, isEncrypted, loadFieldKey, fieldKeyStatus, stripSecretFields, FieldKeyUnavailableError } from './lib/field_crypto.js';
 
 function tooManyRequests(reply: any, seconds?: number) {
@@ -120,6 +123,8 @@ app.addHook('preSerialization', async (_request, _reply, payload) => stripSecret
 await app.register(fastifyCors, {
   origin: (origin, cb) => cb(null, isAllowedOrigin(origin)),
   credentials: true,
+  // The admin panel changes plans and roles with PATCH; the browser's pre-flight must allow it (still only for the sites listed in CORS_ORIGINS).
+  methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
 });
 
 function withoutSecrets<T extends Record<string, unknown>>(business: T | null | undefined) {
@@ -3679,6 +3684,87 @@ app.get('/api/v1/admin/subscribers/export.xlsx', async (request, reply) => {
   return reply.send(Buffer.from(file));
 });
 
+// ── Dashboard, payments, renewals, referrals, shop profile, notes ─────────────
+app.get('/api/v1/admin/insights/dashboard', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const days = Number((request.query as any)?.days ?? 30);
+  return reply.send(await dashboardInsights(days));
+});
+
+const paymentQuerySchema = z.object({
+  status: z.enum(['created', 'paid', 'failed']).optional(), q: z.string().max(80).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(), offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+});
+app.get('/api/v1/admin/insights/payments', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const parsed = paymentQuerySchema.safeParse(request.query);
+  if (!parsed.success) return reply.code(400).send({ error: 'Invalid filter' });
+  return reply.send(await listPayments(parsed.data));
+});
+app.get('/api/v1/admin/insights/renewals', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  return reply.send(await listRenewals(Number((request.query as any)?.days ?? 30)));
+});
+app.get('/api/v1/admin/insights/referrals', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  return reply.send(await referralReport());
+});
+
+const REPORT_KINDS = ['payments', 'renewals', 'referrals'] as const;
+app.get('/api/v1/admin/insights/export/:kind', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const kind = (request.params as { kind: string }).kind.replace(/\.xlsx$/, '');
+  if (!(REPORT_KINDS as readonly string[]).includes(kind)) return reply.code(404).send({ error: 'Not found' });
+  const day = (v: any) => (v ? new Date(v).toISOString().slice(0, 10) : '');
+  let file: Uint8Array;
+  if (kind === 'payments') {
+    const all: Awaited<ReturnType<typeof listPayments>>['rows'] = [];
+    for (let offset = 0; offset < 50_000; offset += 200) {
+      const page = await listPayments({ limit: 200, offset });
+      all.push(...page.rows);
+      if (page.rows.length < 200) break;
+    }
+    file = buildXlsx('Payments', ['Business', 'Phone', 'Plan', 'Status', 'Amount (₹)', 'Created', 'Paid on', 'Order', 'Payment', 'GST number', 'Referred by', 'Invoice'],
+      all.map((r) => [r.businessName, r.phone, r.tier, r.status, r.amountInPaise / 100, day(r.createdAt), day(r.paidAt), r.orderId, r.paymentId, r.customerGstin, r.referredBy, r.invoiceNumber]));
+  } else if (kind === 'renewals') {
+    const { rows } = await listRenewals(Number((request.query as any)?.days ?? 60));
+    file = buildXlsx('Renewals', ['Business', 'Owner', 'Phone', 'Email', 'Plan', 'Ends on', 'Days left', 'Last paid (₹)'],
+      rows.map((r) => [r.businessName, r.ownerName, r.phone, r.email, r.tier, day(r.expiresAt), r.daysLeft, r.lastPaidInPaise == null ? null : r.lastPaidInPaise / 100]));
+  } else {
+    const { rows } = await referralReport();
+    file = buildXlsx('Referrals', ['Referred by', 'Shops brought', 'Paying shops', 'Revenue (₹)', 'Shops'],
+      rows.map((r) => [r.referrer, r.shops, r.paying, r.revenueInPaise / 100, r.brought.map((s) => s.name).join(', ')]));
+  }
+  await prisma.auditLog.create({ data: { actorId: (request as any).user?.sub ?? null, action: `ADMIN_EXPORT_${kind.toUpperCase()}`, entity: 'Report' } });
+  reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  reply.header('Content-Disposition', `attachment; filename="billket-${kind}-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+  reply.header('Cache-Control', 'no-store');
+  return reply.send(Buffer.from(file));
+});
+
+app.get('/api/v1/admin/shops/:id/profile', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const { id } = request.params as { id: string };
+  const profile = await shopProfile(id);
+  if (!profile) return reply.code(404).send({ error: 'Shop not found' });
+  await prisma.auditLog.create({ data: { businessId: id, actorId: (request as any).user?.sub ?? null, action: 'ADMIN_VIEW_SHOP', entity: 'Business', entityId: id } });
+  return reply.send(profile);
+});
+
+app.post('/api/v1/admin/shops/:id/notes', async (request, reply) => {
+  if (!requireAdminRole(request, reply)) return;
+  const { id } = request.params as { id: string };
+  const parsed = z.object({ text: z.string().trim().min(1).max(2000) }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: 'Write a note first' });
+  const user = (request as any).user;
+  const author = await prisma.user.findUnique({ where: { id: user.sub }, select: { name: true, email: true } });
+  try {
+    return reply.code(201).send(await addNote(id, { id: user.sub, name: author?.name || author?.email || 'Admin' }, parsed.data.text));
+  } catch (err: any) {
+    return reply.code(err.message === 'BUSINESS_NOT_FOUND' ? 404 : 400).send({ error: err.message });
+  }
+});
+
 app.get('/api/v1/admin/subscription-invoices', async (request, reply) => {
   if (!requireAdminRole(request, reply)) return;
   const rows = await prisma.subscriptionInvoice.findMany({ orderBy: { issuedAt: 'desc' }, take: 200 });
@@ -3703,10 +3789,13 @@ app.patch('/api/v1/admin/businesses/:id/subscription', async (request, reply) =>
   const user = (request as any).user;
   const { id } = request.params as { id: string };
   const subSchema = z.object({
-    tier: z.enum(['free', 'trial', 'pro', 'enterprise']).optional(),
+    // The plans that exist (free, starter, silver, gold, business_pro), not made-up names.
+    tier: z.string().refine((value) => value === 'free' || value in SUBSCRIPTION_PLANS, 'Unknown plan').optional(),
     status: z.enum(['active', 'trial', 'grace_period', 'expired']).optional(),
-    expiresAt: z.string().nullable().optional(),
+    expiresAt: z.string().refine((value) => !Number.isNaN(Date.parse(value)), 'Not a date').nullable().optional(),
     maxDevices: z.number().int().min(1).max(100).optional(),
+    // Every manual change says why, and the reason is kept in the audit log.
+    reason: z.string().trim().min(3).max(300),
   });
   const parsed = subSchema.safeParse(request.body);
   if (!parsed.success) {
@@ -3714,7 +3803,10 @@ app.patch('/api/v1/admin/businesses/:id/subscription', async (request, reply) =>
   }
 
   try {
-    const updated = await updateBusinessSubscription(id, parsed.data, user.sub);
+    const { reason, ...change } = parsed.data;
+    const updated = await updateBusinessSubscription(id, change, user.sub);
+    clearPlanCache(id);
+    await prisma.auditLog.create({ data: { businessId: id, actorId: user.sub, action: 'ADMIN_PLAN_CHANGE_REASON', entity: 'Business', entityId: id, after: reason } });
     return reply.send(updated);
   } catch (err: any) {
     return reply.code(400).send({ error: err.message });

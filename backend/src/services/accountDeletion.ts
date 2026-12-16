@@ -49,7 +49,7 @@ export const BUSINESS_SCOPED_MODELS = [
   'SyncQueueItem', 'SubscriptionInvoice', 'SubscriptionOrder', 'UnitConversion', // the invoice first: it points at its order
   'Customer', 'Supplier', 'Product',
   'StaffAccount', 'InvoiceSeries', 'DeviceSyncStatus',
-  'AuditLog',
+  'AuditLog', 'AdminNote',
 ] as const;
 
 export type SignInMethod = 'phone' | 'google' | 'password';

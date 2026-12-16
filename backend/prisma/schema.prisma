@@ -675,6 +675,18 @@ model SubscriptionOrder {
   @@index([businessId, status])
 }
 
+/// Private notes the Billket team keeps about a shop (support history, promises, follow-ups).
+model AdminNote {
+  id         String   @id @default(cuid())
+  businessId String
+  authorId   String?
+  authorName String
+  text       String
+  createdAt  DateTime @default(now())
+
+  @@index([businessId, createdAt])
+}
+
 /// One invoice per paid subscription order (purchase or renewal). Created in the same
 /// transaction that grants the plan, so a paid order always has exactly one invoice.
 model SubscriptionInvoice {
