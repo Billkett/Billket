@@ -508,6 +508,9 @@ test('Isolated payment hardening tests with mocked Razorpay', async (t) => {
         await prisma.auditLog.deleteMany({
           where: { businessId: { in: businessIds } },
         });
+        await prisma.subscriptionInvoice.deleteMany({
+          where: { businessId: { in: businessIds } },
+        });
         await prisma.subscriptionOrder.deleteMany({
           where: { businessId: { in: businessIds } },
         });
