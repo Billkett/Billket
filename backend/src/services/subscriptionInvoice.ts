@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { prisma } from './db.js';
+import { buildInvoicePdf, gstSplit } from './invoicePdf.js';
 
 /**
  * Subscription invoices: one record per paid order (purchase or renewal), emailed to the owner.
@@ -87,23 +88,36 @@ export async function issueInvoiceForOrder(orderId: string) {
 const rupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const esc = (value: string) => value.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 
-export function invoiceHtml(invoice: { number: string; issuedAt: Date; planName: string; baseInPaise: number; gstInPaise: number; totalInPaise: number; gstRatePercent: number; customerName: string; customerGstin: string | null; paymentId: string | null }) {
+type InvoiceFacts = { number: string; issuedAt: Date; planName: string; baseInPaise: number; gstInPaise: number; totalInPaise: number; gstRatePercent: number; customerName: string; customerGstin: string | null; paymentId: string | null };
+
+/** The email body: a short thank-you, the key facts, and the tax breakdown. The full invoice is the attached PDF. */
+export function invoiceHtml(invoice: InvoiceFacts) {
   const s = seller();
-  const row = (label: string, value: string, bold = false) => `<tr><td style="padding:6px 0;color:#5b6178">${label}</td><td style="padding:6px 0;text-align:right;${bold ? 'font-weight:700;color:#1b1f3b' : ''}">${value}</td></tr>`;
-  return `<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#1b1f3b">
-<h2 style="margin:0 0 4px;color:#3730a3">Tax invoice ${esc(invoice.number)}</h2>
-<p style="margin:0 0 16px;color:#5b6178">${invoice.issuedAt.toISOString().slice(0, 10)}</p>
-<p style="margin:0 0 2px"><b>${esc(s.name)}</b>${s.gstin ? ` · GSTIN ${esc(s.gstin)}` : ''}</p>
-${s.address ? `<p style="margin:0 0 16px;color:#5b6178">${esc(s.address)}</p>` : '<p style="margin:0 0 16px"></p>'}
-<p style="margin:0 0 2px">Billed to: <b>${esc(invoice.customerName)}</b></p>
-${invoice.customerGstin ? `<p style="margin:0 0 16px">GSTIN ${esc(invoice.customerGstin)}</p>` : '<p style="margin:0 0 16px"></p>'}
-<table style="width:100%;border-collapse:collapse;border-top:1px solid #e3e5f0;border-bottom:1px solid #e3e5f0">
-${row(`Billket ${esc(invoice.planName)} plan (1 year)`, rupees(invoice.baseInPaise))}
-${row(`GST ${invoice.gstRatePercent}%`, rupees(invoice.gstInPaise))}
-${row('Total paid', rupees(invoice.totalInPaise), true)}
-</table>
-${invoice.paymentId ? `<p style="color:#5b6178;font-size:12px">Payment reference: ${esc(invoice.paymentId)}</p>` : ''}
-<p style="color:#5b6178;font-size:12px">Questions? Write to ${esc(s.email)}.</p></div>`;
+  const date = invoice.issuedAt.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
+  const split = gstSplit(invoice.gstInPaise, invoice.gstRatePercent, s.gstin, invoice.customerGstin);
+  const line = (name: string, amount: string, strong = false) =>
+    `<tr><td style="padding:9px 0;border-bottom:1px solid #eceef6;font-size:14px;color:${strong ? '#1b1f3b' : '#5b6178'};${strong ? 'font-weight:700;' : ''}">${name}</td><td align="right" style="padding:9px 0;border-bottom:1px solid #eceef6;font-size:14px;color:#1b1f3b;${strong ? 'font-weight:700;' : ''}">${amount}</td></tr>`;
+  const fact = (k: string, v: string) => `<td style="padding:0 12px 0 0;vertical-align:top"><div style="font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:#7a809a">${k}</div><div style="font-size:14px;font-weight:600;color:#1b1f3b;margin-top:3px">${v}</div></td>`;
+  return `<!doctype html><html><body style="margin:0;padding:0;background:#f4f5fb">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">Your Billket invoice ${esc(invoice.number)} for ${rupees(invoice.totalInPaise)} is attached as a PDF.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5fb"><tr><td align="center" style="padding:28px 12px">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;color:#1b1f3b">
+<tr><td style="background:#3730a3;padding:22px 32px;color:#ffffff;font-size:22px;font-weight:700;letter-spacing:.01em">Billket</td></tr>
+<tr><td style="padding:30px 32px 8px">
+<h1 style="margin:0 0 10px;font-size:22px;line-height:1.3;color:#1b1f3b">Thank you, your payment is confirmed</h1>
+<p style="margin:0;font-size:15px;line-height:1.6;color:#5b6178">Hi ${esc(invoice.customerName)}, your <b style="color:#1b1f3b">Billket ${esc(invoice.planName)}</b> plan is active. Your tax invoice is attached to this email as a PDF.</p>
+</td></tr>
+<tr><td style="padding:20px 32px 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5fb;border-radius:10px"><tr><td style="padding:18px 20px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>${fact('Invoice', esc(invoice.number))}${fact('Date', date)}${fact('Amount paid', rupees(invoice.totalInPaise))}</tr></table>
+</td></tr></table></td></tr>
+<tr><td style="padding:16px 32px 6px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #eceef6">
+${line(`Billket ${esc(invoice.planName)} plan (1 year)`, rupees(invoice.baseInPaise))}
+${split.map((part) => line(part.label, rupees(part.paise))).join('')}
+${line('Total paid', rupees(invoice.totalInPaise), true)}
+</table>${invoice.customerGstin ? `<p style="margin:12px 0 0;font-size:12px;color:#7a809a">Billed to GSTIN ${esc(invoice.customerGstin)}</p>` : ''}${invoice.paymentId ? `<p style="margin:6px 0 0;font-size:12px;color:#7a809a">Payment reference: ${esc(invoice.paymentId)}</p>` : ''}</td></tr>
+<tr><td style="padding:22px 32px 30px"><p style="margin:0;font-size:13px;line-height:1.6;color:#5b6178">Keep the attached PDF for your records or your accountant. If anything looks wrong, write to <a href="mailto:${esc(s.email)}" style="color:#3730a3;text-decoration:none">${esc(s.email)}</a> and we will fix it.</p></td></tr>
+<tr><td style="background:#f9f9fd;padding:18px 32px;font-size:12px;line-height:1.6;color:#7a809a;border-top:1px solid #eceef6"><b style="color:#5b6178">${esc(s.name)}</b>${s.gstin ? ` · GSTIN ${esc(s.gstin)}` : ''}${s.address ? `<br>${esc(s.address)}` : ''}<br>Tax invoice ${esc(invoice.number)}</td></tr>
+</table></td></tr></table></body></html>`;
 }
 
 let transport: nodemailer.Transporter | null | undefined;
@@ -126,11 +140,21 @@ export async function emailInvoice(invoiceId: string): Promise<'sent' | 'failed'
   const smtp = mailer();
   if (!smtp) { await record('not_configured'); return 'not_configured'; }
   try {
+    // The PDF is a bonus: if it cannot be made, the email still goes out with the full details in its body.
+    const attachments: { filename: string; content: Buffer; contentType: string }[] = [];
+    try {
+      const business = await prisma.business.findUnique({ where: { id: invoice.businessId }, select: { address: true, city: true, state: true, pinCode: true } });
+      const pdf = await buildInvoicePdf(invoice, seller(), business ?? {});
+      attachments.push({ filename: `Billket-Invoice-${invoice.number.replace(/\//g, '-')}.pdf`, content: pdf, contentType: 'application/pdf' });
+    } catch (error) {
+      console.warn('[Invoice] PDF could not be made for', invoice.number, (error as Error)?.message);
+    }
     await smtp.sendMail({
       from: process.env.SMTP_FROM || `Billket <${seller().email}>`,
       to: invoice.customerEmail,
-      subject: `Billket invoice ${invoice.number}`,
+      subject: `Your Billket invoice ${invoice.number}`,
       html: invoiceHtml(invoice),
+      attachments,
     });
     await record('sent');
     return 'sent';

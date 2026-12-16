@@ -23,13 +23,17 @@ function scrub(value: unknown, depth = 0): unknown {
   return out;
 }
 
+// Share of requests timed for the performance view: 10% unless SENTRY_TRACES_SAMPLE_RATE (0 to 1) says otherwise.
+const configuredRate = process.env.SENTRY_TRACES_SAMPLE_RATE?.trim();
+const tracesSampleRate = configuredRate && Number.isFinite(Number(configuredRate)) ? Math.min(1, Math.max(0, Number(configuredRate))) : 0.1;
+
 if (monitoringEnabled) {
   Sentry.init({
     dsn,
     environment: process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV || 'production',
     release: process.env.APP_VERSION || undefined,
     sendDefaultPii: false,
-    tracesSampleRate: 0,
+    tracesSampleRate,
     beforeSend(event) {
       if (event.request) {
         delete event.request.data;
