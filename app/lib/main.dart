@@ -3,6 +3,7 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/connection_monitor.dart';
@@ -25,8 +26,42 @@ import 'features/auth/pin_lock_screen.dart';
 import 'features/shell/app_shell.dart';
 import 'theme/stitch_theme.dart';
 
+/// Where crash reports go. Empty (the default, e.g. in tests and local runs) means nothing is sent.
+/// The release build passes it with --dart-define=SENTRY_DSN=...
+const String _sentryDsn = String.fromEnvironment('SENTRY_DSN');
+
+/// Hides phone numbers, emails, GSTIN and PAN that may appear inside an error message.
+String _maskPrivate(String text) => text
+    .replaceAll(RegExp(r'[\w.+-]+@[\w-]+\.[\w.-]+'), '[email]')
+    .replaceAll(RegExp(r'\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b'), '[gstin]')
+    .replaceAll(RegExp(r'\b[A-Z]{5}\d{4}[A-Z]\b'), '[pan]')
+    .replaceAll(RegExp(r'(?:\+?91[\s-]?)?\b[6-9]\d{9}\b'), '[phone]');
+
+Future<void> _startCrashReporting() async {
+  if (_sentryDsn.isEmpty) return;
+  await SentryFlutter.init((options) {
+    options.dsn = _sentryDsn;
+    options.environment = 'production';
+    // No personal data: no IP address, no screenshots, no screen layout, no tap trail (tapped labels can be customer names).
+    options.sendDefaultPii = false;
+    options.attachScreenshot = false;
+    options.attachViewHierarchy = false;
+    options.enableUserInteractionBreadcrumbs = false;
+    options.enableUserInteractionTracing = false;
+    options.tracesSampleRate = 0.1;
+    options.beforeSend = (event, hint) {
+      final exceptions = event.exceptions;
+      if (exceptions == null) return event;
+      return event.copyWith(
+        exceptions: [for (final e in exceptions) e.copyWith(value: e.value == null ? null : _maskPrivate(e.value!))],
+      );
+    };
+  });
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await _startCrashReporting();
   await ErrorReporter.instance.load();
   // Nothing fails silently: errors nobody caught are recorded too.
   final previousOnError = FlutterError.onError;

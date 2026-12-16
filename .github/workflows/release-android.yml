@@ -50,7 +50,7 @@ jobs:
           } > android/key.properties
       - run: flutter pub get
       - run: flutter test
-      - run: flutter build appbundle --release --android-skip-build-dependency-validation
+      - run: flutter build appbundle --release --android-skip-build-dependency-validation --dart-define=SENTRY_DSN=https://5c8ca4520327b0fc092eb21c9584ed14@o4512214034677760.ingest.us.sentry.io/4512214038282240
       - name: Checksum
         run: sha256sum build/app/outputs/bundle/release/app-release.aab | tee aab.sha256
       - uses: actions/upload-artifact@v4

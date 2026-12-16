@@ -47,6 +47,7 @@ dependencies:
   printing: 5.13.4
   provider: 6.1.5
   share_plus: 10.1.2
+  sentry_flutter: ^10.8.0
   shared_preferences: 2.5.3
   shared_preferences_android: 2.4.10
   shared_preferences_foundation: 2.5.4

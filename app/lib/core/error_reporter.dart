@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../utils/widgets.dart';
@@ -58,6 +59,10 @@ class ErrorReporter extends ChangeNotifier {
   void _add(Object error, StackTrace? stack, String where, String? message, bool show) {
     final text = error.toString();
     debugPrint('[ERROR][$where] $text');
+    // Also reported to Sentry when crash reporting is switched on (release builds only); a no-op otherwise.
+    if (Sentry.isEnabled) {
+      Sentry.captureException(error, stackTrace: stack, withScope: (scope) => scope.setTag('where', where));
+    }
     if (stack != null) debugPrint(stack.toString().split('\n').take(6).join('\n'));
     _problems.add(AppProblem(DateTime.now(), where, message ?? _plain(text)));
     if (_problems.length > _max) _problems.removeRange(0, _problems.length - _max);
