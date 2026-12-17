@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { buildInvoicePdf, gstSplit, stateCodeOf } from '../src/services/invoicePdf.js';
+import { buildInvoicePdf, gstSplit, stateCodeOf, logoAttachment } from '../src/services/invoicePdf.js';
 import { invoiceHtml } from '../src/services/subscriptionInvoice.js';
 
 const invoice = {
@@ -27,4 +27,8 @@ assert.match(html, /BLK\/2026-27\/00007/);
 assert.match(html, /₹1,000\.00/);
 assert.match(html, /A &amp; B &lt;Traders&gt;/);
 assert.ok(!html.includes('<Traders>'));
+// Plans are stored as "Gold Plan": the email must not say "Gold Plan plan".
+assert.ok(!/Plan plan/i.test(invoiceHtml({ ...invoice, planName: 'Gold Plan' })));
+assert.match(invoiceHtml({ ...invoice, planName: 'Gold Plan' }), /Billket Gold plan/);
+assert.equal(logoAttachment().length, 1, 'the logo file ships with the server');
 console.log('invoice-pdf tests passed');
