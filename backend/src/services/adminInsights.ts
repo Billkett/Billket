@@ -158,7 +158,7 @@ export async function shopProfile(businessId: string, now = new Date()) {
     prisma.invoice.findFirst({ where: { businessId }, orderBy: { createdAt: 'desc' }, select: { createdAt: true, number: true } }),
     prisma.staffAccount.count({ where: { businessId } }),
   ]);
-  const { nicPassword: _a, nicSessionToken: _b, nicTokenExpiresAt: _c, ...safe } = business as any;
+  const { nicPassword: _a, nicSessionToken: _b, nicTokenExpiresAt: _c, ewbPassword: _d, ewbSessionToken: _e, ewbTokenExpiresAt: _f, ...safe } = business as any;
   return {
     business: { ...safe, subscriptionOrders: undefined, owner: undefined },
     owner: business.owner,

@@ -326,5 +326,33 @@ test('Sandbox Service & Compliance Engine Endpoints', async (t) => {
     assert.strictEqual(getBody2.configured, true);
     assert.strictEqual(getBody2.username, 'nic_user_test');
     assert.strictEqual(getBody2.hasSession, true);
+    // The e-way bill portal is separate: not connected until it is saved on its own.
+    assert.strictEqual(getBody2.ewb.configured, false);
+  });
+
+  await t.test('POST /api/v1/compliance/credentials with portal=ewb saves the e-way bill API user separately', async () => {
+    const postRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/compliance/credentials',
+      headers: authHeaders,
+      payload: { portal: 'ewb', username: 'ewb_api_user_test', password: 'ewb_password_123', gstin: '29AAAAA0000A1Z5' },
+    });
+    assert.strictEqual(postRes.statusCode, 200);
+    const postBody = JSON.parse(postRes.body);
+    assert.strictEqual(postBody.success, true);
+    assert.strictEqual(postBody.portal, 'ewb');
+
+    const getRes = await app.inject({ method: 'GET', url: '/api/v1/compliance/credentials', headers: authHeaders });
+    const body = JSON.parse(getRes.body);
+    assert.strictEqual(body.ewb.configured, true);
+    assert.strictEqual(body.ewb.username, 'ewb_api_user_test');
+    assert.strictEqual(body.ewb.hasSession, true);
+    // The e-invoice login is untouched.
+    assert.strictEqual(body.username, 'nic_user_test');
+    // The password never comes back, and it is stored encrypted.
+    assert.ok(!getRes.body.includes('ewb_password_123'));
+    const stored = await prisma.business.findFirst({ where: { ewbUsername: 'ewb_api_user_test' }, select: { ewbPassword: true, ewbSessionToken: true } });
+    assert.ok(stored?.ewbPassword && stored.ewbPassword !== 'ewb_password_123');
+    assert.ok(stored?.ewbSessionToken && !stored.ewbSessionToken.startsWith('mock_ewb_session_'));
   });
 });

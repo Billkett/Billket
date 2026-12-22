@@ -103,7 +103,7 @@ export function decryptField(stored: string | null | undefined): string | null {
 }
 
 /** Field names that must never appear in an API response. */
-export const SECRET_RESPONSE_FIELDS = new Set(['nicPassword', 'nicSessionToken', 'passwordHash', 'pinHash']);
+export const SECRET_RESPONSE_FIELDS = new Set(['nicPassword', 'nicSessionToken', 'ewbPassword', 'ewbSessionToken', 'passwordHash', 'pinHash']);
 
 /** Removes secret fields from a response body (any depth). */
 export function stripSecretFields<T>(payload: T, depth = 0): T {

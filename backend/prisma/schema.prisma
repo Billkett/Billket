@@ -55,6 +55,10 @@ model Business {
   nicPassword        String?
   nicSessionToken    String?
   nicTokenExpiresAt  DateTime?
+  ewbUsername        String?
+  ewbPassword        String?
+  ewbSessionToken    String?
+  ewbTokenExpiresAt  DateTime?
   createdAt          DateTime           @default(now())
   ownerId            String?
   owner              User?              @relation(fields: [ownerId], references: [id])

@@ -129,10 +129,11 @@ await app.register(fastifyCors, {
 
 function withoutSecrets<T extends Record<string, unknown>>(business: T | null | undefined) {
   if (!business) return null;
-  const { nicPassword, nicSessionToken, nicTokenExpiresAt, ...safe } = business as T & {
+  const { nicPassword, nicSessionToken, nicTokenExpiresAt, ewbPassword, ewbSessionToken, ewbTokenExpiresAt, ...safe } = business as T & {
     nicPassword?: unknown; nicSessionToken?: unknown; nicTokenExpiresAt?: unknown;
+    ewbPassword?: unknown; ewbSessionToken?: unknown; ewbTokenExpiresAt?: unknown;
   };
-  return { ...safe, nicConfigured: Boolean(nicPassword) };
+  return { ...safe, nicConfigured: Boolean(nicPassword), ewbConfigured: Boolean(ewbPassword) };
 }
 
 // General request limits: per IP and per signed-in user, per minute.
@@ -1197,14 +1198,42 @@ async function revokedSessionBody(user: { id: string; email?: string | null; rol
 }
 
 // Compliance & NIC Credentials Helper
+type CompliancePortal = 'einvoice' | 'ewb';
+
 async function resolveTaxpayerSessionToken(
   businessId: string,
-  payload?: any
+  payload?: any,
+  portal: CompliancePortal = 'einvoice'
 ): Promise<{ token?: string; error?: string; code?: string }> {
   const business = await prisma.business.findUnique({
     where: { id: businessId },
   });
   if (!business) return { error: 'Business not found', code: 'BUSINESS_NOT_FOUND' };
+
+  // The e-way bill portal has its own API user. A business that saved one signs in there;
+  // otherwise the e-invoice session is reused, as before.
+  if (portal === 'ewb' && (business.ewbUsername || business.ewbSessionToken)) {
+    const ewbGstin = (payload?.sellerGstin || payload?.fromGstin || business.gstin || '').trim();
+    const ewbToken = decryptField(business.ewbSessionToken);
+    if (ewbToken && business.ewbTokenExpiresAt && business.ewbTokenExpiresAt.getTime() > Date.now() + 60000) {
+      return { token: ewbToken };
+    }
+    const ewbPassword = (decryptField(business.ewbPassword) || '').trim();
+    if (business.ewbUsername && ewbPassword && ewbGstin) {
+      try {
+        const authResult = await sandboxService.authenticateEwayBill(ewbGstin, business.ewbUsername, ewbPassword);
+        await prisma.business.update({
+          where: { id: businessId },
+          data: { ewbSessionToken: encryptField(authResult.accessToken), ewbTokenExpiresAt: new Date(authResult.expiresAt) },
+        });
+        return { token: authResult.accessToken };
+      } catch (err: any) {
+        if (process.env.NODE_ENV === 'production') {
+          return { error: `E-way bill sign-in failed: ${err.message || 'Invalid credentials'}`, code: 'EWB_AUTH_FAILED' };
+        }
+      }
+    }
+  }
 
   const username = (payload?.nicUsername || business.nicUsername || '').trim();
   const password = (payload?.nicPassword || decryptField(business.nicPassword) || '').trim();
@@ -1370,6 +1399,8 @@ app.get('/api/v1/compliance/credentials', async (request, reply) => {
     select: {
       nicUsername: true,
       nicTokenExpiresAt: true,
+      ewbUsername: true,
+      ewbTokenExpiresAt: true,
       gstin: true,
     },
   });
@@ -1383,11 +1414,15 @@ app.get('/api/v1/compliance/credentials', async (request, reply) => {
     business.nicTokenExpiresAt.getTime() > Date.now()
   );
 
+  const ewbHasSession = !!(business.ewbTokenExpiresAt && business.ewbTokenExpiresAt.getTime() > Date.now());
+
   return reply.code(200).send({
     configured: !!business.nicUsername,
     username: business.nicUsername || '',
     gstin: business.gstin || '',
     hasSession,
+    // The e-way bill portal has its own API user (separate from the e-invoice one).
+    ewb: { configured: !!business.ewbUsername, username: business.ewbUsername || '', hasSession: ewbHasSession },
   });
 });
 
@@ -1425,7 +1460,27 @@ app.post('/api/v1/compliance/credentials', async (request, reply) => {
     return reply.code(400).send({ error: 'Business GSTIN is required before configuring NIC credentials' });
   }
 
+  const portal: CompliancePortal = body?.portal === 'ewb' ? 'ewb' : 'einvoice';
+
   try {
+    if (portal === 'ewb') {
+      const authResult = await sandboxService.authenticateEwayBill(gstin, username, password);
+      await prisma.business.update({
+        where: { id: businessId },
+        data: {
+          ewbUsername: username,
+          ewbPassword: encryptField(password),
+          ewbSessionToken: encryptField(authResult.accessToken),
+          ewbTokenExpiresAt: new Date(authResult.expiresAt),
+        },
+      });
+      return reply.code(200).send({
+        success: true,
+        portal,
+        message: 'E-way bill API login verified and saved successfully',
+        expiresAt: authResult.expiresAt,
+      });
+    }
     const authResult = await sandboxService.authenticateTaxpayer(gstin, username, password, true);
     await prisma.business.update({
       where: { id: businessId },
@@ -1439,13 +1494,15 @@ app.post('/api/v1/compliance/credentials', async (request, reply) => {
 
     return reply.code(200).send({
       success: true,
+      portal,
       message: 'Government NIC credentials authenticated and saved successfully',
       expiresAt: authResult.expiresAt,
     });
   } catch (err: any) {
     return reply.code(400).send({
       error: err?.message || 'Failed to authenticate NIC credentials with Government portal',
-      code: 'NIC_AUTH_FAILED',
+      code: portal === 'ewb' ? 'EWB_AUTH_FAILED' : 'NIC_AUTH_FAILED',
+      portal,
     });
   }
 });
@@ -1631,7 +1688,7 @@ app.post('/api/v1/ewaybill/generate', async (request, reply) => {
     return reply.code(422).send({ error: missingMessage('e-way bill', ewb.missing), code: 'DETAILS_MISSING', missing: ewb.missing });
   }
 
-  const session = await resolveTaxpayerSessionToken(businessId, payload);
+  const session = await resolveTaxpayerSessionToken(businessId, payload, ewb.request.irn ? 'einvoice' : 'ewb');
   if (session.error) {
     return reply.code(400).send({ error: session.error, code: session.code });
   }
@@ -1683,7 +1740,7 @@ app.post('/api/v1/ewaybill/cancel', async (request, reply) => {
   const invoiceRecord = await prisma.invoice.findFirst({ where: { businessId, ewbNo: payload.ewbNo } });
   if (!invoiceRecord) return reply.code(404).send({ error: 'The e-way bill does not belong to an invoice in this business', code: 'EWB_NOT_FOUND' });
   if (invoiceRecord.ewbStatus === 'CNL') return reply.code(409).send({ error: 'This e-way bill has already been cancelled', code: 'EWB_ALREADY_CANCELLED' });
-  const session = await resolveTaxpayerSessionToken(businessId, payload);
+  const session = await resolveTaxpayerSessionToken(businessId, payload, 'ewb');
   if (session.error) return reply.code(400).send({ error: session.error, code: session.code });
 
   try {
@@ -1713,7 +1770,7 @@ async function verifyEWayBillRoute(request: any, reply: any, rawEwbNo: unknown) 
   }
   const businessId = await getAuthorizedBusinessId(request, reply, (request.body as any)?.businessId);
   if (!businessId) return reply;
-  const session = await resolveTaxpayerSessionToken(businessId, request.body ?? {});
+  const session = await resolveTaxpayerSessionToken(businessId, request.body ?? {}, 'ewb');
   try {
     const result = await sandboxService.verifyEWayBill(ewbNo, session.token);
     return reply.code(result.valid ? 200 : 400).send(result);
@@ -4143,14 +4200,16 @@ app.post('/api/v1/subscription/webhook', {
 export async function encryptExistingSecrets(): Promise<{ updated: number }> {
   if (!fieldKeyStatus().ready) return { updated: 0 };
   const rows = await prisma.business.findMany({
-    where: { OR: [{ nicPassword: { not: null } }, { nicSessionToken: { not: null } }] },
-    select: { id: true, nicPassword: true, nicSessionToken: true },
+    where: { OR: [{ nicPassword: { not: null } }, { nicSessionToken: { not: null } }, { ewbPassword: { not: null } }, { ewbSessionToken: { not: null } }] },
+    select: { id: true, nicPassword: true, nicSessionToken: true, ewbPassword: true, ewbSessionToken: true },
   });
   let updated = 0;
   for (const r of rows) {
     const data: Record<string, string> = {};
     if (r.nicPassword && !isEncrypted(r.nicPassword)) data.nicPassword = encryptField(r.nicPassword);
     if (r.nicSessionToken && !isEncrypted(r.nicSessionToken)) data.nicSessionToken = encryptField(r.nicSessionToken);
+    if (r.ewbPassword && !isEncrypted(r.ewbPassword)) data.ewbPassword = encryptField(r.ewbPassword);
+    if (r.ewbSessionToken && !isEncrypted(r.ewbSessionToken)) data.ewbSessionToken = encryptField(r.ewbSessionToken);
     if (Object.keys(data).length) {
       await prisma.business.update({ where: { id: r.id }, data });
       updated++;

@@ -1101,6 +1101,70 @@ export class SandboxService {
   }
 
   /**
+   * Signs a taxpayer in to the e-way bill portal (its own API user, made under
+   * Registration > For GSP on ewaybillgst.gov.in, with Quicko Infosoft as the GSP).
+   * Returns the portal session token (about 6 hours) used for e-way bill calls.
+   */
+  public async authenticateEwayBill(
+    gstin: string,
+    username: string,
+    password: string
+  ): Promise<{ accessToken: string; expiresAt: number }> {
+    const cleanGstin = (gstin || '').trim().toUpperCase();
+    const cleanUsername = (username || '').trim();
+    const cleanPassword = (password || '').trim();
+    if (!cleanGstin || !cleanUsername || !cleanPassword) {
+      throw new Error('GSTIN, e-way bill API username and password are required');
+    }
+
+    const platformToken = await this.getAccessToken();
+    if (!platformToken) {
+      if (config.nodeEnv === 'test') {
+        return { accessToken: 'mock_ewb_session_' + Date.now(), expiresAt: Date.now() + 6 * 3600 * 1000 };
+      }
+      throw new Error('Sandbox platform authentication failed. Please verify API key and secret.');
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), PORTAL_QUICK_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${config.sandbox.baseUrl}/gst/compliance/e-way-bill/tax-payer/authenticate`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'x-api-key': config.sandbox.apiKey,
+          'authorization': platformToken,
+          'x-api-version': '1.0',
+          'x-source': 'primary',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ gstin: cleanGstin, username: cleanUsername, password: cleanPassword }),
+      });
+      const json: any = await res.json().catch(() => null);
+      const data = json?.data && typeof json.data === 'object' ? json.data : json;
+      const token = data?.access_token || json?.access_token;
+      const refused = String(data?.Status ?? data?.status ?? '') === '0';
+      if (res.ok && token && !refused) {
+        const expiry = data?.expiry ? Number(data.expiry) : Date.now() + 6 * 3600 * 1000;
+        return { accessToken: token, expiresAt: expiry };
+      }
+      const codes = String(data?.error?.errorCodes ?? '').replace(/[,\s]+$/, '');
+      if (codes === '108') {
+        throw new Error('The e-way bill portal did not accept this API username and password (error 108). Check that the API user is active under Quicko Infosoft in Registration > For GSP.');
+      }
+      throw new Error(readPortalReply(json).error || `E-way bill authentication failed (${res.status})`);
+    } catch (err: any) {
+      if (config.nodeEnv === 'test') {
+        return { accessToken: 'mock_ewb_session_' + Date.now(), expiresAt: Date.now() + 6 * 3600 * 1000 };
+      }
+      if (err?.name === 'AbortError') throw new Error('The e-way bill portal took too long to answer. Try again.');
+      throw err;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  /**
    * Generates Government of India E-Invoice (IRN, Signed QR Code, Ack No).
    * Complies 100% with NIC Schema v1.03.
    */
