@@ -1560,7 +1560,7 @@ export class SandboxService {
             igstValue: toRupees(input.igstValue),
             cessValue: toRupees(input.cessValue),
             totInvValue: toRupees(input.totInvValue),
-            transDistance: distanceKm,
+            transDistance: String(distanceKm),
             transporterId: input.transporterId,
             transporterName: input.transporterName,
             transDocNo: input.transDocNo,
