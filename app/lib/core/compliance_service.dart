@@ -155,10 +155,12 @@ class ComplianceService {
     required String username,
     required String password,
     String? gstin,
+    String portal = 'einvoice',
     ApiClient? apiClient,
   }) async {
     final client = apiClient ?? ApiClient.instance;
     final res = await client.post('/api/v1/compliance/credentials', {
+      'portal': portal,
       'username': username.trim(),
       'password': password.trim(),
       if (gstin != null && gstin.trim().isNotEmpty) 'gstin': gstin.trim().toUpperCase(),
@@ -176,7 +178,10 @@ class ComplianceService {
       throw StateError(msg.toString());
     }
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('nic_portal_username', username.trim());
+    await prefs.setString(
+      portal == 'ewb' ? 'nic_ewb_username' : 'nic_portal_username',
+      username.trim(),
+    );
   }
 
   static String _firstPin(String? a, String? b) {

@@ -8,17 +8,23 @@ import '../../theme/stitch_theme.dart';
 import '../../utils/widgets.dart';
 
 class NicCredentialsSheet extends StatefulWidget {
-  const NicCredentialsSheet({super.key, this.onSaved});
+  const NicCredentialsSheet(
+      {super.key, this.onSaved, this.initialPortal = 'einvoice'});
 
   final VoidCallback? onSaved;
 
-  static Future<void> show(BuildContext context, {VoidCallback? onSaved}) {
+  /// 'einvoice' or 'ewb' - which login tab opens first.
+  final String initialPortal;
+
+  static Future<void> show(BuildContext context,
+      {VoidCallback? onSaved, String portal = 'einvoice'}) {
     return showModalBottomSheet(
       showDragHandle: false,
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => NicCredentialsSheet(onSaved: onSaved),
+      builder: (ctx) =>
+          NicCredentialsSheet(onSaved: onSaved, initialPortal: portal),
     );
   }
 
@@ -33,11 +39,27 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
   bool _isLoading = false;
   bool _isFetching = true;
   bool _hasActiveSession = false;
+  late String _portal = widget.initialPortal;
+  Map<String, dynamic> _creds = const {};
+
+  bool get _isEwb => _portal == 'ewb';
 
   @override
   void initState() {
     super.initState();
     _loadExistingCredentials();
+  }
+
+  /// Fills the username and the Connected tick from what the server has saved for the chosen portal.
+  void _applyPortal(String portal) {
+    final Map<String, dynamic> src = portal == 'ewb'
+        ? ((_creds['ewb'] as Map?)?.cast<String, dynamic>() ?? const {})
+        : _creds;
+    final user = src['username'];
+    _usernameCtrl.text = user is String ? user : '';
+    _passwordCtrl.clear();
+    _portal = portal;
+    _hasActiveSession = src['hasSession'] == true;
   }
 
   @override
@@ -51,13 +73,12 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
     try {
       final session = context.read<Session>();
       final client = session.token != null ? session.client : null;
-      final data = await ComplianceService.instance.getNicCredentials(apiClient: client);
+      final data =
+          await ComplianceService.instance.getNicCredentials(apiClient: client);
       if (mounted) {
-        if (data['username'] != null && (data['username'] as String).isNotEmpty) {
-          _usernameCtrl.text = data['username'] as String;
-        }
+        _creds = data;
         setState(() {
-          _hasActiveSession = data['hasSession'] == true;
+          _applyPortal(_portal);
           _isFetching = false;
         });
       }
@@ -71,7 +92,8 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
     final password = _passwordCtrl.text.trim();
 
     if (username.isEmpty || password.isEmpty) {
-      showAppMessage(context, 'Please enter both NIC Username and Password', error: true);
+      showAppMessage(context, 'Please enter both NIC Username and Password',
+          error: true);
       return;
     }
 
@@ -89,17 +111,23 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
         username: username,
         password: password,
         gstin: gstin,
+        portal: _portal,
         apiClient: client,
       );
 
       if (mounted) {
-        showAppMessage(context, 'NIC Portal credentials saved successfully ✓');
+        showAppMessage(
+            context,
+            _isEwb
+                ? 'E-way bill login saved successfully ✓'
+                : 'E-invoice login saved successfully ✓');
         Navigator.pop(context);
         widget.onSaved?.call();
       }
     } catch (e) {
       if (mounted) {
-        showAppMessage(context, e.toString().replaceFirst('StateError: ', ''), error: true);
+        showAppMessage(context, e.toString().replaceFirst('StateError: ', ''),
+            error: true);
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -155,8 +183,8 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'NIC Portal Credentials',
+                      Text(
+                        _isEwb ? 'E-Way Bill API Login' : 'E-Invoice API Login',
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w700,
@@ -165,7 +193,9 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'For Government E-Invoice & E-Way Bill Generation',
+                        _isEwb
+                            ? 'Created on ewaybillgst.gov.in'
+                            : 'Created on einvoice1.gst.gov.in',
                         style: TextStyle(
                           fontSize: 12,
                           color: Colors.grey.shade600,
@@ -176,7 +206,8 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                 ),
                 if (_hasActiveSession)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                       color: Colors.green.shade50,
                       borderRadius: BorderRadius.circular(6),
@@ -185,7 +216,8 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.check_circle_rounded, size: 14, color: Colors.green.shade700),
+                        Icon(Icons.check_circle_rounded,
+                            size: 14, color: Colors.green.shade700),
                         const SizedBox(width: 4),
                         Text(
                           'Connected',
@@ -201,9 +233,24 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
               ],
             ),
 
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
 
-            // 3-Step Setup Instructions Card
+            // Two separate logins: the e-invoice and e-way bill portals are different.
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'einvoice', label: Text('E-invoice')),
+                ButtonSegment(value: 'ewb', label: Text('E-way bill')),
+              ],
+              selected: {_portal},
+              showSelectedIcon: false,
+              onSelectionChanged: _isLoading
+                  ? null
+                  : (s) => setState(() => _applyPortal(s.first)),
+            ),
+
+            const SizedBox(height: 12),
+
+            // Setup Instructions Card
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -216,7 +263,8 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                 children: [
                   Row(
                     children: [
-                      Icon(Icons.info_outline_rounded, size: 16, color: Colors.blue.shade700),
+                      Icon(Icons.info_outline_rounded,
+                          size: 16, color: Colors.blue.shade700),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
@@ -233,11 +281,15 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                   const SizedBox(height: 8),
                   _buildStepRow(
                     '1',
-                    'Log into einvoice1.gst.gov.in or ewaybillgst.gov.in',
+                    _isEwb
+                        ? 'Log into ewaybillgst.gov.in'
+                        : 'Log into einvoice1.gst.gov.in (only if your business is required to issue e-invoices)',
                   ),
                   _buildStepRow(
                     '2',
-                    'Go to API Registration → Through GSP → Select "Tera Software / Sandbox"',
+                    _isEwb
+                        ? 'Go to Registration → For GSP → Add GSP → select "Quicko Infosoft Pvt. Ltd."'
+                        : 'Go to API Registration → For GSP → select "Quicko Infosoft Pvt. Ltd."',
                   ),
                   _buildStepRow(
                     '3',
@@ -272,11 +324,14 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                 textInputAction: TextInputAction.next,
                 decoration: InputDecoration(
                   hintText: 'e.g. your_nic_api_user',
-                  hintStyle: TextStyle(fontSize: 13, color: Colors.grey.shade400),
-                  prefixIcon: const Icon(Icons.person_outline_rounded, size: 20),
+                  hintStyle:
+                      TextStyle(fontSize: 13, color: Colors.grey.shade400),
+                  prefixIcon:
+                      const Icon(Icons.person_outline_rounded, size: 20),
                   filled: true,
                   fillColor: Colors.grey.shade50,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                     borderSide: BorderSide(color: Colors.grey.shade300),
@@ -287,7 +342,8 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: StitchColors.primary, width: 1.5),
+                    borderSide: const BorderSide(
+                        color: StitchColors.primary, width: 1.5),
                   ),
                 ),
               ),
@@ -311,19 +367,24 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                 onSubmitted: (_) => _save(),
                 decoration: InputDecoration(
                   hintText: 'Enter your NIC API password',
-                  hintStyle: TextStyle(fontSize: 13, color: Colors.grey.shade400),
+                  hintStyle:
+                      TextStyle(fontSize: 13, color: Colors.grey.shade400),
                   prefixIcon: const Icon(Icons.lock_outline_rounded, size: 20),
                   suffixIcon: IconButton(
                     icon: Icon(
-                      _obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                      _obscurePassword
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
                       size: 20,
                       color: Colors.grey.shade600,
                     ),
-                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                    onPressed: () =>
+                        setState(() => _obscurePassword = !_obscurePassword),
                   ),
                   filled: true,
                   fillColor: Colors.grey.shade50,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                     borderSide: BorderSide(color: Colors.grey.shade300),
@@ -334,7 +395,8 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: StitchColors.primary, width: 1.5),
+                    borderSide: const BorderSide(
+                        color: StitchColors.primary, width: 1.5),
                   ),
                 ),
               ),
@@ -348,7 +410,8 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                   backgroundColor: StitchColors.primary,
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
                   elevation: 0,
                 ),
                 child: _isLoading
@@ -357,12 +420,14 @@ class _NicCredentialsSheetState extends State<NicCredentialsSheet> {
                         width: 20,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                          valueColor:
+                              AlwaysStoppedAnimation<Color>(Colors.white),
                         ),
                       )
                     : const Text(
                         'Save & Verify Credentials',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                        style: TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w700),
                       ),
               ),
 

@@ -511,7 +511,7 @@ class _EInvoiceDetailsSheetState extends State<EInvoiceDetailsSheet> {
                           onPressed: () => NicCredentialsSheet.show(context),
                           icon: const Icon(Icons.vpn_key_outlined, size: 15, color: StitchColors.textSecondary),
                           label: const Text(
-                            'NIC Portal Login Settings',
+                            'E-Invoice Login Settings',
                             style: TextStyle(fontSize: 12, color: StitchColors.textSecondary),
                           ),
                         ),

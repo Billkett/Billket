@@ -143,6 +143,7 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
           showAppMessage(context, 'NIC portal credentials required to generate official E-Way Bill', error: true);
           NicCredentialsSheet.show(
             context,
+            portal: 'ewb',
             onSaved: () {
               if (mounted) _generate();
             },
@@ -549,10 +550,10 @@ class _EWayBillSheetState extends State<EWayBillSheet> {
                         const SizedBox(height: 8),
                         Center(
                           child: TextButton.icon(
-                            onPressed: () => NicCredentialsSheet.show(context),
+                            onPressed: () => NicCredentialsSheet.show(context, portal: 'ewb'),
                             icon: const Icon(Icons.vpn_key_outlined, size: 15, color: StitchColors.textSecondary),
                             label: const Text(
-                              'NIC Portal Login Settings',
+                              'E-Way Bill Login Settings',
                               style: TextStyle(fontSize: 12, color: StitchColors.textSecondary),
                             ),
                           ),
